@@ -437,13 +437,17 @@ async function _buildAddCommentRequest(payload) {
 }
 
 // ── decisivReply request (resolved at send time, after approval) ────────────
-// Read only: the estimate's activity_logs feed, for the newest note id (rule in
-// src/writes/decisiv-reply.js pickLatestNote). The stored payload is unchanged.
+// Read only: the estimate's activity_logs feed, for the newest note id and its
+// case id (rule in src/writes/decisiv-reply.js pickLatestNote / latestNoteId).
+// The case id must still be the one the roster was loaded for (payload.caseId),
+// since it goes in the reply URL and subject_id. The stored payload is unchanged.
 async function _buildDecisivReplyRequest(payload) {
   const dr = require('./decisiv-reply');
   const latest = _deps.decisivLatestNote || ((p) => dr.latestNoteId(p));
   const r = await latest({ estimateId: payload.estimateId, srUrl: payload.srUrl });
   if (!r || !r.ok) throw Object.assign(new Error('no note to reply to'), { code: _str((r && r.code) || 'DECISIV_NO_NOTE') });
+  if (!_str(r.caseId)) throw Object.assign(new Error('no case id'), { code: 'DECISIV_NO_CASE_ID' });
+  if (_str(r.caseId) !== _str(payload.caseId)) throw Object.assign(new Error('case changed'), { code: 'DECISIV_CASE_CHANGED' });
   const { path, body } = dr.buildReplyRequest(payload, r.noteId);
   return { path, body, noteId: _str(r.noteId) };
 }

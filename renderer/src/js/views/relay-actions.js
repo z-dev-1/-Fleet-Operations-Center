@@ -717,6 +717,7 @@ const DECISIV_REPLY_ERRORS = {
   DECISIV_RECIPIENT_UNKNOWN: 'A selected recipient is no longer on the case roster; nothing was sent.',
   DECISIV_NO_RECIPIENTS: 'Pick at least one recipient.',
   DECISIV_NO_NOTE: 'The case has no note to reply to; nothing was sent.',
+  DECISIV_NO_CASE_ID: 'Could not determine the Decisiv case for this estimate; nothing can be sent.',
 };
 function _decisivErr(code) {
   return DECISIV_REPLY_ERRORS[code] || ('Decisiv roster failed: ' + (code || 'unknown'));

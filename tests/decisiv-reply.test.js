@@ -21,7 +21,10 @@ const contact = (n, o = {}) => Object.assign({ id: cid(n), name: 'Contact ' + n,
   sub_group: n % 2 ? 'Dealer Group A' : 'Amazon Staff Group', pinned: true, filter_name: n % 2 ? 'dealer' : 'fleet_dealer' }, o);
 const many = (n, from = 1) => Array.from({ length: n }, (_, i) => contact(from + i));
 // apiGetForCase mock answering per filter: { subcase_dealer: [...] | Error, dealer: [...] | Error }.
-const rosterApi = (byFilter) => ({
+// The feed's latest note carries no estimate_id unless a test passes one, so
+// the case id falls back to the parent (EST).
+const rosterApi = (byFilter, notes = [{ id: 5000001, created_at: '11/10/26 10:28 am EST' }]) => ({
+  getActivityLogs: vi.fn(async () => ({ notes })),
   getEstimateContacts: vi.fn(async () => { throw new Error('groups endpoint must not be called'); }),
   apiGetForCase: vi.fn(async (_u, p) => {
     const f = /[?&]filter=([a-z_]+)&/.exec(p)[1];
@@ -35,11 +38,11 @@ const filterOf = (call) => /[?&]filter=([a-z_]+)&/.exec(call[1])[1];
 afterEach(() => { dr._setDepsForTest({}); });
 
 describe('buildReplyRequest', () => {
-  it('builds the exact nested body; reply_to_id equals the note id in the path; subject_id is a number', () => {
+  it('builds the exact nested body; the case id is the URL estimate segment and subject_id; reply_to_id equals the note id', () => {
     const payload = { unitId: 'U1', caseId: CASE, estimateId: EST, srUrl: SR, text: 'Thank you',
       recipients: [{ id: cid(1), name: 'Dealer Writer A' }, { id: cid(2), name: 'Amazon Staff B' }, { id: cid(3), name: 'Dealer Writer C' }] };
     const { path: p, body } = dr.buildReplyRequest(payload, '5000001');
-    expect(p).toBe('/mobilecomm/api/estimates/1000001/notes/5000001/reply.json');
+    expect(p).toBe('/mobilecomm/api/estimates/' + CASE + '/notes/5000001/reply.json');
     expect(body).toEqual({
       note: {
         recipients: [
@@ -123,7 +126,7 @@ describe('pickLatestNote (synthetic activity_logs)', () => {
       { id: 5000003, created_at: '11/12/26 1:05 pm EST', draft: false },
       { id: 5000002, created_at: '11/12/26 9:59 am EST', draft: false },
     ]));
-    expect(r).toEqual({ ok: true, noteId: '5000003', by: 'created_at' });
+    expect(r).toEqual({ ok: true, noteId: '5000003', noteEstimateId: '', by: 'created_at' });
   });
   it('12 am / 12 pm and 4-digit years parse in order', () => {
     expect(dr.parseNoteTime('11/12/26 12:05 am EST').ms).toBeLessThan(dr.parseNoteTime('11/12/26 1:00 am EST').ms);
@@ -142,7 +145,16 @@ describe('pickLatestNote (synthetic activity_logs)', () => {
       { id: 5000001, created_at: '11/10/26 10:28 am EST' },
       { id: 5000003, created_at: 'yesterday' },
     ]));
-    expect(r).toEqual({ ok: true, noteId: '5000001', by: 'feed-order' });
+    expect(r).toEqual({ ok: true, noteId: '5000001', noteEstimateId: '', by: 'feed-order' });
+  });
+  it('returns the picked note\'s own estimate_id as a digit-string', () => {
+    const r = dr.pickLatestNote(feed([
+      { id: 5000001, estimate_id: 100, created_at: '11/10/26 10:28 am EST' },
+      { id: 5000003, estimate_id: 200, subject: 'Case #200', created_at: '11/12/26 1:05 pm EST' },
+      { id: 5000004, estimate_id: 300, created_at: '11/13/26 1:05 pm EST', draft: true },
+    ]));
+    expect(r).toEqual({ ok: true, noteId: '5000003', noteEstimateId: '200', by: 'created_at' });
+    expect(dr.pickLatestNote(feed([{ id: 5000001, estimate_id: 'x1' }])).noteEstimateId).toBe('');
   });
   it('draft notes and notes without a numeric id are skipped', () => {
     const r = dr.pickLatestNote(feed([
@@ -221,6 +233,85 @@ describe('loadCaseRoster / latestNoteId (mocked transport)', () => {
     const r = await dr.loadCaseRoster({ estimateId: EST, srUrl: SR });
     const { body } = dr.buildReplyRequest({ caseId: r.caseId, estimateId: EST, text: 'x', recipients: r.contacts }, '5000001');
     expect(body.subject_id).toBe(Number(EST));
+  });
+  describe('case id from the latest note (parent 100, note estimate_id 200)', () => {
+    const PARENT = '100';
+    const PSR = 'https://volvopg.asist.decisiv.net/fleet/estimates/' + PARENT;
+    const NOTES = [
+      { id: 7000001, estimate_id: 150, created_at: '11/10/26 10:28 am EST', draft: false },
+      { id: 7000002, estimate_id: 200, subject: 'Case #200', created_at: '11/12/26 9:00 am EST', draft: false },
+      { id: 7000003, estimate_id: 999, created_at: '11/13/26 9:00 am EST', draft: true },
+    ];
+    it('reads the feed with the parent id first, then the roster with the note\'s estimate_id (not the parent)', async () => {
+      const order = [];
+      const api = rosterApi({ subcase_dealer: [contact(1), contact(2)] }, NOTES);
+      api.getActivityLogs.mockImplementation(async () => { order.push('feed'); return { notes: NOTES }; });
+      const get = api.apiGetForCase.getMockImplementation();
+      api.apiGetForCase.mockImplementation(async (u, p) => { order.push('roster'); return get(u, p); });
+      const logs = [];
+      dr._setDepsForTest({ api, log: (m) => logs.push(m) });
+      const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR });
+      expect(order).toEqual(['feed', 'roster']);
+      expect(api.getActivityLogs).toHaveBeenCalledWith(PARENT, { srUrl: PSR, page: 1, perPage: 50 });
+      expect(api.apiGetForCase.mock.calls[0][1]).toBe('/mobilecomm/api/contacts/estimate_contacts_for_group.json?estimate_id=200&group_id=-1&filter=subcase_dealer&mobile=false');
+      expect(api.apiGetForCase.mock.calls.some((c) => c[1].includes('estimate_id=' + PARENT + '&'))).toBe(false);
+      expect(r).toMatchObject({ ok: true, caseId: '200', filter: 'subcase_dealer' });
+      expect(logs.some((m) => m.includes('case id from note'))).toBe(true);
+    });
+    it('the reply URL is /estimates/200/notes/<noteId>/reply.json and subject_id === 200', async () => {
+      dr._setDepsForTest({ api: rosterApi({ dealer: [contact(1)] }, NOTES) });
+      const roster = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR });
+      const latest = await dr.latestNoteId({ estimateId: PARENT, srUrl: PSR });
+      expect(latest).toMatchObject({ ok: true, noteId: '7000002', noteEstimateId: '200', caseId: '200', caseIdFrom: 'note' });
+      const { path: p, body } = dr.buildReplyRequest({ caseId: roster.caseId, estimateId: PARENT, text: 'x', recipients: roster.contacts }, latest.noteId);
+      expect(p).toBe('/mobilecomm/api/estimates/200/notes/7000002/reply.json');
+      expect(body.subject_id).toBe(200);
+      expect(body.reply_to_id).toBe('7000002');
+    });
+    it('a note with no estimate_id falls back to the parent id and logs it', async () => {
+      const logs = [];
+      const api = rosterApi({ subcase_dealer: [contact(1)] }, [{ id: 7000002, created_at: '11/12/26 9:00 am EST' }]);
+      dr._setDepsForTest({ api, log: (m) => logs.push(m) });
+      const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR });
+      expect(r).toMatchObject({ ok: true, caseId: PARENT });
+      expect(api.apiGetForCase.mock.calls[0][1]).toContain('estimate_id=' + PARENT + '&');
+      expect(logs.some((m) => m.includes('case id from parent') && m.includes('no estimate_id'))).toBe(true);
+      expect(await dr.latestNoteId({ estimateId: PARENT, srUrl: PSR })).toMatchObject({ caseId: PARENT, caseIdFrom: 'parent' });
+    });
+    it('a note whose estimate_id equals the parent uses the parent id', async () => {
+      dr._setDepsForTest({ api: rosterApi({ subcase_dealer: [contact(1)] }, [{ id: 7000002, estimate_id: 100 }]) });
+      expect(await dr.latestNoteId({ estimateId: PARENT, srUrl: PSR })).toMatchObject({ caseId: PARENT, caseIdFrom: 'parent' });
+    });
+    it('the >120 directory guard still trips on the note\'s case id', async () => {
+      dr._setDepsForTest({ api: rosterApi({ subcase_dealer: many(212), dealer: many(212) }, NOTES) });
+      expect(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR })).toEqual({ ok: false, code: 'DECISIV_ROSTER_TOO_BROAD' });
+    });
+    it('subcase_dealer empty -> dealer, both with the note\'s case id', async () => {
+      const api = rosterApi({ subcase_dealer: [], dealer: [contact(3)] }, NOTES);
+      dr._setDepsForTest({ api });
+      expect(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR })).toMatchObject({ ok: true, caseId: '200', filter: 'dealer' });
+      expect(api.apiGetForCase.mock.calls.map(filterOf)).toEqual(['subcase_dealer', 'dealer']);
+      expect(api.apiGetForCase.mock.calls.every((c) => c[1].includes('estimate_id=200&'))).toBe(true);
+    });
+    it('both filters empty -> DECISIV_NO_ROSTER', async () => {
+      dr._setDepsForTest({ api: rosterApi({ subcase_dealer: [], dealer: [] }, NOTES) });
+      expect(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR })).toEqual({ ok: false, code: 'DECISIV_NO_ROSTER' });
+    });
+    it('no note (empty feed or only drafts) -> DECISIV_NO_NOTE and no roster call', async () => {
+      for (const notes of [[], [{ id: 7000003, estimate_id: 200, draft: true }]]) {
+        const api = rosterApi({ subcase_dealer: [contact(1)] }, notes);
+        dr._setDepsForTest({ api });
+        expect(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR })).toEqual({ ok: false, code: 'DECISIV_NO_NOTE' });
+        expect(api.apiGetForCase).not.toHaveBeenCalled();
+      }
+    });
+    it('a feed transport error fails closed with its code and no roster call', async () => {
+      const api = rosterApi({ subcase_dealer: [contact(1)] });
+      api.getActivityLogs.mockImplementation(async () => { throw Object.assign(new Error('x'), { code: 'DECISIV_SESSION_INVALID' }); });
+      dr._setDepsForTest({ api });
+      expect(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR })).toEqual({ ok: false, code: 'DECISIV_SESSION_INVALID' });
+      expect(api.apiGetForCase).not.toHaveBeenCalled();
+    });
   });
   it('latestNoteId reads activity_logs page 1 / 50 and picks the newest', async () => {
     const api = { getActivityLogs: vi.fn(async () => ({ notes: [{ id: 5000001, created_at: '11/10/26 10:28 am EST' }, { id: 5000002, created_at: '11/11/26 10:28 am EST' }] })) };

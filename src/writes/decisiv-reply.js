@@ -9,18 +9,22 @@
  *   roster  GET  /mobilecomm/api/contacts/estimate_contacts_for_group.json
  *                ?estimate_id={ID}&group_id=-1&filter={subcase_dealer|dealer}&mobile=false
  *   feed    GET  /mobilecomm/api/estimates/{ESTIMATE_ID}/activity_logs?page=1&per_page=50
- *   reply   POST /mobilecomm/api/estimates/{ESTIMATE_ID}/notes/{NOTE_ID}/reply.json
+ *   reply   POST /mobilecomm/api/estimates/{CASE_ID}/notes/{NOTE_ID}/reply.json
  *
  * Roster id and filter:
- *   - The app stores the ESTIMATE id: the /fleet/estimates/<id> number of the
- *     unit's Decisiv URL (offsiteShopEventUrl / savedOffsiteUrl / asistSrUrl,
- *     renderer id-links.js vendorWoOf). It goes in the feed and reply paths,
- *     and it is also the roster estimate_id param and the reply body
- *     subject_id (the "caseId" of loadCaseRoster). The Decisiv UI passes the
- *     page's own id to the roster call; no other source of a separate case id
- *     exists in the API responses the app reads (estimate detail and
- *     activity_logs carry none; estimate_contacts.json groups have no
- *     subcase_dealer entry), so no derivation step is done.
+ *   - The app stores the PARENT estimate id: the /fleet/estimates/<id> number
+ *     of the unit's Decisiv URL (offsiteShopEventUrl / savedOffsiteUrl /
+ *     asistSrUrl, renderer id-links.js vendorWoOf). It is only used to read the
+ *     activity_logs feed. It is not case-scoped: a roster read with it returns
+ *     the whole dealer directory.
+ *   - The CASE id is the latest note's own "estimate_id" in that feed (live
+ *     capture: it differs from the parent, and the note subject reads
+ *     "Case #<case id>"). It is the roster estimate_id param, the reply URL's
+ *     estimate segment and the reply body subject_id (the "caseId" of
+ *     loadCaseRoster). When the note has no estimate_id, or it equals the
+ *     parent, the parent id is used and the fallback is logged.
+ *   - Order: feed (parent id) -> latest note -> case id -> roster. No note ->
+ *     DECISIV_NO_NOTE; no usable case id -> DECISIV_NO_CASE_ID.
  *   - The filter varies by case ('subcase_dealer' on some, 'dealer' on others).
  *     loadCaseRoster tries subcase_dealer first (narrower case roster), then
  *     dealer, and takes the first non-empty list that is not directory-sized
@@ -54,6 +58,7 @@ function _isApprovalToken(t) {
 }
 let _logger = null;
 function _log(msg) {
+  if (typeof _deps.log === 'function') { try { _deps.log(msg); } catch (_) {} return; }
   try {
     if (!_logger) _logger = require('../utils/logger')('decisiv-reply');
     _logger.info(msg);
@@ -150,20 +155,23 @@ function parseNoteTime(s) {
   }
   return null;
 }
+// noteEstimateId is the picked note's own estimate_id (digit-string, '' when
+// missing or not numeric): the case-scoped id, which differs from the parent
+// estimate id in the page URL.
 function pickLatestNote(json) {
   const notes = json && Array.isArray(json.notes) ? json.notes : (Array.isArray(json) ? json : []);
   const cands = [];
   for (const n of notes) {
     if (!n || typeof n !== 'object' || n.draft === true) continue;
     const id = _digits(n.id);
-    if (id) cands.push({ id, t: parseNoteTime(n.created_at) });
+    if (id) cands.push({ id, est: _digits(n.estimate_id), t: parseNoteTime(n.created_at) });
   }
   if (!cands.length) return { ok: false, code: 'DECISIV_NO_NOTE' };
   const allTimed = cands.every((c) => c.t) && cands.every((c) => c.t.kind === cands[0].t.kind);
-  if (!allTimed) return { ok: true, noteId: cands[0].id, by: 'feed-order' };
+  if (!allTimed) return { ok: true, noteId: cands[0].id, noteEstimateId: cands[0].est, by: 'feed-order' };
   let best = cands[0];
   for (const c of cands) if (c.t.ms > best.t.ms) best = c;
-  return { ok: true, noteId: best.id, by: 'created_at' };
+  return { ok: true, noteId: best.id, noteEstimateId: best.est, by: 'created_at' };
 }
 
 // ── request body ────────────────────────────────────────────────────────────
@@ -182,8 +190,10 @@ function buildReplyRequest(payload, noteId) {
   if (!recipients.length || recipients.length > MAX_RECIPIENTS) throw Object.assign(new Error('decisivReply: bad recipient count'), { code: 'DECISIV_NO_RECIPIENTS' });
   const ids = recipients.map((r) => String(r && r.id != null ? r.id : '').trim().toLowerCase());
   if (ids.some((id) => !UUID_RE.test(id))) throw Object.assign(new Error('decisivReply: bad recipient id'), { code: 'DECISIV_RECIPIENT_UNKNOWN' });
+  // The case id (the latest note's estimate_id) is both the estimate segment
+  // of the reply URL and subject_id; estimateId (the parent) only reads the feed.
   return {
-    path: replyPath(estimateId, nid),
+    path: replyPath(_digits(p.caseId), nid),
     body: {
       note: {
         recipients: ids.map((id) => ({ to_recipient_uuid: id, to_user_id: id, to_group_id: ROSTER_GROUP_ID })),
@@ -209,20 +219,30 @@ async function _fetchRoster(srUrl, id, filter) {
 }
 
 /**
- * { ok, caseId, filter, contacts } | { ok:false, code }. caseId is the estimate
- * id: it is the roster estimate_id param and becomes the reply's subject_id.
+ * { ok, caseId, filter, contacts } | { ok:false, code }. Reads the parent
+ * estimate's activity_logs first; caseId is the latest note's estimate_id (or
+ * the parent id when the note has none). caseId is the roster estimate_id
+ * param and becomes the reply URL's estimate segment and subject_id.
  * Tries ROSTER_FILTERS in order; the first non-empty, case-sized list wins.
  */
 async function loadCaseRoster({ estimateId, srUrl } = {}) {
   const est = _digits(estimateId);
   if (!est || !srUrl) return { ok: false, code: 'DECISIV_BAD_REF' };
+  const latest = await latestNoteId({ estimateId: est, srUrl });
+  if (!latest || !latest.ok) {
+    const code = (latest && latest.code) || 'DECISIV_NO_NOTE';
+    _log('[decisiv-reply] roster failed: ' + code);
+    return { ok: false, code };
+  }
+  const caseId = _digits(latest.caseId);
+  if (!caseId) { _log('[decisiv-reply] roster failed: DECISIV_NO_CASE_ID'); return { ok: false, code: 'DECISIV_NO_CASE_ID' }; }
   const tried = [];
   for (const filter of ROSTER_FILTERS) {
-    const r = await _fetchRoster(srUrl, est, filter);
+    const r = await _fetchRoster(srUrl, caseId, filter);
     tried.push(r);
     _log('[decisiv-reply] roster ' + filter + ': ' + (r.ok ? 'total=' + r.total : r.code));
     if (r.ok && r.contacts.length && r.total <= DIRECTORY_SIZE) {
-      return { ok: true, caseId: est, filter, contacts: r.contacts };
+      return { ok: true, caseId, filter, contacts: r.contacts };
     }
   }
   let code = 'DECISIV_NO_ROSTER';
@@ -232,16 +252,27 @@ async function loadCaseRoster({ estimateId, srUrl } = {}) {
   return { ok: false, code };
 }
 
-/** { ok, noteId } | { ok:false, code } — the newest note on the estimate's feed. */
+/**
+ * { ok, noteId, noteEstimateId, caseId, caseIdFrom, by } | { ok:false, code } —
+ * the newest note on the parent estimate's feed. caseId is the note's own
+ * estimate_id (caseIdFrom 'note'); when the note has none, or it equals the
+ * parent, it is the parent id (caseIdFrom 'parent').
+ */
 async function latestNoteId({ estimateId, srUrl } = {}) {
   const est = _digits(estimateId);
   if (!est || !srUrl) return { ok: false, code: 'DECISIV_BAD_REF' };
+  let r;
   try {
     const json = await _api().getActivityLogs(est, { srUrl, page: 1, perPage: 50 });
-    return pickLatestNote(json);
+    r = pickLatestNote(json);
   } catch (e) {
     return { ok: false, code: _code(e) };
   }
+  if (!r.ok) return r;
+  const fromNote = !!r.noteEstimateId && r.noteEstimateId !== est;
+  const caseIdFrom = fromNote ? 'note' : 'parent';
+  _log('[decisiv-reply] case id from ' + caseIdFrom + (fromNote ? '' : (r.noteEstimateId ? ' (note estimate_id equals the parent)' : ' (note has no estimate_id)')));
+  return Object.assign({}, r, { caseId: fromNote ? r.noteEstimateId : est, caseIdFrom });
 }
 
 // ── the one POST (approval token required) ──────────────────────────────────

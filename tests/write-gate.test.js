@@ -754,7 +754,8 @@ describe('decisivReply (Decisiv case reply, dealer + Amazon visible)', () => {
   let decisivPost, decisivLatestNote;
   function dsetup(over = {}) {
     decisivPost = vi.fn(async () => ({ ok: true, json: { notes: [{ id: 5000099 }] } }));
-    decisivLatestNote = vi.fn(async () => ({ ok: true, noteId: '5000003' }));
+    // The latest note's own estimate_id (the case id) matches the staged caseId.
+    decisivLatestNote = vi.fn(async () => ({ ok: true, noteId: '5000003', caseId: CASE, caseIdFrom: 'note' }));
     setup(Object.assign({ decisivPost, decisivLatestNote }, over));
   }
   const dspec = (o = {}) => Object.assign({ kind: 'decisivReply', origin: 'unit-detail-decisiv', unit: 'U100', payload: PAY, interactive: true }, o);
@@ -801,7 +802,8 @@ describe('decisivReply (Decisiv case reply, dealer + Amazon visible)', () => {
     expect(decisivPost).toHaveBeenCalledTimes(1);
     const [u, path, body, token] = decisivPost.mock.calls[0];
     expect(u).toBe(SR);
-    expect(path).toBe('/mobilecomm/api/estimates/1000001/notes/5000003/' + 'reply.json');
+    // Case id (the note's estimate_id), not the parent estimate id, in the URL.
+    expect(path).toBe('/mobilecomm/api/estimates/1000002/notes/5000003/' + 'reply.json');
     expect(body).toEqual(EXPECTED_BODY);
     expect(token && typeof token).toBe('object');
     expect(gate.isApprovalToken(token)).toBe(false);   // single use, gone after the send
@@ -838,6 +840,24 @@ describe('decisivReply (Decisiv case reply, dealer + Amazon visible)', () => {
     expect(r.outcome).toBe('send-failed');
     expect(r.error).toBe('DECISIV_NO_NOTE');
     expect(decisivPost).not.toHaveBeenCalled();
+  });
+
+  it('the note\'s case id differs from the staged case id, or is missing -> send-failed, 0 POSTs', async () => {
+    for (const [res, code] of [
+      [{ ok: true, noteId: '5000003', caseId: '1000009' }, 'DECISIV_CASE_CHANGED'],
+      [{ ok: true, noteId: '5000003' }, 'DECISIV_NO_CASE_ID'],
+    ]) {
+      sent.length = 0;
+      dsetup({ decisivLatestNote: vi.fn(async () => res) });
+      gate.setWindowGetter(() => win);
+      const p = gate.requestWrite(dspec());
+      await flush();
+      gate.respond(sent[0].data.id, true);
+      const r = await p;
+      expect(r.outcome).toBe('send-failed');
+      expect(r.error).toBe(code);
+      expect(decisivPost).not.toHaveBeenCalled();
+    }
   });
 
   it('a POST failure -> send-failed with a sanitized DECISIV_* code', async () => {

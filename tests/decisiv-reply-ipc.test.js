@@ -114,6 +114,44 @@ describe('decisiv:reply-roster', () => {
     mockApi({ apiGetForCase: vi.fn(async () => []) });
     expect(await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR })).toEqual({ ok: false, code: 'DECISIV_NO_ROSTER' });
   });
+
+  it('no note on the feed -> DECISIV_NO_NOTE, no roster call', async () => {
+    const api = mockApi({ getActivityLogs: vi.fn(async () => ({ notes: [] })) });
+    expect(await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR })).toEqual({ ok: false, code: 'DECISIV_NO_NOTE' });
+    expect(api.apiGetForCase).not.toHaveBeenCalled();
+  });
+});
+
+describe('case id from the latest note (estimate_id differs from the URL id)', () => {
+  const NOTE_CASE = '1000200';
+  const feed = async () => ({ notes: [{ id: 5000002, estimate_id: Number(NOTE_CASE), created_at: '11/11/26 9:00 am EST' }] });
+  function setupGate() {
+    gate._setDepsForTest({ store: memStore(), flags: { requireApproval: true }, log: () => {}, notify: () => {} });
+    gate.setWindowGetter(() => win);
+  }
+
+  it('the roster is read with the note\'s estimate_id and returned as caseId', async () => {
+    const api = mockApi({ getActivityLogs: vi.fn(feed) });
+    const r = await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR });
+    expect(r).toMatchObject({ ok: true, caseId: NOTE_CASE, estimateId: EST });
+    expect(api.getActivityLogs).toHaveBeenCalledWith(EST, { srUrl: SR, page: 1, perPage: 50 });
+    expect(api.apiGetForCase.mock.calls[0][1]).toContain('estimate_id=' + NOTE_CASE + '&');
+    expect(api.apiGetForCase.mock.calls.some((c) => c[1].includes('estimate_id=' + EST + '&'))).toBe(false);
+  });
+
+  it('approval grant posts to /estimates/<note case>/notes/<note>/reply.json with subject_id = the note case', async () => {
+    const api = mockApi({ getActivityLogs: vi.fn(feed) });
+    setupGate();
+    const p = handlers['decisiv:reply']({}, post({ caseId: NOTE_CASE }));
+    for (let i = 0; i < 5 && !sent.length; i++) await flush();
+    await handlers['relayWrites:respond']({}, sent[0].d.id, true);
+    const r = await p;
+    expect(r).toEqual({ ok: true, outcome: 'sent', id: sent[0].d.id });
+    const [, pth, body] = api.apiPostForCase.mock.calls[0];
+    expect(pth).toBe('/mobilecomm/api/estimates/' + NOTE_CASE + '/notes/5000002/reply.json');
+    expect(body.subject_id).toBe(Number(NOTE_CASE));
+    expect(body.reply_to_id).toBe('5000002');
+  });
 });
 
 describe('decisiv:reply', () => {
@@ -173,7 +211,8 @@ describe('decisiv:reply', () => {
     const r = await p;
     expect(r.outcome).toBe('skipped-not-approved');
     expect(api.apiPostForCase).not.toHaveBeenCalled();
-    expect(api.getActivityLogs).not.toHaveBeenCalled();
+    // Read once by the roster re-read (case id from the latest note); not again after the deny.
+    expect(api.getActivityLogs).toHaveBeenCalledTimes(1);
   });
 
   it('approval grant through the real gate posts once to the newest note', async () => {
