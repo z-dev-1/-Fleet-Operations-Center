@@ -225,10 +225,11 @@ async function _fetchRoster(srUrl, id, filter) {
  * param and becomes the reply URL's estimate segment and subject_id.
  * Tries ROSTER_FILTERS in order; the first non-empty, case-sized list wins.
  */
-async function loadCaseRoster({ estimateId, srUrl } = {}) {
+async function loadCaseRoster({ estimateId, srUrl } = {}, opts = {}) {
   const est = _digits(estimateId);
   if (!est || !srUrl) return { ok: false, code: 'DECISIV_BAD_REF' };
-  const latest = await latestNoteId({ estimateId: est, srUrl });
+  const withEngagement = !!(opts && opts.withEngagement);
+  const latest = await latestNoteId({ estimateId: est, srUrl }, { withEngagement });
   if (!latest || !latest.ok) {
     const code = (latest && latest.code) || 'DECISIV_NO_NOTE';
     _log('[decisiv-reply] roster failed: ' + code);
@@ -242,7 +243,9 @@ async function loadCaseRoster({ estimateId, srUrl } = {}) {
     tried.push(r);
     _log('[decisiv-reply] roster ' + filter + ': ' + (r.ok ? 'total=' + r.total : r.code));
     if (r.ok && r.contacts.length && r.total <= DIRECTORY_SIZE) {
-      return { ok: true, caseId, filter, contacts: r.contacts };
+      const ok = { ok: true, caseId, filter, contacts: r.contacts };
+      if (withEngagement) ok.engaged = Array.isArray(latest.engaged) ? latest.engaged : [];
+      return ok;
     }
   }
   let code = 'DECISIV_NO_ROSTER';
@@ -258,12 +261,13 @@ async function loadCaseRoster({ estimateId, srUrl } = {}) {
  * estimate_id (caseIdFrom 'note'); when the note has none, or it equals the
  * parent, it is the parent id (caseIdFrom 'parent').
  */
-async function latestNoteId({ estimateId, srUrl } = {}) {
+async function latestNoteId({ estimateId, srUrl } = {}, opts = {}) {
   const est = _digits(estimateId);
   if (!est || !srUrl) return { ok: false, code: 'DECISIV_BAD_REF' };
   let r;
+  let json;
   try {
-    const json = await _api().getActivityLogs(est, { srUrl, page: 1, perPage: 50 });
+    json = await _api().getActivityLogs(est, { srUrl, page: 1, perPage: 50 });
     r = pickLatestNote(json);
   } catch (e) {
     return { ok: false, code: _code(e) };
@@ -272,7 +276,14 @@ async function latestNoteId({ estimateId, srUrl } = {}) {
   const fromNote = !!r.noteEstimateId && r.noteEstimateId !== est;
   const caseIdFrom = fromNote ? 'note' : 'parent';
   _log('[decisiv-reply] case id from ' + caseIdFrom + (fromNote ? '' : (r.noteEstimateId ? ' (note estimate_id equals the parent)' : ' (note has no estimate_id)')));
-  return Object.assign({}, r, { caseId: fromNote ? r.noteEstimateId : est, caseIdFrom });
+  const out = Object.assign({}, r, { caseId: fromNote ? r.noteEstimateId : est, caseIdFrom });
+  // Who has been engaging on the case (same feed JSON, no extra request). Never throws.
+  if (opts && opts.withEngagement) {
+    let engaged = [];
+    try { engaged = require('./decisiv-recipients').engagementFromNotes(json); } catch (_) { engaged = []; }
+    out.engaged = engaged;
+  }
+  return out;
 }
 
 // ── the one POST (approval token required) ──────────────────────────────────

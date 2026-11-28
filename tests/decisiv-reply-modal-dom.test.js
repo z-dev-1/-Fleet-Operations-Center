@@ -1,9 +1,13 @@
 // tests/decisiv-reply-modal-dom.test.js — the "Reply to dealer (Decisiv)"
 // composer (renderer/src/js/views/relay-actions.js): the button only for a
-// PACCAR Decisiv estimate URL, the grouped roster checklist with nothing
-// checked by default, submit validation, and close-before-await. Fake modal and
-// fake elements (no jsdom). Synthetic ids and names only.
+// PACCAR Decisiv estimate URL, the grouped roster checklist with only the main-
+// suggested ids pre-ticked, the AI auto-draft on open (Split View's ai.ask),
+// submit validation, and close-before-await. Fake modal and fake elements (no
+// jsdom). Synthetic ids and names only.
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 
 const fakeModal = vi.hoisted(() => {
   const st = { opts: null, panel: null, order: [] };
@@ -46,7 +50,7 @@ function mkPanel(body) {
     b.checked = /\schecked\b/.test(m[1]);
     return b;
   });
-  const map = { '#ra-dr-text': el(), '#ra-dr-count': el(), '#ra-dr-selected': el() };
+  const map = { '#ra-dr-text': el(), '#ra-dr-count': el(), '#ra-dr-selected': el(), '#ra-dr-suggest': el(), '#ra-dr-draft': el() };
   return { map, boxes, querySelector: (s) => map[s] || null, querySelectorAll: (s) => (s === '[data-dr-id]' ? boxes : []) };
 }
 
@@ -66,7 +70,7 @@ async function open(d) {
     fakeModal.st.panel = mkPanel(o.body);
     if (o.onMount) o.onMount(fakeModal.st.panel);
   });
-  await ra.openDecisivReplyModal(UNIT, ra.decisivReplyRefOf(UNIT), d);
+  return ra.openDecisivReplyModal(UNIT, ra.decisivReplyRefOf(UNIT), d);
 }
 const action = (label) => fakeModal.st.opts.actions.find((a) => a.label === label);
 
@@ -119,11 +123,32 @@ describe('roster checklist', () => {
     expect((html.match(/type="checkbox"/g) || []).length).toBe(3);
   });
 
-  it('the opened modal shows the case and no box is checked by default', async () => {
+  it('the opened modal shows the case; with no suggestion no box is checked', async () => {
     await open(deps());
     expect(fakeModal.st.opts.body).toContain('Decisiv case <b>' + CASE + '</b>');
     expect(fakeModal.st.panel.boxes).toHaveLength(3);
     expect(fakeModal.st.panel.boxes.every((b) => !b.checked)).toBe(true);
+    expect(fakeModal.st.opts.body).toContain('No suggested recipient');
+    expect(fakeModal.st.opts.body).toContain('<span id="ra-dr-selected">0</span>');
+  });
+
+  it('suggested ids are pre-ticked with the why hint; unknown suggested ids are ignored; others stay unticked', async () => {
+    const roster = { ok: true, caseId: CASE, estimateId: EST, contacts: CONTACTS,
+      suggested: { ids: [cid(1), cid(9)], tier: 'service_advisor', basis: 'tier', label: 'Service Advisor' } };
+    await open(deps({ decisivReplyRoster: vi.fn(async () => roster) }));
+    const body = fakeModal.st.opts.body;
+    const p = fakeModal.st.panel;
+    const box = (id) => p.boxes.find((b) => b.getAttribute('data-dr-id') === id);
+    expect(box(cid(1)).checked).toBe(true);
+    expect(box(cid(2)).checked).toBe(false);
+    expect(box(cid(3)).checked).toBe(false);
+    expect(body).toContain('Suggested: Service Advisor \u2014 1 pre-ticked');
+    expect(body).toContain('Dealer Writer A \u2014 Service Advisor \u2014 Dealer Group A (suggested)');
+    expect(body).toContain('<span id="ra-dr-selected">1</span>');
+    // The user can untick the suggestion freely.
+    box(cid(1)).checked = false;
+    await box(cid(1)).fire('change');
+    expect(p.map['#ra-dr-selected'].textContent).toBe('0');
   });
 });
 
@@ -162,5 +187,126 @@ describe('submit', () => {
     await ra.openDecisivReplyModal(UNIT, ra.decisivReplyRefOf(UNIT), d);
     expect(fakeModal.show).not.toHaveBeenCalled();
     expect(toast.show).toHaveBeenLastCalledWith('error', 'No dealer case roster found for this estimate; nothing can be sent.');
+  });
+});
+
+describe('AI auto-draft on open', () => {
+  const SUGGESTED = { ok: true, caseId: CASE, estimateId: EST, contacts: CONTACTS,
+    suggested: { ids: [cid(1)], tier: 'service_advisor', basis: 'tier', label: 'Service Advisor' } };
+  const AI_JSON = JSON.stringify({ lastStatus: 'Waiting on parts per Dealer Writer A', need: ['ETR', 'NEXT_STEP'], note: 'Please provide part numbers so we can help source' });
+  function aiDeps(ask) {
+    const d = deps({ decisivReplyRoster: vi.fn(async () => SUGGESTED) });
+    d.ai = { ask };
+    return d;
+  }
+  const status = () => fakeModal.st.panel.map['#ra-dr-draft'].textContent;
+  const text = () => fakeModal.st.panel.map['#ra-dr-text'].value;
+  const box1 = () => fakeModal.st.panel.boxes.find((b) => b.getAttribute('data-dr-id') === cid(1));
+
+  it('shows the drafting state, then fills the text and keeps the suggested recipient ticked', async () => {
+    let resolve;
+    const ask = vi.fn(() => new Promise((r) => { resolve = r; }));
+    const d = aiDeps(ask);
+    const { draft } = await open(d);
+    expect(fakeModal.st.opts.body).toContain('id="ra-dr-draft" class="ra-hint" role="status">' + ra.DECISIV_DRAFTING_TEXT);
+    expect(text()).toBe('');
+    expect(box1().checked).toBe(true);
+    resolve({ ok: true, text: AI_JSON });
+    expect(await draft).toBe(true);
+    expect(text().split('\n')[0]).toBe('UPDATE REQUEST - UNKNOWN - U100 - UNKNOWN');
+    expect(text()).toContain('NOTE: PLEASE PROVIDE PART NUMBERS SO WE CAN HELP SOURCE');
+    expect(text()).not.toContain('DEALER WRITER A');
+    expect(status()).toBe(ra.DECISIV_DRAFT_READY_TEXT);
+    expect(fakeModal.st.panel.map['#ra-dr-count'].textContent).toBe(text().length + '/' + ra.ESC_MAX);
+    expect(box1().checked).toBe(true);
+    expect(bridge.decisivReply).not.toHaveBeenCalled();
+  });
+
+  it('calls Split View\'s engine (ai.ask) once with priority high and an UPDATE REQUEST prompt', async () => {
+    const ask = vi.fn(async () => ({ ok: true, text: AI_JSON }));
+    const { draft } = await open(aiDeps(ask));
+    await draft;
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][1]).toEqual({ priority: 'high' });
+    expect(ask.mock.calls[0][0]).toContain('UPDATE REQUEST');
+    expect(ask.mock.calls[0][0]).toContain('U100');
+  });
+
+  it('a rejected draft leaves an empty editable box, the unavailable note, recipients ticked; staging still works', async () => {
+    const { draft } = await open(aiDeps(vi.fn(async () => { throw new Error('relay down'); })));
+    expect(await draft).toBe(false);
+    expect(text()).toBe('');
+    expect(status()).toBe(ra.DECISIV_DRAFT_UNAVAILABLE_TEXT);
+    expect(fakeModal.st.opts.body).not.toMatch(/<textarea[^>]*(disabled|readonly)/i);
+    expect(box1().checked).toBe(true);
+    fakeModal.st.panel.map['#ra-dr-text'].value = 'Any ETA?';
+    await action('Stage reply').onClick();
+    expect(bridge.decisivReply).toHaveBeenCalledWith({ unit: 'U100', estimateId: EST, srUrl: SR, caseId: CASE, text: 'Any ETA?', recipients: [cid(1)] });
+  });
+
+  it('unusable AI text or an { ok:false } result -> the same unavailable state', async () => {
+    for (const res of [{ ok: true, text: 'not json' }, { ok: false, error: 'x' }, '']) {
+      fakeModal.show.mockClear();
+      const { draft } = await open(aiDeps(vi.fn(async () => res)));
+      expect(await draft).toBe(false);
+      expect(text()).toBe('');
+      expect(status()).toBe(ra.DECISIV_DRAFT_UNAVAILABLE_TEXT);
+    }
+  });
+
+  it('a timed-out draft -> the unavailable state', async () => {
+    vi.useFakeTimers();
+    try {
+      const { draft } = await open(aiDeps(vi.fn(() => new Promise(() => {}))));
+      await vi.advanceTimersByTimeAsync(ra.DECISIV_DRAFT_TIMEOUT_MS + 1);
+      expect(await draft).toBe(false);
+      expect(status()).toBe(ra.DECISIV_DRAFT_UNAVAILABLE_TEXT);
+      expect(box1().checked).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('no AI bridge -> the unavailable state, nothing else changes', async () => {
+    const d = deps({ decisivReplyRoster: vi.fn(async () => SUGGESTED) });
+    const { draft } = await open(d);
+    expect(await draft).toBe(false);
+    expect(status()).toBe(ra.DECISIV_DRAFT_UNAVAILABLE_TEXT);
+    expect(box1().checked).toBe(true);
+  });
+
+  it('text typed while the draft runs is kept', async () => {
+    let resolve;
+    const { draft } = await open(aiDeps(vi.fn(() => new Promise((r) => { resolve = r; }))));
+    fakeModal.st.panel.map['#ra-dr-text'].value = 'My own words';
+    resolve({ ok: true, text: AI_JSON });
+    expect(await draft).toBe(false);
+    expect(text()).toBe('My own words');
+    expect(status()).toBe(ra.DECISIV_DRAFT_KEPT_TEXT);
+  });
+
+  it('a draft that lands after the composer was replaced is dropped', async () => {
+    let resolve;
+    const { draft } = await open(aiDeps(vi.fn(() => new Promise((r) => { resolve = r; }))));
+    const ta = fakeModal.st.panel.map['#ra-dr-text'];
+    ta.isConnected = false;
+    resolve({ ok: true, text: AI_JSON });
+    expect(await draft).toBe(false);
+    expect(ta.value).toBe('');
+  });
+});
+
+describe('reuse of the Split View engine (static)', () => {
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+  const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');
+  it('Split View and the Decisiv composer both draft through .ai.ask(; no new AI or reply path', () => {
+    const ud = read('renderer/src/js/views/unit-detail.js');
+    const fnStart = ud.indexOf('function _injectAISplitDraft');
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(ud.slice(fnStart, fnStart + 8000)).toContain('window.ai.ask(');
+    const raSrc = read('renderer/src/js/views/relay-actions.js');
+    expect(raSrc).toContain('d.ai.ask(');
+    expect(raSrc).not.toMatch(/relayReconcile|ipcRenderer/);
+    const pre = read('preload.js');
+    const chans = [...pre.matchAll(/'(decisiv:[^']+)'/g)].map((m) => m[1]).sort();
+    expect(chans).toEqual(['decisiv:reply', 'decisiv:reply-roster']);
   });
 });

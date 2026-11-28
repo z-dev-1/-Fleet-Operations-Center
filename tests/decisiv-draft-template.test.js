@@ -1,0 +1,137 @@
+// tests/decisiv-draft-template.test.js — the Decisiv UPDATE REQUEST template
+// helpers in renderer/src/js/views/relay-actions.js: deterministic facts, the
+// NEED gap set, the ai.ask prompt, slot parsing and the redacted final text.
+// Synthetic unit data and names only.
+import { describe, it, expect, vi } from 'vitest';
+
+vi.mock('../renderer/src/js/components/modal.js', () => ({ default: { show() {}, close() {}, isOpen: () => false } }));
+const ra = await import('../renderer/src/js/views/relay-actions.js');
+
+const NOW = new Date(2026, 10, 20, 12, 0).getTime();   // 11/20/2026 12:00 local
+const H = 3600000;
+const iso = (ms) => new Date(ms).toISOString();
+const BASE = {
+  equipmentId: 'U100',
+  dealerName: 'Example Truck Center',
+  savedPrimaryComponent: 'Engine',
+  offsiteStage: 'Repair in progress',
+  offsiteStageSince: iso(NOW - 50 * H),
+  created: iso(NOW - (3 * 24 + 5) * H),
+  vendorWorkOrderId: 'RO-5555',
+  lifecycleState: 'UNAVAILABLE',
+};
+const CONTACTS = [{ id: 'x1', name: 'Pat Example' }, { id: 'x2', name: 'Lee Sample' }];
+
+describe('decisivDraftFacts', () => {
+  it('fills unit / vendor / component / WO / downtime deterministically', () => {
+    const f = ra.decisivDraftFacts(BASE, NOW);
+    expect(f).toMatchObject({ unit: 'U100', vendor: 'Example Truck Center', component: 'Engine', vendorWo: 'RO-5555',
+      downtimeText: '3 DAYS 5 HOURS', lastStatus: 'Repair in progress', stale: true, etr: null, unavailable: true });
+    expect(f.sinceUpdateMs).toBe(50 * H);
+  });
+
+  it('vendor / component / WO fallbacks; workDuration when created is missing; timeline date counts as an update', () => {
+    const f = ra.decisivDraftFacts({ equipmentId: 'U1', vendor: 'Vendor X', level1: 'Brakes', dealerRo: '777', workDuration: '5 days',
+      repairTimeline: '11/19 - dealer called back\n11/10 - opened' }, NOW);
+    expect(f).toMatchObject({ vendor: 'Vendor X', component: 'Brakes', vendorWo: '777', downtimeText: '5 DAYS' });
+    expect(f.lastUpdateAt).toBe(new Date(2026, 10, 19).getTime());
+    expect(ra.decisivDraftFacts({ issueSummary: 'Coolant leak per Jane Doe email $1,200' }, NOW).component).not.toMatch(/\$|1,200/);
+  });
+});
+
+describe('decisivNeedCandidates (only the gaps)', () => {
+  const cands = (u) => ra.decisivNeedCandidates(ra.decisivDraftFacts(Object.assign({}, BASE, u), NOW));
+  it('a fresh status with an ETR asks only for the next step', () => {
+    expect(cands({ offsiteStageSince: iso(NOW - 2 * H), repairEtc: '2026-11-25' })).toEqual(['NEXT_STEP']);
+  });
+  it('stale + no ETR -> CURRENT STATUS and ETR', () => {
+    expect(cands({})).toEqual(['CURRENT_STATUS', 'ETR', 'NEXT_STEP']);
+  });
+  it('missed ETR -> ETR (rendered REVISED ETR)', () => {
+    expect(cands({ offsiteStageSince: iso(NOW - 2 * H), repairEtc: '2026-11-18' })).toEqual(['ETR', 'NEXT_STEP']);
+  });
+  it('parts ordered without an ETA or numbers -> PARTS ETA and PART NUMBERS', () => {
+    expect(cands({ offsiteStageSince: iso(NOW - 2 * H), repairEtc: '2026-11-25', partsStatus: 'ordered' }))
+      .toEqual(['PARTS_ETA', 'PART_NUMBERS', 'NEXT_STEP']);
+  });
+  it('parts mentioned with no parts status -> PART NUMBERS and PARTS ORDER STATUS; numbers known -> no PART NUMBERS', () => {
+    const fresh = { offsiteStageSince: iso(NOW - 2 * H), repairEtc: '2026-11-25' };
+    expect(cands(Object.assign({ lifecycleReason: 'PARTS_DELAY' }, fresh))).toEqual(['PART_NUMBERS', 'PARTS_ORDER_STATUS', 'NEXT_STEP']);
+    expect(cands(Object.assign({ offsiteStage: 'Waiting on parts', partsStatus: 'arrived', partNumbers: 'A1; B2' }, fresh))).toEqual(['NEXT_STEP']);
+  });
+});
+
+describe('buildDecisivDraftPrompt', () => {
+  it('carries the template, the rules, the candidates and the unit data; stays under 12,000 chars', () => {
+    const u = Object.assign({}, BASE, { asistNotes: 'x'.repeat(20000) + ' NEWEST DEALER NOTE', repairTimeline: '11/18 - waiting' });
+    const f = ra.decisivDraftFacts(u, NOW);
+    const p = ra.buildDecisivDraftPrompt(f, u, ra.decisivNeedCandidates(f));
+    expect(p).toContain('UPDATE REQUEST');
+    expect(p).toContain('CURRENT_STATUS, ETR, NEXT_STEP');
+    expect(p).toMatch(/NEVER write a person's name/);
+    expect(p).toContain('NEWEST DEALER NOTE');
+    expect(p).toContain('Example Truck Center');
+    expect(p.length).toBeLessThan(12000);
+  });
+});
+
+describe('parseDecisivDraftSlots', () => {
+  const CANDS = ['ETR', 'PART_NUMBERS', 'NEXT_STEP'];
+  it('parses fenced or prose-wrapped JSON and keeps only candidate NEEDs', () => {
+    const t = 'Sure:\n```json\n{"lastStatus":"Waiting on parts","need":["ETR","PARTS_ETA","etr","next step"],"note":"Please provide part numbers."}\n```';
+    expect(ra.parseDecisivDraftSlots({ ok: true, text: t }, CANDS)).toEqual({ lastStatus: 'Waiting on parts', need: ['ETR', 'NEXT_STEP'], note: 'Please provide part numbers.' });
+    expect(ra.parseDecisivDraftSlots('{"lastStatus":"x","need":[]}', CANDS).need).toEqual(CANDS);
+  });
+  it('unusable output -> null', () => {
+    expect(ra.parseDecisivDraftSlots({ ok: false, error: 'x' }, CANDS)).toBeNull();
+    expect(ra.parseDecisivDraftSlots({ ok: true, text: 'no json here' }, CANDS)).toBeNull();
+    expect(ra.parseDecisivDraftSlots('{"need":["ETR"]}', CANDS)).toBeNull();
+    expect(ra.parseDecisivDraftSlots('{bad json}', CANDS)).toBeNull();
+    expect(ra.parseDecisivDraftSlots(null, CANDS)).toBeNull();
+  });
+});
+
+describe('renderDecisivUpdateRequest', () => {
+  it('renders the template in caps with deterministic lines and the chosen NEEDs', () => {
+    const f = ra.decisivDraftFacts(BASE, NOW);
+    const t = ra.renderDecisivUpdateRequest(f, { lastStatus: 'Repair in progress, engine teardown', need: ['ETR', 'NEXT_STEP'], note: 'Please confirm the ETR.' }, { contacts: CONTACTS });
+    const lines = t.split('\n');
+    expect(lines[0]).toBe('UPDATE REQUEST - EXAMPLE TRUCK CENTER - U100 - ENGINE');
+    expect(lines[1]).toMatch(/^LAST STATUS: REPAIR IN PROGRESS, ENGINE TEARDOWN AS OF \d{2}\/\d{2}$/);
+    expect(lines[2]).toBe('NO UPDATE IN 2 DAYS 2 HOURS.');
+    expect(lines[3]).toBe('NEED: ETR / NEXT STEP');
+    expect(lines[4]).toBe('REASON: UNIT DOWN');
+    expect(lines[5]).toBe('DOWNTIME: 3 DAYS 5 HOURS');
+    expect(lines[6]).toBe('VENDOR WO: RO-5555');
+    expect(lines[7]).toBe('NOTE: PLEASE CONFIRM THE ETR.');
+  });
+
+  it('missed ETR -> REVISED ETR and ETR MISSED; urgent; missing WO / downtime lines are omitted; unknowns are UNKNOWN', () => {
+    const f = ra.decisivDraftFacts({ equipmentId: 'U2', offsiteStageSince: iso(NOW - 2 * H), repairEtc: '2026-11-18', urgent: 'Yes' }, NOW);
+    const t = ra.renderDecisivUpdateRequest(f, { lastStatus: 'In shop', need: ['ETR'], note: '' }, {});
+    expect(t).toContain('UPDATE REQUEST - UNKNOWN - U2 - UNKNOWN');
+    expect(t).toContain('\nETR MISSED.\n');
+    expect(t).toContain('NEED: REVISED ETR');
+    expect(t).toContain('REASON: URGENT - UNIT DOWN');
+    expect(t).not.toMatch(/VENDOR WO|DOWNTIME|NOTE:|<FILL/);
+  });
+
+  it('removes dollar amounts, emails, phones, "per <name> email" and roster names from the AI slots', () => {
+    const f = ra.decisivDraftFacts(BASE, NOW);
+    const t = ra.renderDecisivUpdateRequest(f, {
+      lastStatus: 'Estimate $1,234.56 sent per Jane Doe email',
+      need: ['NEXT_STEP'],
+      note: 'Pat Example please send part numbers to a.b@example.test or 555-123-4567 so we can help source',
+    }, { contacts: CONTACTS });
+    expect(t).not.toMatch(/\$|1,234|JANE|DOE|PAT EXAMPLE|@|555-123-4567/);
+    expect(t).toContain('UPDATE REQUEST - EXAMPLE TRUCK CENTER - U100 - ENGINE');
+    expect(t).toContain('NOTE: PLEASE SEND PART NUMBERS');
+    expect(t).toContain('HELP SOURCE');
+  });
+
+  it('is capped at ESC_MAX', () => {
+    const f = ra.decisivDraftFacts(BASE, NOW);
+    const t = ra.renderDecisivUpdateRequest(f, { lastStatus: 'y'.repeat(5000), need: [], note: 'z'.repeat(5000) }, {});
+    expect(t.length).toBeLessThanOrEqual(ra.ESC_MAX);
+  });
+});

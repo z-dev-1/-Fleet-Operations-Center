@@ -182,6 +182,22 @@ describe('loadCaseRoster / latestNoteId (mocked transport)', () => {
     expect(p).toBe('/mobilecomm/api/contacts/estimate_contacts_for_group.json?estimate_id=' + EST + '&group_id=-1&filter=subcase_dealer&mobile=false');
     expect(r).toEqual({ ok: true, caseId: EST, filter: 'subcase_dealer', contacts: dr.normalizeRoster([contact(1), contact(2)]) });
   });
+  it('withEngagement adds who engaged on the case from the same single feed read; without it the result is unchanged', async () => {
+    const notes = [{ id: 5000002, created_at: '11/11/26 9:00 am EST',
+      from: { groupId: -1, id: cid(1), name: 'Contact 1', job_role: 'service_advisor' },
+      recipients: [{ groupId: -2, id: cid(2), name: 'Contact 2' }] }];
+    const api = rosterApi({ subcase_dealer: [contact(1), contact(2)] }, notes);
+    dr._setDepsForTest({ api });
+    const r = await dr.loadCaseRoster({ estimateId: EST, srUrl: SR }, { withEngagement: true });
+    expect(api.getActivityLogs).toHaveBeenCalledTimes(1);
+    expect(r.ok).toBe(true);
+    expect(r.engaged).toEqual([{ id: cid(1), name: 'Contact 1', jobRole: 'service_advisor', rank: 0 }]);
+    const api2 = rosterApi({ subcase_dealer: [contact(1), contact(2)] }, notes);
+    dr._setDepsForTest({ api: api2 });
+    const plain = await dr.loadCaseRoster({ estimateId: EST, srUrl: SR });
+    expect(plain).toEqual({ ok: true, caseId: EST, filter: 'subcase_dealer', contacts: dr.normalizeRoster([contact(1), contact(2)]) });
+    expect('engaged' in (await dr.latestNoteId({ estimateId: EST, srUrl: SR }))).toBe(false);
+  });
   it('dealer case (like the captured filter=dealer case): subcase_dealer empty -> falls back to filter=dealer', async () => {
     const api = rosterApi({ subcase_dealer: [], dealer: [contact(3), contact(4), contact(5)] });
     dr._setDepsForTest({ api });

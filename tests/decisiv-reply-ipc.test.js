@@ -92,6 +92,32 @@ describe('decisiv:reply-roster', () => {
     expect(api.getEstimateContacts).not.toHaveBeenCalled();
   });
 
+  it('suggests the Service Advisor (ids only); the Amazon-side contact is never suggested', async () => {
+    mockApi();
+    const r = await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR });
+    expect(r.suggested).toEqual({ ids: [cid(1)], tier: 'service_advisor', basis: 'tier', label: 'Service Advisor' });
+  });
+
+  it('an SA who authored a feed note is suggested as engaged; engaged-only names and emails never reach the renderer', async () => {
+    const roster = [
+      { id: cid(1), name: 'Dealer Writer A', job_role: 'Service Advisor', sub_group: 'Dealer Group A', filter_name: 'dealer' },
+      { id: cid(3), name: 'Dealer Writer C', job_role: 'Service Advisor', sub_group: 'Dealer Group A', filter_name: 'dealer' },
+    ];
+    mockApi({
+      apiGetForCase: vi.fn(async () => roster),
+      getActivityLogs: vi.fn(async () => ({ notes: [{ id: 5000002, created_at: '11/11/26 9:00 am EST',
+        from: { groupId: -1, id: cid(3), name: 'Dealer Writer C', email: 'c@example.test', job_role: 'service_advisor' },
+        recipients: [{ groupId: -1, id: cid(77), name: 'Engaged Only Person', email: 'e@example.test' }] }] })),
+    });
+    const r = await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR });
+    expect(r.suggested).toMatchObject({ ids: [cid(3)], basis: 'engaged', tier: 'service_advisor' });
+    expect(r.suggested.ids.every((id) => r.contacts.some((c) => c.id === id))).toBe(true);
+    const s = JSON.stringify(r);
+    expect(s).not.toContain('@');
+    expect(s).not.toContain('Engaged Only Person');
+    expect(r).not.toHaveProperty('engaged');
+  });
+
   it('a Volvo (volvopg.asist) estimate URL is accepted like PACCAR', async () => {
     const api = mockApi();
     const r = await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: 'https://volvopg.asist.decisiv.net/fleet/estimates/' + EST });
