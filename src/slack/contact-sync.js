@@ -41,6 +41,34 @@ function _findContact(slackId) {
   } catch (_) { return null; }
 }
 
+// Fields that change on every fetch without changing the contact's data.
+const _STAMP_FIELDS = ['slackProfileRetrievedAt'];
+
+function _cmp(v) {
+  // suggestedIdentity.proposedAt is a fresh timestamp on every build.
+  if (v && typeof v === 'object' && !Array.isArray(v) && 'proposedAt' in v) {
+    const c = Object.assign({}, v); delete c.proposedAt; return JSON.stringify(c);
+  }
+  return JSON.stringify(v);
+}
+
+/**
+ * _hasDataChange(existing, patch) -> true when the upsert would change any
+ * stored value other than the retrieved-at stamp. Mirrors the contact-book
+ * no-blank merge: undefined/null never write, and a blank string never
+ * overwrites a populated value.
+ */
+function _hasDataChange(existing, patch) {
+  for (const k of Object.keys(patch)) {
+    if (_STAMP_FIELDS.includes(k)) continue;
+    const v = patch[k];
+    if (v === undefined || v === null) continue;
+    if (typeof v === 'string' && v.trim() === '' && existing[k]) continue;
+    if (_cmp(v) !== _cmp(existing[k])) return true;
+  }
+  return false;
+}
+
 function _logChange(entry) {
   if (!store) return;
   try {
@@ -145,6 +173,20 @@ async function syncSender(slackId, opts) {
     action = 'suggested';
   }
   // DEFAULT tier: only the SAFE metadata patch (action stays 'metadata').
+
+  // 4b) NO-OP GATE: when the fetch changed nothing but the retrieved-at stamp
+  //     and the stored stamp is still within TTL (force / high-risk refresh),
+  //     skip the write: no contacts.json rewrite, no contacts:updated event.
+  //     A STALE stamp is still advanced (once per TTL) so the freshness gate
+  //     remembers this profile and skips the next polls.
+  if (existing && !_hasDataChange(existing, patch)) {
+    const fresh = enrichMod.freshnessOf(existing, opts.ttlMs);
+    if (fresh.hasProfile && !fresh.stale) {
+      return { ok: true, action: 'none', enriched: true, tier: verdict.tier,
+        identityType: existing.identityType || classification.identityType,
+        confidence: classification.confidence, reason: er.reason + '; no contact data changed', contactId: existing.id };
+    }
+  }
 
   // 5) WRITE as an AUTOMATED (non-operator) upsert — the Phase 4 contact-book
   //    gate strips any trusted_autonomous that slipped through (defense in depth).

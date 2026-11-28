@@ -10357,3 +10357,47 @@ textarea.rca-input { resize: vertical; line-height: 1.4; }
 .aperia-muted { color: var(--mut, #8b949e); }
 .aperia-bulk textarea { font: inherit; box-sizing: border-box; }
 .aperia-bulk-table { margin-top: 6px; }
+
+/* ── Idle motion pause (24/7 perf) ─────────────────────────────────────────
+   renderer/src/js/motion-pause.js adds body.motion-paused while the window is
+   blurred or hidden. Only animation-play-state changes; the elements, classes
+   and values they show are untouched. Covers every infinite animation in this
+   file. Reduced-motion users get the same pause. */
+body.motion-paused .live-dot,
+body.motion-paused .pri-dot.action,
+body.motion-paused .pr,
+body.motion-paused .dots span,
+body.motion-paused .brand-icon,
+body.motion-paused .scan-line,
+body.motion-paused .am-livdot,
+body.motion-paused .sla-urgent,
+body.motion-paused .esc-flag,
+body.motion-paused .loading-spinner,
+body.motion-paused .tb-live-dot,
+body.motion-paused .tb-sync-btn--spinning .tb-sync-icon,
+body.motion-paused .fleet-table-wrap.syncing::before,
+body.motion-paused .dp-ai-spinner,
+body.motion-paused .vab__pill-spinner,
+body.motion-paused .vab__pill-review-dot,
+body.motion-paused .dp-header__scan,
+body.motion-paused .dp-etc-fill--overdue,
+body.motion-paused .pin-dot--crit,
+body.motion-paused .lcr-pill--expired,
+body.motion-paused .pm-pill--overdue,
+body.motion-paused .badge--risk-high,
+body.motion-paused .dp-empty,
+body.motion-paused .tb-sync-btn.syncing,
+body.motion-paused .status-bar__dot,
+body.motion-paused .sd-midway-dot.expired,
+body.motion-paused .breach-flag,
+body.motion-paused .rca-item__dot,
+body.motion-paused .health-dot--fair,
+body.motion-paused .health-dot--poor { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+  .live-dot, .pri-dot.action, .pr, .dots span, .brand-icon, .scan-line, .am-livdot,
+  .sla-urgent, .esc-flag, .loading-spinner, .tb-live-dot, .tb-sync-btn--spinning .tb-sync-icon,
+  .fleet-table-wrap.syncing::before, .dp-ai-spinner, .vab__pill-spinner, .vab__pill-review-dot,
+  .dp-header__scan, .dp-etc-fill--overdue, .pin-dot--crit, .lcr-pill--expired, .pm-pill--overdue,
+  .badge--risk-high, .dp-empty, .tb-sync-btn.syncing, .status-bar__dot, .sd-midway-dot.expired,
+  .breach-flag, .rca-item__dot, .health-dot--fair, .health-dot--poor { animation-play-state: paused !important; }
+}

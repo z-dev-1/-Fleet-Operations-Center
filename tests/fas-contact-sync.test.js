@@ -16,6 +16,7 @@ const idResolver = require('../src/slack/identity-resolver');
 const sync = require('../src/slack/contact-sync');
 const profiles = require('../src/orcha/fas/sender-profiles');
 const slackSend = require('../src/scrapers/slack_send');
+const contactBook = require('../src/services/contact-book');
 
 beforeEach(() => { store.save('contacts', []); store.save('slackIdentityMappings', {}); store.save('slackIdentityChangeLog', []); });
 afterEach(() => { vi.restoreAllMocks(); try { fs.rmSync(tmpDir, { recursive: true }); } catch (_) {} fs.mkdirSync(tmpDir, { recursive: true }); });
@@ -40,10 +41,37 @@ describe('profile-enrichment — shouldEnrich', () => {
     const r = enrich.shouldEnrich({ slackProfileRetrievedAt: new Date().toISOString() }, { force: true });
     expect(r.enrich).toBe(true);
   });
-  it('missing critical field + needClassification → enrich', () => {
+  it('fresh profile + missing critical field + needClassification → skip (fresh wins)', () => {
     const r = enrich.shouldEnrich({ slackProfileRetrievedAt: new Date().toISOString(), email: '' }, { needClassification: true });
+    expect(r.enrich).toBe(false);
+    expect(r.reason).toBe('fresh profile within TTL (missing fields unfillable)');
+  });
+  it('A1 regression: fresh profile with empty org (never returned by Slack) → skip', () => {
+    const c = { slackProfileRetrievedAt: new Date().toISOString(), email: 'z@amazon.com', title: 'Fleet Specialist', org: '', organization: '' };
+    const r = enrich.shouldEnrich(c, { needClassification: true });
+    expect(r.enrich).toBe(false);
+    expect(r.reason).toMatch(/fresh profile within TTL/);
+  });
+  it('no profile + needClassification → enrich (first-contact)', () => {
+    const r = enrich.shouldEnrich({ email: '', org: '' }, { needClassification: true });
     expect(r.enrich).toBe(true);
-    expect(r.reason).toMatch(/missing critical/);
+    expect(r.reason).toBe('first-contact');
+  });
+  it('stale profile with missing fields + needClassification → enrich (stale)', () => {
+    const old = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+    const r = enrich.shouldEnrich({ slackProfileRetrievedAt: old, org: '' }, { needClassification: true });
+    expect(r.enrich).toBe(true);
+    expect(r.reason).toMatch(/stale/);
+  });
+  it('force and highRiskAction still enrich a fresh profile with missing fields', () => {
+    const c = { slackProfileRetrievedAt: new Date().toISOString(), org: '' };
+    expect(enrich.shouldEnrich(c, { needClassification: true, force: true }).enrich).toBe(true);
+    const hr = enrich.shouldEnrich(c, { needClassification: true, highRiskAction: true });
+    expect(hr.enrich).toBe(true);
+    expect(hr.reason).toMatch(/high-risk/);
+  });
+  it('org is not a field that can force a re-fetch', () => {
+    expect(enrich.CRITICAL_FIELDS).not.toContain('org');
   });
 });
 
@@ -142,6 +170,83 @@ describe('contact-sync — syncSender', () => {
     const res = await sync.syncSender('U_FRESH', {});
     expect(res.action).toBe('none');
     expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('A1: fresh contact with empty org → no Slack call, no upsert, no contacts.json rewrite', async () => {
+    store.save('contacts', [{ id: 'c3', type: 'slack', slackId: 'U_NOORG', name: 'NoOrg', identityType: 'internal',
+      email: 'n@amazon.com', title: 'x', slackProfileRetrievedAt: new Date().toISOString() }]);
+    const fetchSpy = vi.spyOn(slackSend, 'fetchUserProfile').mockResolvedValue(null);
+    const upsertSpy = vi.spyOn(contactBook, 'upsert');
+    const saveSpy = vi.spyOn(store, 'save');
+    const res = await sync.syncSender('U_NOORG', {});
+    expect(res.ok).toBe(true);
+    expect(res.action).toBe('none');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(saveSpy.mock.calls.some(c => c[0] === 'contacts')).toBe(false);
+  });
+
+  it('A1: repeated polls after first contact fetch Slack once and write once', async () => {
+    const fetchSpy = vi.spyOn(slackSend, 'fetchUserProfile').mockImplementation(async () => ({
+      slackId: 'U_POLL', realName: 'Poll', email: 'p@amazon.com', emailDomain: 'amazon.com',
+      title: 'Fleet Specialist', customFields: {}, retrievedAt: new Date().toISOString(), source: 'slack.users.info',
+    }));
+    const upsertSpy = vi.spyOn(contactBook, 'upsert');
+    for (let i = 0; i < 5; i++) await sync.syncSender('U_POLL', { name: 'Poll' });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('A1: forced refresh where only retrievedAt changed → no upsert, no contacts.json rewrite', async () => {
+    const prof = () => ({
+      slackId: 'U_SAME', realName: 'Same', email: 's@amazon.com', emailDomain: 'amazon.com',
+      title: 'Fleet Specialist', customFields: {}, retrievedAt: new Date().toISOString(), source: 'slack.users.info',
+    });
+    vi.spyOn(slackSend, 'fetchUserProfile').mockImplementation(async () => prof());
+    await sync.syncSender('U_SAME', { name: 'Same' });           // first contact writes
+    const before = store.load('contacts', []).find(x => x.slackId === 'U_SAME');
+    const upsertSpy = vi.spyOn(contactBook, 'upsert');
+    const saveSpy = vi.spyOn(store, 'save');
+    const res = await sync.syncSender('U_SAME', { force: true }); // same data, new retrievedAt
+    expect(res.ok).toBe(true);
+    expect(res.enriched).toBe(true);
+    expect(res.action).toBe('none');
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(saveSpy.mock.calls.some(c => c[0] === 'contacts')).toBe(false);
+    const after = store.load('contacts', []).find(x => x.slackId === 'U_SAME');
+    expect(after).toEqual(before);
+  });
+
+  it('A1: forced refresh with a real data change still writes', async () => {
+    let title = 'Fleet Specialist';
+    vi.spyOn(slackSend, 'fetchUserProfile').mockImplementation(async () => ({
+      slackId: 'U_CHG', realName: 'Chg', email: 'c@amazon.com', emailDomain: 'amazon.com',
+      title, customFields: {}, retrievedAt: new Date().toISOString(), source: 'slack.users.info',
+    }));
+    await sync.syncSender('U_CHG', { name: 'Chg' });
+    title = 'Fleet Manager';
+    const upsertSpy = vi.spyOn(contactBook, 'upsert');
+    await sync.syncSender('U_CHG', { force: true });
+    expect(upsertSpy).toHaveBeenCalledTimes(1);
+    expect(store.load('contacts', []).find(x => x.slackId === 'U_CHG').title).toBe('Fleet Manager');
+  });
+
+  it('A1: stale profile with unchanged data still advances retrievedAt so later polls skip', async () => {
+    const old = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+    const prof = () => ({
+      slackId: 'U_STALE', realName: 'Stale', email: 'st@amazon.com', emailDomain: 'amazon.com',
+      title: 'Fleet Specialist', customFields: {}, retrievedAt: new Date().toISOString(), source: 'slack.users.info',
+    });
+    const fetchSpy = vi.spyOn(slackSend, 'fetchUserProfile').mockImplementation(async () => prof());
+    await sync.syncSender('U_STALE', { name: 'Stale' });
+    const all = store.load('contacts', []);
+    all.find(x => x.slackId === 'U_STALE').slackProfileRetrievedAt = old;
+    store.save('contacts', all);
+    await sync.syncSender('U_STALE', {});                         // stale -> fetch + stamp
+    const c = store.load('contacts', []).find(x => x.slackId === 'U_STALE');
+    expect(c.slackProfileRetrievedAt).not.toBe(old);
+    await sync.syncSender('U_STALE', {});                         // fresh again -> skip
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
   });
 
   it('operator-confirmed identity is not downgraded by a weaker auto classification', async () => {

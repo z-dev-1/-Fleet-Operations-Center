@@ -8,8 +8,8 @@
  *     from the Contact Book — unchanged, cheap, local).
  *   - Slack profile enrichment does NOT hit Slack every message. It runs only
  *     on FIRST CONTACT, when the stored profile is STALE (TTL), or on a FORCE
- *     refresh (missing identity-critical fields, or a high-risk action needs
- *     stronger identity confidence).
+ *     refresh (operator request, or a high-risk action needs stronger identity
+ *     confidence). Blank fields on a fresh profile do not force a re-fetch.
  *
  * This module decides WHETHER to enrich and performs the fetch; it does NOT
  * classify (identity-resolver) or assign permissions (permission-policy). The
@@ -22,9 +22,12 @@ let logger; try { logger = require('../utils/logger').createLogger('profile-enri
 // Default TTL for a cached Slack profile (spec #9: ~24h).
 const DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
 
-// Identity-critical fields — if any are missing, a force refresh is warranted
-// when the information is needed for classification (spec #9).
-const CRITICAL_FIELDS = ['email', 'title', 'org'];
+// Identity-critical fields, reported when missing on a fresh profile. They no
+// longer force a re-fetch inside the TTL: a fresh profile already holds what
+// Slack returns, so fetching again cannot fill them. `org` is not listed
+// because slack_send.fetchUserProfile never returns an org, so it can never be
+// filled by a fetch.
+const CRITICAL_FIELDS = ['email', 'title'];
 
 function _now() { return Date.now(); }
 function _slackSend() { try { return require('../scrapers/slack_send'); } catch (_) { return null; } }
@@ -48,9 +51,10 @@ function freshnessOf(contact, ttlMs) {
  * Decides whether a Slack profile fetch is warranted (spec #9):
  *   - FIRST CONTACT (no stored profile) -> yes
  *   - STALE (older than TTL) -> yes
- *   - MISSING identity-critical field needed for classification -> yes
  *   - FORCE (operator request / high-risk action requires stronger identity) -> yes
- *   - otherwise -> no (use the Contact Book immediately; spec #9)
+ *   - otherwise (fresh profile within TTL) -> no, even when an identity-critical
+ *     field is blank: the profile was already fetched, so remember it and skip
+ *     until the TTL expires (use the Contact Book immediately; spec #9)
  */
 function shouldEnrich(contact, opts) {
   opts = opts || {};
@@ -58,13 +62,14 @@ function shouldEnrich(contact, opts) {
   const fresh = freshnessOf(contact, opts.ttlMs);
   if (!fresh.hasProfile) return { enrich: true, reason: 'first-contact' };
   if (fresh.stale) return { enrich: true, reason: 'stale (' + Math.round(fresh.ageMs / 3600000) + 'h old)' };
-  // Missing a critical field that classification needs.
-  if (opts.needClassification) {
-    const missing = CRITICAL_FIELDS.filter(f => !contact || !String(contact[f] || contact[f === 'org' ? 'organization' : f] || '').trim());
-    if (missing.length) return { enrich: true, reason: 'missing critical field(s): ' + missing.join(', ') };
-  }
   // High-risk action requires stronger identity confidence (spec #9).
   if (opts.highRiskAction) return { enrich: true, reason: 'high-risk action needs identity confidence' };
+  // Fresh profile wins over blank fields: a re-fetch inside the TTL returns the
+  // same profile and cannot fill them.
+  if (opts.needClassification) {
+    const missing = CRITICAL_FIELDS.filter(f => !contact || !String(contact[f] || '').trim());
+    if (missing.length) return { enrich: false, reason: 'fresh profile within TTL (missing fields unfillable)' };
+  }
   return { enrich: false, reason: 'fresh profile within TTL' };
 }
 

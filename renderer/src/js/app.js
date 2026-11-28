@@ -30,6 +30,7 @@ import { initKeyboardShortcuts }          from './components/keyboard-shortcuts.
 import { initSmartSearch }               from './components/smart-search.js';
 import { initUnitCompare }              from './components/unit-compare.js';
 import { initTheme }                      from './nexus-theme.js';
+import { init as initMotionPause }        from './motion-pause.js';
 
 import { init as initFleetView }          from './views/fleet.js';
 import { init as initUnitDetail }         from './views/unit-detail.js';
@@ -125,6 +126,7 @@ initNexusSidebar();
   initTimeline();
 initStatusBar(document.getElementById('status-bar-mount'));
   initTheme();
+  initMotionPause();   // pause decorative CSS animations while blurred/hidden
   initKeyboardShortcuts();
   initSmartSearch();
   initUnitCompare();

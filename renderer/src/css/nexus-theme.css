@@ -1012,3 +1012,18 @@ html, body {
 
 /* Vendor filter */
 #tb-vendor.tb-select { max-width: 140px; }
+
+/* ── Idle motion pause (24/7 perf) ─────────────────────────────────────────
+   body.motion-paused is set by renderer/src/js/motion-pause.js while the
+   window is blurred or hidden. Covers every infinite animation in this file;
+   only animation-play-state changes. */
+body.motion-paused #nexus-bg::before,
+body.motion-paused .nx-header__logo,
+body.motion-paused .nx-timeline__dot--current,
+body.motion-paused .nx-status__dot,
+body.motion-paused .wt-header__stuck,
+body.motion-paused .tb-live-dot { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+  #nexus-bg::before, .nx-header__logo, .nx-timeline__dot--current, .nx-status__dot,
+  .wt-header__stuck, .tb-live-dot { animation-play-state: paused !important; }
+}
