@@ -92,14 +92,21 @@ describe('every format, line by line (§B8.3)', () => {
     expect(lines(Object.assign({}, shape, { partsAsOf: null }), f)[1]).toBe('LAST STATUS: PARTS ON BACKORDER');
     expect(r(shape, {}, f).text).not.toMatch(/11\/18/);
   });
-  it('R1-LOW-1: the stage detail prints only when the stage source is offsite or both, else the stage label', () => {
+  it('R1-LOW-1: the stage detail is hidden only when the stage source is relay (then the stage label)', () => {
     const f = fu('UPDATE_REQUEST', { asks: [A('ETR', 'ETR')] });
     const base = Object.assign({}, FACTS, { stageDetail: 'Road Test' });
     expect(lines(Object.assign({}, base, { stageSource: 'offsite' }), f)[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
     expect(lines(Object.assign({}, base, { stageSource: 'both' }), f)[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
     expect(lines(Object.assign({}, base, { stageSource: 'relay' }), f)[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
-    expect(lines(Object.assign({}, base, { stageSource: null }), f)[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
-    expect(lines(base, f)[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
+    expect(lines(Object.assign({}, base, { stageSource: null }), f)[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
+    expect(lines(base, f)[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
+    // Source null (no stage resolved) keeps the off-site detail: the 321838 and B12263 shapes.
+    const none = Object.assign({}, FACTS, { stage: null, stageLabel: null, stageAsOf: null, stageSource: null });
+    expect(lines(Object.assign({}, none, { stageDetail: 'No status set by the dealer yet', etr: '2026-11-30' }),
+      fu('ETR_CONFIRMATION', { asks: [A('ETR_CONFIRM', 'CONFIRM UNIT WILL BE COMPLETE BY 11/30')] }))[1]).toBe('LAST STATUS: NO STATUS SET BY THE DEALER YET, ETR 11/30');
+    expect(lines(Object.assign({}, none, { stageDetail: 'In-repair' }), f)[1]).toBe('LAST STATUS: REPAIR');
+    // Relay won and there is no stage label: no LAST STATUS line.
+    expect(lines(Object.assign({}, base, { stageSource: 'relay', stageLabel: null }), f)[1]).toBe('NEED:');
     // The AI lastStatus slot still wins.
     expect(lines(Object.assign({}, base, { stageSource: 'relay' }), f, { lastStatus: 'In bay' })[1]).toBe('LAST STATUS: IN BAY AS OF 11/24');
   });

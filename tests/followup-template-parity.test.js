@@ -32,6 +32,9 @@ const FIXTURES = [
   [Object.assign({}, BASE, { stageAsOf: at(18, 12), stageSource: 'offsite', stageDetail: 'Parts on B/O', partsStatus: 'backorder', partsAsOf: at(25, 18) }), {}, {}],
   [Object.assign({}, BASE, { stageSource: 'relay', stageDetail: 'Road Test', partsAsOf: at(26, 9) }), {}, {}],
   [Object.assign({}, BASE, { stageSource: 'both', stageDetail: 'Road Test', partsAsOf: null }), {}, {}],
+  // Source null (no stage resolved): 321838 and B12263 shapes keep the off-site detail.
+  [Object.assign({}, BASE, { stage: null, stageLabel: null, stageAsOf: null, stageSource: null, stageDetail: 'No status set by the dealer yet', etr: '2026-11-30' }), {}, {}],
+  [Object.assign({}, BASE, { stage: null, stageLabel: null, stageAsOf: null, stageSource: null, stageDetail: 'In-repair', partsStatus: null }), {}, {}],
 ];
 const ASKS = [A('REVISED_ETR', 'REVISED ETR'), A('ETR', 'ETR'), A('PARTS_ETA', 'PARTS ETA FOR AB_12+3'), A('ORDER_NUMBER', 'ORDER / PO # FOR AB-1'), A('PM_DOT', 'ADD DUE PM/DOT INSPECTION TO RO')];
 const EXTRA = {
@@ -60,14 +63,16 @@ describe('main vs renderer follow-up branch', () => {
       }
     }
   }
-  it('covers 15 fixtures x 7 templates x 3 refModes', () => { expect(n).toBe(15 * 7 * 3); });
-  it('R1-LOW-1: both twins date the 321364 parts line by the parts claim and gate the stage detail by source', () => {
+  it('covers 17 fixtures x 7 templates x 3 refModes', () => { expect(n).toBe(17 * 7 * 3); });
+  it('R1-LOW-1: both twins date the 321364 parts line by the parts claim and hide the stage detail only for a relay stage', () => {
     const asks = [A('PARTS_ETA', 'PARTS ETA FOR 4389554')];
     for (const fn of [(id, f, o) => RAD.renderUpdateRequest(f, {}, { followUp: Object.assign({ templateId: id }, o) }).text, (id, f, o) => ra.renderFollowUpText(id, f, {}, o)]) {
       expect(fn('PARTS_UPDATE_REQUEST', FIXTURES[12][0], { asks }).split('\n')[1]).toBe('LAST STATUS: PARTS ON BACKORDER AS OF 11/25');
       expect(fn('UPDATE_REQUEST', FIXTURES[13][0], { asks }).split('\n')[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
       expect(fn('UPDATE_REQUEST', FIXTURES[14][0], { asks }).split('\n')[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
       expect(fn('PARTS_UPDATE_REQUEST', FIXTURES[14][0], { asks }).split('\n')[1]).toBe('LAST STATUS: PARTS ORDERED');
+      expect(fn('ETR_CONFIRMATION', FIXTURES[15][0], { asks }).split('\n')[1]).toBe('LAST STATUS: NO STATUS SET BY THE DEALER YET, ETR 11/30');
+      expect(fn('UPDATE_REQUEST', FIXTURES[16][0], { asks }).split('\n')[1]).toBe('LAST STATUS: REPAIR');
     }
   });
 });

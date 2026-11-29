@@ -494,8 +494,8 @@ function _renderFollowUp(facts, slots, fu, contacts) {
   const etr = _fuMd(f.etr);
   const asOf = _fuMd(f.stageAsOf);
   const partsAsOf = _fuMd(f.partsAsOf);
-  // The off-site stage detail only when the resolved stage came from the off-site record.
-  const detail = f.stageSource === 'offsite' || f.stageSource === 'both' ? _fuCleanSlot(f.stageDetail, contacts) : '';
+  // The off-site stage detail is hidden only when the resolved stage came from Relay.
+  const detail = f.stageSource === 'relay' ? '' : _fuCleanSlot(f.stageDetail, contacts);
   const status = id === 'CONFIRMATION_NEEDED' ? ''
     : (_fuCleanSlot(s.lastStatus, contacts).slice(0, 80) || detail || _fuStr(f.stageLabel));
   const head = [TITLES[id], _fuStr(f.dealerName), _fuStr(f.unit), _fuStr(f.component)].filter(Boolean).join(' - ');
