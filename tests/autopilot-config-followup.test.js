@@ -18,6 +18,7 @@ describe('defaults (§B15)', () => {
       actions: {
         offsiteUpdate: { mode: 'approval' }, updateRequest: { mode: 'approval' }, updateRequestRelay: { mode: 'off' },
         dealerQuestion: { mode: 'auto' }, completeFlag: { mode: 'approval' }, proposalText: { mode: 'approval' },
+        dtnaUpdateRequest: { mode: 'approval' },
       },
       scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, aiDailyMax: 60, preEtrBusinessDays: 1,
       businessDays: true, commitmentGraceHours: 3, aiCommitmentFallback: true, aiCommitmentMinConfidence: 0.7, aiJudgment: true,
@@ -26,7 +27,7 @@ describe('defaults (§B15)', () => {
       businessHours: { enabled: false, start: 7, end: 18, days: [1, 2, 3, 4, 5] }, pruneDays: 30,
     });
     expect(cfg.warnings).toEqual([]);
-    expect(C.AUTO_LOCKED).toEqual(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText']);
+    expect(C.AUTO_LOCKED).toEqual(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest']);
   });
 });
 

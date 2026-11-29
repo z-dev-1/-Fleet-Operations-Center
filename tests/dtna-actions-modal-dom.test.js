@@ -62,6 +62,41 @@ describe('dtnaPostButtonHtml', () => {
   });
 });
 
+describe('openDtnaCommentModal opts.initialText (Autopilot Vendor follow-up)', () => {
+  function openWith(opts) {
+    sel = { '#dtna-cm-text': el(), '#dtna-cm-draft': el(), '#dtna-cm-count': el() };
+    fakeModal.st.panel = { querySelector: (s) => sel[s] || null };
+    toast = { show: vi.fn() };
+    confirm = vi.fn(() => false);
+    bridge = { draftComment: vi.fn(async () => ({ ok: true, draft: 'AI text' })), postComment: vi.fn(async () => ({ ok: true, outcome: 'sent' })) };
+    A.openDtnaCommentModal(UNIT, { caseId: CASE }, { modal: fakeModal, toast, bridge, confirm }, opts);
+  }
+  it('pre-fills the textarea and the counter; the send carries aiDrafted:false; nothing is sent on open', async () => {
+    openWith({ initialText: 'UPDATE REQUEST - B12263\nREF: DTNA CASE 15739936' });
+    expect(sel['#dtna-cm-text'].value).toBe('UPDATE REQUEST - B12263\nREF: DTNA CASE 15739936');
+    expect(sel['#dtna-cm-count'].textContent).toBe('47/2000');
+    expect(bridge.postComment).not.toHaveBeenCalled();
+    await action('Send to DTNA').onClick();
+    expect(bridge.postComment).toHaveBeenCalledWith({ equipmentId: '122269', caseId: CASE, text: 'UPDATE REQUEST - B12263\nREF: DTNA CASE 15739936', aiDrafted: false });
+  });
+  it('AI draft asks before replacing the pre-filled text', async () => {
+    openWith({ initialText: 'TEMPLATE TEXT' });
+    await sel['#dtna-cm-draft'].fire('click');
+    expect(confirm).toHaveBeenCalledWith('Replace the comment text with an AI draft?');
+    expect(bridge.draftComment).not.toHaveBeenCalled();
+    expect(sel['#dtna-cm-text'].value).toBe('TEMPLATE TEXT');
+  });
+  it('slices to 2000 chars; a non-string or no opts leaves the textarea empty', () => {
+    openWith({ initialText: 'X'.repeat(2500) });
+    expect(sel['#dtna-cm-text'].value.length).toBe(2000);
+    openWith({ initialText: 42 });
+    expect(sel['#dtna-cm-text'].value).toBe('');
+    openWith(undefined);
+    expect(sel['#dtna-cm-text'].value).toBe('');
+    expect(sel['#dtna-cm-count'].textContent).toBe('');
+  });
+});
+
 describe('openDtnaCommentModal', () => {
   it('opens with the dealer-visible warning and a 2000-char textarea; nothing is sent on open', () => {
     open();

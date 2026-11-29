@@ -32,7 +32,7 @@ try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = {
 // Off-site follow-up facade (design §B12.4, §B13, §B19).
 const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
 const FU_DISMISS_PREFIX = 'dismiss-followup:';
-const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText']);
+const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay']);
 const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
 const FU_JUDGE_SPACING_MS = 10 * 60000;
@@ -327,7 +327,7 @@ function createAutopilot(deps) {
     const keys = (Array.isArray(row.asks) ? row.asks : []).map((a) => (a && typeof a === 'object' ? a.key : a)).filter(Boolean);
     const norm = row.resolver && row.resolver.norm ? row.resolver.norm : null;
     const ledgerRow = {
-      unit_id: unit, episode_key: row.episode_key, channel: relay ? 'relay' : 'decisiv', what: relay ? 'facts' : 'asks',
+      unit_id: unit, episode_key: row.episode_key, channel: relay ? 'relay' : (action === 'dtnaUpdateRequest' ? 'dtna' : 'decisiv'), what: relay ? 'facts' : 'asks',
       fp: relay ? fuLedger.factsFp(norm || {}) : fuLedger.asksFp(keys),
       keys_json: relay ? null : JSON.stringify(keys), facts_json: relay && norm ? JSON.stringify(norm) : null, at: now,
     };
@@ -479,7 +479,17 @@ function createAutopilot(deps) {
       const u = normUnit(unitId);
       if (!u || u.length > 40) return _fuBad();
       const row = _rowOf(u);
-      return row ? { ok: true, row } : { ok: false, code: 'NOT_FOUND' };
+      if (!row) return { ok: false, code: 'NOT_FOUND' };
+      // The owned DTNA case entry (read-only cache) for a unit with no Decisiv reply ref.
+      let dtnaCase = null;
+      const dref = followUpEval.replyRefOf(row) ? null : followUpEval.dtnaRefOf(row);
+      if (dref) {
+        let doc = null;
+        try { doc = controller.ports().readStore('dtnaCaseCache'); } catch (_) { doc = null; }
+        const cases = doc && doc.cases && typeof doc.cases === 'object' ? doc.cases : null;
+        dtnaCase = cases && cases[dref.caseId] && typeof cases[dref.caseId] === 'object' ? cases[dref.caseId] : null;
+      }
+      return { ok: true, row, dtnaCase };
     });
   }
   function followUpPassOnce(opts) {

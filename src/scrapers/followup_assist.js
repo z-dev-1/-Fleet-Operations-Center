@@ -38,6 +38,10 @@ const STATE_MAP = Object.freeze({
   rejected: 'dismissed', 'not-approved': 'dismissed', expired: 'dismissed', failed: 'failed',
 });
 const SIDE_LABEL = Object.freeze({ dealer: 'DEALER', oem: 'OEM', amazon: 'US', vendor: 'VENDOR' });
+const IMPORT_KINDS = new Set(['decisivReply', 'addComment', 'dtnaComment', 'dtnaChatter']);
+const DTNA_KINDS = new Set(['dtnaComment', 'dtnaChatter']);
+const DTNA_CASE_ID_RE = /^500[A-Za-z0-9]{15}$/;
+const CHANNEL_LABEL = Object.freeze({ relay: 'AAP', dtna: 'DTNA', decisiv: 'Decisiv' });
 const CANONICAL_TRIGGERS = ['decision_required', 'reply_to_vendor', 'awaiting_reply'];
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const PHONE_RE = /(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
@@ -95,8 +99,8 @@ function _episodeOf(row) {
 // ── §B6.3 write-gate import ────────────────────────────────────────────────
 /**
  * _importWriteGate(ap, items, deps) -> { rows, imported, skipped }
- * items: relayWritesPending.items (read-only). decisivReply / addComment only; text parsed
- * with parseOurText and dropped (ask keys / normalized facts only).
+ * items: relayWritesPending.items (read-only). decisivReply / addComment / dtnaComment /
+ * dtnaChatter only; text parsed with parseOurText and dropped (ask keys / normalized facts only).
  */
 function _importWriteGate(ap, items, deps) {
   const list = Array.isArray(items) ? items : [];
@@ -104,7 +108,7 @@ function _importWriteGate(ap, items, deps) {
   const rows = [];
   let skipped = 0;
   for (const it of list) {
-    if (!_isObj(it) || (it.kind !== 'decisivReply' && it.kind !== 'addComment')) { skipped++; continue; }
+    if (!_isObj(it) || !IMPORT_KINDS.has(it.kind)) { skipped++; continue; }
     const status = typeof it.state === 'string' && Object.prototype.hasOwnProperty.call(STATE_MAP, it.state) ? STATE_MAP[it.state] : null;
     const id = typeof it.id === 'string' && it.id && it.id.length <= 200 ? it.id : null;
     const at = Date.parse(_s(it.createdAt));
@@ -118,8 +122,15 @@ function _importWriteGate(ap, items, deps) {
     if (!row) { skipped++; continue; }
     const ep = _episodeOf(row);
     const payload = _isObj(it.payload) ? it.payload : null;
+    const dtna = DTNA_KINDS.has(it.kind);
     if (it.kind === 'addComment') {
       if (!_s(row.workRequestId) || String(it.workRequestId) !== String(row.workRequestId)) { skipped++; continue; }
+    } else if (dtna) {
+      // The unit's owned DTNA case, current episode, with the posted text.
+      const dref = OF.dtnaRefOf(row);
+      if (!payload || typeof payload.caseId !== 'string' || !DTNA_CASE_ID_RE.test(payload.caseId) || !dref
+        || payload.caseId !== dref.caseId || ep.startMs == null || at < ep.startMs - 3 * DAY
+        || typeof payload.text !== 'string' || !payload.text.trim()) { skipped++; continue; }
     } else if (!payload || !ep.ref || String(payload.estimateId) !== ep.ref.estimateId
       || ep.startMs == null || at < ep.startMs - 3 * DAY) { skipped++; continue; }
     const text = payload && typeof payload.text === 'string' && payload.text.trim() ? payload.text
@@ -127,7 +138,9 @@ function _importWriteGate(ap, items, deps) {
     if (!text.trim()) { skipped++; continue; }
     const parsed = L.parseOurText(text, { at });
     const base = { unit_id: unit, episode_key: ep.episodeKey, status, source: 'write_gate', source_ref: id, at };
-    if (it.kind === 'decisivReply') {
+    if (dtna) {
+      rows.push(Object.assign(base, { channel: 'dtna', what: 'asks', fp: L.asksFp(parsed.asks), keys_json: parsed.asks, facts_json: null }));
+    } else if (it.kind === 'decisivReply') {
       rows.push(Object.assign(base, { channel: 'decisiv', what: 'asks', fp: L.asksFp(parsed.asks), keys_json: parsed.asks, facts_json: null }));
     } else {
       const facts = { stage: parsed.facts.stage || null, etr: parsed.facts.etr || null, partsStatus: parsed.facts.partsStatus || null };
@@ -144,7 +157,7 @@ function _importWriteGate(ap, items, deps) {
 }
 
 // ── messages (rebuilt from the cached row; never stored) ───────────────────
-function _messages(row, now) {
+function _messages(row, now, dtnaCase) {
   const ep = _episodeOf(row);
   if (ep.startMs == null) return [];
   const episode = { startMs: ep.startMs };
@@ -153,11 +166,14 @@ function _messages(row, now) {
     .filter((n) => n.episode !== 'prior' && n.at >= from && n.at <= now + DAY)
     .map((n) => ({ at: n.at, side: n.side, source: 'decisiv', text: n.text }));
   const relay = L.relayMessages(row, { now, episode }).map((m) => ({ at: m.at, side: m.side, source: 'relay', text: m.text }));
-  return notes.concat(relay).sort((a, b) => a.at - b.at);
+  // The owned DTNA case thread (the facade returns the entry only for a unit with no Decisiv reply ref).
+  const dtna = _isObj(dtnaCase) && !ep.ref ? L.dtnaMessages(dtnaCase, { now, episode })
+    .filter((m) => m.side !== 'system').map((m) => ({ at: m.at, side: m.side, source: 'dtna', text: m.text })) : [];
+  return notes.concat(relay, dtna).sort((a, b) => a.at - b.at);
 }
 /** The same message list the pass parses commitments from (controller step 2). */
-function _commitmentMessages(row, now) {
-  return _messages(row, now).filter((m) => (m.source === 'decisiv' && (m.side === 'dealer' || m.side === 'oem'))
+function _commitmentMessages(row, now, dtnaCase) {
+  return _messages(row, now, dtnaCase).filter((m) => ((m.source === 'decisiv' || m.source === 'dtna') && (m.side === 'dealer' || m.side === 'oem'))
     || (m.source === 'relay' && m.side === 'vendor'));
 }
 
@@ -170,12 +186,12 @@ function _askLines(item) {
     return (i + 1) + '. ' + key + (text ? ' — ' + text.slice(0, 120) : '');
   });
 }
-/** _judgePrompt(item, row, { now, deps }) -> prompt (side labels only, never an author name). */
+/** _judgePrompt(item, row, { now, deps, dtnaCase }) -> prompt (side labels only, never an author name). */
 function _judgePrompt(item, row, opts) {
   const o = opts || {};
   const now = Number.isFinite(o.now) ? o.now : Date.now();
   const f = _isObj(item.facts) ? item.facts : {};
-  const msgs = _messages(_isObj(row) ? row : {}, now).filter((m) => SIDE_LABEL[m.side]).slice(-PROMPT_MESSAGES);
+  const msgs = _messages(_isObj(row) ? row : {}, now, o.dtnaCase).filter((m) => SIDE_LABEL[m.side]).slice(-PROMPT_MESSAGES);
   let etrLine = 'NONE';
   const etrMs = FT.ymdMs(f.etr);
   if (etrMs != null) {
@@ -203,7 +219,7 @@ function _judgePrompt(item, row, opts) {
     'TIMES ASKED: ' + n,
     'TODAY: ' + WEEKDAYS[d.getDay()] + ' ' + FT.localYmd(now) + ' ' + _pad(d.getHours()) + ':' + _pad(d.getMinutes()) + ' local',
     'MESSAGES (oldest first; side, when, channel, first 200 chars):',
-  ], msgs.map((m) => '- ' + SIDE_LABEL[m.side] + ' ' + _mdhm(m.at) + ' ' + (m.source === 'relay' ? 'AAP' : 'Decisiv') + ': "' + _clean(m.text, JUDGE_CLIP, o.deps) + '"'),
+  ], msgs.map((m) => '- ' + SIDE_LABEL[m.side] + ' ' + _mdhm(m.at) + ' ' + (CHANNEL_LABEL[m.source] || 'Decisiv') + ': "' + _clean(m.text, JUDGE_CLIP, o.deps) + '"'),
   ['END DATA']);
   return lines.join('\n');
 }
@@ -271,11 +287,12 @@ function _suggestPrompt(spec) {
   ].join('\n');
 }
 /** The question text for a dealerQuestion row, re-read from the cached row (redacted), or null. */
-function _questionOf(item, row, d, store) {
+function _questionOf(item, row, d, store, dtnaCase, now) {
   const sha = _s(item.note_sha);
   const trigger = CANONICAL_TRIGGERS.find((t) => _sha1('canonical|' + t) === sha) || null;
+  const dtna = _isObj(dtnaCase) ? L.dtnaMessages(dtnaCase, { now }) : [];
   if (!trigger) {
-    const e = L.parseNotes(row).find((n) => n.at === item.note_at && _sha1(n.text) === sha);
+    const e = L.parseNotes(row).concat(dtna).find((n) => n.at === item.note_at && _sha1(n.text) === sha);
     return e ? _clean(e.text, DM_CLIP, d) : null;
   }
   let cu = null;
@@ -312,7 +329,7 @@ async function _judgeStep(ap, cfg, d, now, out) {
   for (const item of j.items.slice(0, JUDGE_MAX)) {
     const ur = _chk(ap.unitRow(item.unit_id));
     if (!ur.ok) continue;
-    const prompt = _judgePrompt(item, ur.row, { now, deps: d });
+    const prompt = _judgePrompt(item, ur.row, { now, deps: d, dtnaCase: ur.dtnaCase });
     const res = _chk(ap.reserveFollowUpAi());
     if (!res.ok) { _logger(d).info('[followup-assist] AI reservation refused: ' + res.code); out.aiRefused = res.code; return; }
     let r;
@@ -334,7 +351,7 @@ async function _commitmentStep(ap, cfg, d, now, out) {
   for (const row of c.items) {
     const ur = _chk(ap.unitRow(row.unit_id));
     if (!ur.ok) continue;
-    const msg = _commitmentMessages(ur.row, now)
+    const msg = _commitmentMessages(ur.row, now, ur.dtnaCase)
       .find((m) => row.unit_id + '|' + m.side + '|' + m.at + '|' + _sha1(m.text) === row.msg_key);
     if (!msg) { _logger(d).debug('[followup-assist] commitment message not found'); continue; }
     const res = _chk(ap.reserveFollowUpAi());
@@ -371,7 +388,7 @@ async function _dmStep(ap, cfg, d, now, ch, out) {
   for (const item of due.items) {
     const ur = _chk(ap.unitRow(item.unit_id));
     if (!ur.ok) continue;
-    const question = _questionOf(item, ur.row, d, store);
+    const question = _questionOf(item, ur.row, d, store, ur.dtnaCase, now);
     if (!question) { log.debug('[followup-assist] question text not found'); continue; }
     const f = _isObj(item.facts) ? item.facts : {};
     const spec = {

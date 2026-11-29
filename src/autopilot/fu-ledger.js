@@ -5,7 +5,7 @@
  * dedupes on (off-site follow-up design §B5.5, §B6). Pure: no I/O. Message text is read
  * only by the anchored regexes here and is never returned in a fingerprint or stored.
  *
- * _conversationEntries and _classifyRelayAuthor are local copies (the autopilot may not
+ * _conversationEntries, _classifyRelayAuthor and dtnaSideOf are local copies (the autopilot may not
  * require the dbr / repair-intel layers); parity tests pin them to the originals.
  */
 
@@ -119,6 +119,36 @@ function _classifyRelayAuthor(createdBy, opts = {}) {
   }
   if (/^[a-z][a-z0-9]{2,15}$/.test(a)) return { source: 'relaygarage/fas', side: 'amazon' };
   return { source: 'relay', side: 'unknown' };
+}
+
+// ── Copy of src/repair-intel/wo-extract._dtnaSide (line 853) ───────────────
+/** dtnaSideOf(from) -> 'system' | 'amazon' | 'oem' | 'dealer' for a DTNA comment author (FromName). */
+function dtnaSideOf(from) {
+  const a = _s(from);
+  if (/API User|ROSync API|Geofence/i.test(a)) return 'system';
+  if (/^AFP FAS\b/i.test(a)) return 'amazon';
+  if (/^CRM Admin\b/i.test(a)) return 'oem';
+  return 'dealer';
+}
+
+/**
+ * dtnaMessages(entry, { now, episode }) -> [{ at, side, id, text }] oldest first, from a
+ * dtnaCaseCache entry's comments[]. Comments with no parseable date, from before the episode
+ * (start - 3 d) or more than a day ahead of now are dropped.
+ */
+function dtnaMessages(entry, opts) {
+  const e = _isObj(entry) ? entry : {};
+  const o = opts || {};
+  const now = _num(o.now) != null ? o.now : Date.now();
+  const start = o.episode ? _num(o.episode.startMs) : null;
+  const out = [];
+  for (const c of Array.isArray(e.comments) ? e.comments : []) {
+    if (!_isObj(c)) continue;
+    const at = _ms(c.at);
+    if (at == null || (start != null && at < start - PRIOR_MS) || at > now + DAY) continue;
+    out.push({ at, side: dtnaSideOf(c.from), id: _s(c.id).slice(0, 80), text: _s(c.text) });
+  }
+  return out.sort((a, b) => a.at - b.at);
 }
 
 // ── Decisiv notes (asistNotes cache) ────────────────────────────────────────
@@ -338,11 +368,12 @@ function _askKeys(item) {
   const a = item && Array.isArray(item.asks) ? item.asks : [];
   return a.map((x) => (typeof x === 'string' ? x : x && x.key)).filter(Boolean);
 }
-/** MF-2: the repeat-ask cycle is part of the fingerprint for updateRequest / proposalText. */
+/** MF-2: the repeat-ask cycle is part of the fingerprint for updateRequest / dtnaUpdateRequest / proposalText. */
 function itemFp(item, ctx) {
   const it = item || {};
   const c = ctx || {};
-  const usesCycle = (it.action === 'updateRequest' || it.action === 'proposalText') && it.template !== 'ETR_CONFIRMATION';
+  const usesCycle = (it.action === 'updateRequest' || it.action === 'dtnaUpdateRequest' || it.action === 'proposalText')
+    && it.template !== 'ETR_CONFIRMATION';
   const body = it.action === 'offsiteUpdate' ? factsFp(it.norm) : asksFp(_askKeys(it));
   const etr = (it.facts && it.facts.etr) || it.etr || '';
   return sha1([c.episodeKey || '', it.action || '', it.template || '', body, etr, usesCycle ? String(c.cycleAt || 0) : ''].join('|'));
@@ -403,11 +434,21 @@ function threadLedgerRows(row, opts) {
       source_ref: 'comment:' + unit + ':' + m.at + ':' + sha1(m.text).slice(0, 8), at: m.at, updated_at: now,
     });
   }
+  // Our own (AFP FAS) DTNA case comments are "our asks" on the dealer portal.
+  for (const m of dtnaMessages(o.dtnaCase, { now, episode: o.episode })) {
+    if (m.side !== 'amazon') continue;
+    const keys = parseOurText(m.text, { at: m.at }).asks;
+    out.push({
+      unit_id: unit, episode_key: o.episodeKey || '', channel: 'dtna', what: 'asks', fp: asksFp(keys),
+      keys_json: JSON.stringify(keys), facts_json: null, status: 'sent', source: 'thread',
+      source_ref: 'dtna:' + unit + ':' + (m.id || m.at), at: m.at, updated_at: now,
+    });
+  }
   return out;
 }
 
 /**
- * lastMessages({ row, ledger, now, episode, resolver, decisivCase, episodeKey }) ->
+ * lastMessages({ row, ledger, now, episode, resolver, decisivCase, dtnaCase, episodeKey }) ->
  *   { decisiv: { ours, theirs }, relay: { ours, theirs }, openAsk, askedAt }
  * Only the ledger and cached row text are read (no follow-up item rows).
  */
@@ -420,20 +461,26 @@ function lastMessages(input) {
   const ledger = _ledger(x.ledger, x.episodeKey).filter((r) => r.source !== 'thread');
   const dc = _isObj(x.decisivCase) ? x.decisivCase : {};
   const notes = parseNotes(row).filter((e) => okAt(e.at) && cur(e.at, e.episode));
+  // The DTNA case thread shares the dealer-portal bucket ("decisiv"): a unit never has both refs.
+  const dtna = dtnaMessages(x.dtnaCase, { now, episode: x.episode });
 
   const oursD = notes.filter((e) => e.side === 'amazon').map((e) => {
     const keys = parseOurText(e.text, { at: e.at }).asks;
     return { at: e.at, asks: keys, fp: asksFp(keys), via: 'note' };
-  });
+  }).concat(dtna.filter((m) => m.side === 'amazon').map((m) => {
+    const keys = parseOurText(m.text, { at: m.at }).asks;
+    return { at: m.at, asks: keys, fp: asksFp(keys), via: 'dtna' };
+  }));
   for (const r of ledger) {
-    if (r.channel !== 'decisiv' || (r.status !== 'pending' && r.status !== 'sent')) continue;
+    if ((r.channel !== 'decisiv' && r.channel !== 'dtna') || (r.status !== 'pending' && r.status !== 'sent')) continue;
     const keys = _rowKeys(r);
     const fp = r.fp || asksFp(keys);
-    if (r.status === 'sent' && oursD.some((o) => o.via === 'note' && o.fp === fp && o.at >= r.at - MIN)) continue;
+    if (r.status === 'sent' && oursD.some((o) => o.via !== 'ledger' && o.fp === fp && o.at >= r.at - MIN)) continue;
     oursD.push({ at: r.at, asks: keys, fp, via: 'ledger', status: r.status, source: r.source });
   }
   oursD.sort((a, b) => a.at - b.at);
-  const theirsD = notes.filter((e) => e.side === 'dealer' || e.side === 'oem');
+  const theirsD = notes.filter((e) => e.side === 'dealer' || e.side === 'oem')
+    .concat(dtna.filter((m) => m.side === 'dealer' || m.side === 'oem')).sort((a, b) => a.at - b.at);
   const tD = theirsD.length ? theirsD[theirsD.length - 1] : null;
   const dealerNames = [row.dealerName, dc.dealerShortName];
 
@@ -562,7 +609,7 @@ function offsiteUpdateGate(ctx) {
 module.exports = {
   LINE_RE, OUR_TITLE_RE, OEM_UPDATE_RE, TO_US_RE,
   sha1, sideOfLocation, parseNotes, isQuestionToUs, isOffsiteUpdateEntry,
-  relayMessages, isOffsiteEcho, messageForFact, parseOurText,
+  relayMessages, isOffsiteEcho, messageForFact, parseOurText, dtnaSideOf, dtnaMessages,
   normalizeFacts, factsFp, asksFp, itemFp, threadLedgerRows, lastMessages, dedupeAsks, offsiteUpdateGate,
   _conversationEntries, _classifyRelayAuthor,
 };

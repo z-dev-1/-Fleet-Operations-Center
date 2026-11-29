@@ -21,8 +21,10 @@ import defaultModal from '../components/modal.js';
 import {
   openDecisivReplyModal as defaultOpenDecisivReply, openCommentModal as defaultOpenComment, renderFollowUpText as defaultRenderFollowUpText,
 } from './relay-actions.js';
+import { openDtnaCommentModal as defaultOpenDtnaComment } from './dtna-actions.js';
 
 const STYLE_ID = 'ap-styles';
+const DTNA_CASE_ID_RE = /^500[A-Za-z0-9]{15}$/;
 const POLL_MS = 15000;
 const PAGE = 50;
 
@@ -94,6 +96,7 @@ export function init(mount, deps = {}) {
   const openDecisivReply = deps.openDecisivReplyModal || defaultOpenDecisivReply;
   const openComment = deps.openCommentModal || defaultOpenComment;
   const renderFollowUpText = deps.renderFollowUpText || defaultRenderFollowUpText;
+  const openDtnaComment = deps.openDtnaCommentModal || defaultOpenDtnaComment;
   if (!doc || !mount) return null;
 
   const root = doc.createElement('div');
@@ -364,6 +367,11 @@ export function init(mount, deps = {}) {
       } else if (m.action === 'updateRequestRelay') {
         const initialText = renderFollowUpText(m.template, m.item.facts, {}, Object.assign({ refMode: 'relay' }, renderOpts(m.item)));
         await openComment(row, row.workRequestId, od, { initialText });
+      } else if (m.action === 'dtnaUpdateRequest') {
+        const caseId = String((m.item.ref && m.item.ref.dtnaCaseId) || '');
+        if (!DTNA_CASE_ID_RE.test(caseId)) { toast.show('warn', 'DTNA case id missing; pull DTNA for this unit'); return; }
+        const initialText = renderFollowUpText(m.template, m.item.facts, {}, Object.assign({ refMode: 'dtna' }, renderOpts(m.item)));
+        await openDtnaComment(row, { caseId }, od, { initialText });
       }
     } catch (e) { toast.show('error', 'Could not open: ' + ((e && e.message) || 'unknown')); }
   }
@@ -418,6 +426,7 @@ export function init(mount, deps = {}) {
       if (!m.shadow) {
         const br = el('div', 'ap-row');
         if (m.buttons.decisiv) br.appendChild(btn('Open Decisiv reply', () => openFollowUp(m, ctx)));
+        if (m.buttons.dtna) br.appendChild(btn('Open Post to DTNA', () => openFollowUp(m, ctx)));
         if (m.buttons.relay) br.appendChild(btn('Open Relay comment', () => openFollowUp(m, ctx)));
         if (m.buttons.dismiss) {
           const ni = el('input', 'ap-input'); ni.setAttribute('placeholder', 'Note (optional)'); ni.setAttribute('maxlength', '500');

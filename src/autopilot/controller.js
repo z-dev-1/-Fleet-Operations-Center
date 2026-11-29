@@ -68,12 +68,12 @@ const DETECT_KEYS = Object.freeze(['fleetData', 'canonicalState', 'longDwellStor
 const EQUIPMENT_PAUSES = new Set(['not_power_unit', 'type_unverified']);
 const DTNA_USABLE = new Set(['connected', 'pulling']);
 // Off-site follow-up pass (design §B12.3).
-const FU_DOC_KEYS = Object.freeze(['fleetData', 'canonicalState', 'decisivCaseCache']);
-const FU_DEALER_ACTIONS = new Set(['updateRequest', 'proposalText', 'dealerQuestion']);
+const FU_DOC_KEYS = Object.freeze(['fleetData', 'canonicalState', 'decisivCaseCache', 'dtnaCaseCache']);
+const FU_DEALER_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'proposalText', 'dealerQuestion']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay']);
-const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'proposalText']);
+const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'proposalText']);
 // Outside business hours no new pending row is created for these (shadow rows still are).
-const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'proposalText']);
+const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'proposalText']);
 
 function _fuStr(v) { return typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : ''); }
 // Same key as offsite-followup.evaluate: workRequestId + ':' + the reply-ref estimate id (or 'none').
@@ -309,6 +309,8 @@ function createController(deps) {
     const canon = x.docs.canonicalState && typeof x.docs.canonicalState === 'object' && x.docs.canonicalState.units
       && typeof x.docs.canonicalState.units === 'object' ? x.docs.canonicalState.units : {};
     const decisivCache = x.docs.decisivCaseCache && typeof x.docs.decisivCaseCache === 'object' ? x.docs.decisivCaseCache : {};
+    const dtnaDoc = x.docs.dtnaCaseCache && typeof x.docs.dtnaCaseCache === 'object' ? x.docs.dtnaCaseCache : null;
+    const dtnaCases = dtnaDoc && dtnaDoc.cases && typeof dtnaDoc.cases === 'object' ? dtnaDoc.cases : {};
     const modeOf = (action) => {
       const a = fu.actions && fu.actions[action];
       const m = a && a.mode ? a.mode : 'off';
@@ -329,17 +331,22 @@ function createController(deps) {
       try {
         // step 2: thread ledger rows and parser commitments before evaluate.
         const ep = followUp.episodeOf(row);
+        // The unit's owned DTNA case entry (only when the row has no Decisiv reply ref).
+        const dtnaRef = followUp.replyRefOf(row) ? null : followUp.dtnaRefOf(row);
+        const dtnaEntry = dtnaRef && dtnaCases[dtnaRef.caseId] && typeof dtnaCases[dtnaRef.caseId] === 'object' ? dtnaCases[dtnaRef.caseId] : null;
         let partsEtas = [];
         if (ep.startMs != null) {
           const episode = { startMs: ep.startMs };
-          const thread = fuLedger.threadLedgerRows(row, { unit: u, episodeKey, episode, now });
+          const thread = fuLedger.threadLedgerRows(row, { unit: u, episodeKey, episode, now, dtnaCase: dtnaEntry });
           if (thread.length) cs.upsertLedger(thread, { now });
           const from = ep.startMs - 3 * 24 * HOUR;
           const msgs = fuLedger.parseNotes(row)
             .filter((n) => (n.side === 'dealer' || n.side === 'oem') && n.episode !== 'prior' && n.at >= from && n.at <= now + 24 * HOUR)
             .map((n) => ({ at: n.at, side: n.side, source: 'decisiv', text: n.text }))
             .concat(fuLedger.relayMessages(row, { now, episode }).filter((m) => m.side === 'vendor')
-              .map((m) => ({ at: m.at, side: 'vendor', source: 'relay', text: m.text })));
+              .map((m) => ({ at: m.at, side: 'vendor', source: 'relay', text: m.text })))
+            .concat(fuLedger.dtnaMessages(dtnaEntry, { now, episode }).filter((m) => m.side === 'dealer' || m.side === 'oem')
+              .map((m) => ({ at: m.at, side: m.side, source: 'dtna', text: m.text })));
           const pc = fuCommitments.parseCommitments(msgs, { unit: u, businessDays: fu.businessDays !== false });
           partsEtas = pc.partsEtas;
           const crow = pc.commitments.map((m) => Object.assign({}, m, { unitId: u, episodeKey }))
@@ -352,7 +359,7 @@ function createController(deps) {
         const ledger = cs.ledgerFor(u, episodeKey);
         ev = followUp.evaluate({
           row, canonicalUnit: canon[u] || canon[row.equipmentId] || null, decisivCase: ref ? decisivCache[ref.estimateId] || null : null,
-          ledger, commitments: cs.commitmentsFor(u, episodeKey), partsEtas, caseReasons, aiVendorFollowUp: aiVendor.has(u), now, cfg,
+          dtnaCase: dtnaEntry, ledger, commitments: cs.commitmentsFor(u, episodeKey), partsEtas, caseReasons, aiVendorFollowUp: aiVendor.has(u), now, cfg,
         });
         // step 4: close open rows that no longer apply.
         const items = Array.isArray(ev.items) ? ev.items : [];
@@ -360,8 +367,10 @@ function createController(deps) {
         let oursD = null;
         let oursR = null;
         for (const l of ledger) {
+          // The DTNA thread refreshes only on a pull, so a sent write_gate row on channel dtna also counts as ours.
+          if (l.channel === 'dtna' && l.source === 'write_gate' && l.status === 'sent') { oursD = Math.max(oursD || 0, l.at); continue; }
           if (l.source !== 'thread') continue;
-          if (l.channel === 'decisiv') oursD = Math.max(oursD || 0, l.at);
+          if (l.channel === 'decisiv' || l.channel === 'dtna') oursD = Math.max(oursD || 0, l.at);
           else if (l.channel === 'relay') oursR = Math.max(oursR || 0, l.at);
         }
         const lastOffsiteAt = ev.resolver && Number.isFinite(ev.resolver.lastOffsiteAt) ? ev.resolver.lastOffsiteAt : null;
@@ -486,7 +495,7 @@ function createController(deps) {
       limiter.beginTick();
 
       const docs = {};
-      for (const k of ['fleetData', 'canonicalState', 'longDwellStore', 'longDwellCsv', 'relayReconcileConfig', 'decisivCaseCache', 'emailEvidence', 'fasCases']) {
+      for (const k of ['fleetData', 'canonicalState', 'longDwellStore', 'longDwellCsv', 'relayReconcileConfig', 'decisivCaseCache', 'dtnaCaseCache', 'emailEvidence', 'fasCases']) {
         try { docs[k] = ports.readStore(k); } catch (_) { docs[k] = null; }
       }
       const fleet = docs.fleetData && typeof docs.fleetData === 'object' ? docs.fleetData : {};

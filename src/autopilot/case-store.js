@@ -1789,9 +1789,9 @@ function pendingNoCaseUnits(opts) {
   const limit = Math.max(1, Math.min(500, parseInt(opts && opts.limit, 10) || 50));
   return _all("SELECT DISTINCT unit_id FROM ap_followup WHERE status = 'pending' AND case_id IS NULL ORDER BY unit_id LIMIT ?", limit).map((r) => r.unit_id);
 }
-const _JUDGEABLE_SQL = `SELECT * FROM ap_followup WHERE status = 'pending' AND action = 'updateRequest' AND judged_at IS NULL
+const _JUDGEABLE_SQL = `SELECT * FROM ap_followup WHERE status = 'pending' AND action IN ('updateRequest', 'dtnaUpdateRequest') AND judged_at IS NULL
     AND (judge_status IS NULL OR judge_status <> 'unavailable') ORDER BY staged_at ASC LIMIT ?`;
-/** listJudgeable({ limit }) -> pending, unjudged updateRequest rows. */
+/** listJudgeable({ limit }) -> pending, unjudged updateRequest / dtnaUpdateRequest rows. */
 function listJudgeable(opts) {
   const limit = Math.max(1, Math.min(50, parseInt(opts && opts.limit, 10) || 10));
   return _all(_JUDGEABLE_SQL, limit).map(_parseFu);
@@ -1888,7 +1888,7 @@ function markDelivered(id, opts) {
     at, _fuStr(o.channel || 'justme', 40), at, String(id)).changes > 0);
 }
 
-const LEDGER_CHANNELS = new Set(['decisiv', 'relay']);
+const LEDGER_CHANNELS = new Set(['decisiv', 'relay', 'dtna']);
 const LEDGER_STATUSES = new Set(['pending', 'sent', 'dismissed', 'failed']);
 const LEDGER_SOURCES = new Set(['thread', 'write_gate', 'autopilot']);
 function _upsertLedgerRowInTx(r, now) {

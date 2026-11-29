@@ -105,7 +105,7 @@ function _newest(list) { let b = null; for (const c of list) if (!b || c.at > b.
 function _dated(at, now) { return at != null && (!Number.isFinite(now) || at <= now + DAY); }
 
 /**
- * resolveOffsiteTruth({ row, decisivCase, now, episode, cfg }) ->
+ * resolveOffsiteTruth({ row, decisivCase, dtnaCase, portalLabel, now, episode, cfg }) ->
  *   { fields: { stage, parts, etr }, lastOffsiteAt, lastRelayAt, lastRelayClaimAt, confirmAsks, overrides }
  */
 function resolveOffsiteTruth(input) {
@@ -126,6 +126,12 @@ function resolveOffsiteTruth(input) {
   const stageSince = _ms(row.offsiteStageSince);
   const rowStage = stageOf(row.offsiteStage);
   if (rowStage && currentAt(stageSince)) off.stage.dated.push({ value: rowStage, at: stageSince, src: 'offsiteStage' });
+  // DTNA case entry: its stage is a dated claim only when the row carries no off-site stage.
+  const dtna = _isObj(x.dtnaCase) ? x.dtnaCase : null;
+  const dtnaSince = dtna && !_s(row.offsiteStage).trim() ? _ms(dtna.stageSince) : null;
+  const dtnaStage = dtnaSince != null ? stageOf(dtna.offsiteStage) : null;
+  if (dtnaStage && currentAt(dtnaSince)) off.stage.dated.push({ value: dtnaStage, at: dtnaSince, src: 'dtnaCase' });
+  const dtnaMsgs = dtna ? L.dtnaMessages(dtna, { now: now == null ? undefined : now, episode }) : [];
   const dcSince = _ms(dc.stageSince);
   const dcStage = stageOf(dc.stage);
   if (dcStage && currentAt(dcSince)) off.stage.dated.push({ value: dcStage, at: dcSince, src: 'decisivCase' });
@@ -188,6 +194,7 @@ function resolveOffsiteTruth(input) {
   const fields = {};
   const confirmAsks = [];
   const overrides = [];
+  const portal = /^[A-Z]{2,12}$/.test(_s(x.portalLabel)) ? x.portalLabel : 'DECISIV';
   for (const field of ['stage', 'parts', 'etr']) {
     const O = _newest(off[field].dated);
     const R = _newest(rel[field]);
@@ -197,7 +204,7 @@ function resolveOffsiteTruth(input) {
       res.conflict = true;
       confirmAsks.push({
         field, offsite: o, relay: R.value, offsiteAt: oAt, relayAt: R.at,
-        text: 'DECISIV SHOWS ' + valueLabel(field, o) + ', OUR NOTES SHOW ' + valueLabel(field, R.value) + ' (' + _md(R.at) + ')',
+        text: portal + ' SHOWS ' + valueLabel(field, o) + ', OUR NOTES SHOW ' + valueLabel(field, R.value) + ' (' + _md(R.at) + ')',
       });
     };
     if (O && R) {
@@ -228,8 +235,12 @@ function resolveOffsiteTruth(input) {
     if (n.side === 'oem' && n.episode !== 'prior' && currentAt(n.at) && L.OEM_UPDATE_RE.test(n.text)) bump(n.at);
     if (n.side === 'dealer' && n.episode !== 'prior' && currentAt(n.at)) bump(n.at);
   }
+  for (const m of dtnaMsgs) {
+    if (m.side === 'dealer' || (m.side === 'oem' && L.OEM_UPDATE_RE.test(m.text))) bump(m.at);
+  }
   if (currentAt(stageSince)) bump(stageSince);
   if (currentAt(dcSince)) bump(dcSince);
+  if (dtnaStage && currentAt(dtnaSince)) bump(dtnaSince);
 
   const echoAt = new Set(echoFacts.map((e) => _ms(e.f.at)));
   const claimAt = new Set([].concat(rel.stage, rel.parts, rel.etr).map((c) => c.at));

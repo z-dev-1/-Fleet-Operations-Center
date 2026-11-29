@@ -389,6 +389,16 @@ describe('V2 channels: autopilot:coverage, autopilot:units, autopilot:deep-inves
   it('LOCKED_V2 for writes.* through set-config', async () => {
     expect(await call('autopilot:set-config', { writes: { slackReplies: true } })).toEqual({ ok: false, code: 'LOCKED_V2', field: 'writes.slackReplies' });
   });
+
+  it('LOCKED_V2 for the DTNA follow-up action in auto mode through set-config; approval is accepted', async () => {
+    expect(await call('autopilot:set-config', { followUp: { actions: { dtnaUpdateRequest: { mode: 'auto' } } } }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', field: 'followUp.actions.dtnaUpdateRequest.mode' });
+    expect(env.settings.doc.autopilot.followUp && env.settings.doc.autopilot.followUp.actions
+      && env.settings.doc.autopilot.followUp.actions.dtnaUpdateRequest).toBeFalsy();
+    const r = await call('autopilot:set-config', { followUp: { actions: { dtnaUpdateRequest: { mode: 'shadow' } } } });
+    expect(r.ok).toBe(true);
+    expect(r.config.followUp.actions.dtnaUpdateRequest.mode).toBe('shadow');
+  });
 });
 
 describe('supervisor disabled and master OFF: zero ap_* SQL', () => {
@@ -431,7 +441,7 @@ describe('supervisor disabled and master OFF: zero ap_* SQL', () => {
 });
 
 describe('off-site follow-up IPC validation (off-site follow-up design §B13, §B15, §B19)', () => {
-  const DISMISS = ['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText'].map((a) => 'dismiss-followup:' + a);
+  const DISMISS = ['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest'].map((a) => 'dismiss-followup:' + a);
   const { validateReviewInput, validateUnitsFilter } = require('../src/ipc/autopilot');
 
   it('src/ipc/autopilot.js keeps exactly its 5138e3a require list', () => {
@@ -440,7 +450,7 @@ describe('off-site follow-up IPC validation (off-site follow-up design §B13, §
     expect(requiresOf(src)).toEqual(['./_safe', '../autopilot/constants', '../utils/logger', '../autopilot']);
   });
 
-  it('the five dismiss-followup decisions validate with a case id or a unit:<UNIT> target (normalized); other decisions reject unit:', () => {
+  it('the dismiss-followup decisions validate with a case id or a unit:<UNIT> target (normalized); other decisions reject unit:', () => {
     for (const d of DISMISS) {
       expect(validateReviewInput({ caseId: 'ap_0123456789abcdef', decision: d })).toMatchObject({ ok: true, caseId: 'ap_0123456789abcdef', decision: d });
       expect(validateReviewInput({ caseId: 'unit: b13014 ', decision: d, note: 'x' })).toEqual({ ok: true, caseId: 'unit:B13014', decision: d, note: 'x' });

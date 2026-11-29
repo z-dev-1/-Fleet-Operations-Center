@@ -106,9 +106,14 @@ export function postMessage(r, caseId, channel) {
   return outcomeMessage(r, 'DTNA comment');
 }
 
-/** openDtnaCommentModal(unit, { caseId }, { modal, toast, bridge, confirm }) */
-export function openDtnaCommentModal(unit, caseCtx, deps) {
+/**
+ * openDtnaCommentModal(unit, { caseId }, { modal, toast, bridge, confirm }, opts?)
+ * opts.initialText (string, sliced to DTNA_COMMENT_MAX) pre-fills the textarea (Autopilot Vendor
+ * follow-up); it is not an AI draft. Without opts the modal opens empty, as before.
+ */
+export function openDtnaCommentModal(unit, caseCtx, deps, opts) {
   const d = _deps(deps);
+  const initialText = opts && typeof opts.initialText === 'string' ? opts.initialText.slice(0, DTNA_COMMENT_MAX) : '';
   const u = unit || {};
   const equipmentId = String(u.equipmentId == null ? '' : u.equipmentId).trim();
   const caseId = String((caseCtx && caseCtx.caseId) || '');
@@ -219,6 +224,7 @@ export function openDtnaCommentModal(unit, caseCtx, deps) {
     onMount(panel) {
       q = (s) => (panel && panel.querySelector ? panel.querySelector(s) : null);
       const ta = q('#dtna-cm-text');
+      if (ta && initialText) { ta.value = initialText; count(); }
       if (ta) ta.addEventListener('input', () => { count(); if (!String(ta.value || '').trim()) aiDrafted = false; });
       const db = q('#dtna-cm-draft');
       if (db) db.addEventListener('click', () => draft());

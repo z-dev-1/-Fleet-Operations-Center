@@ -6,7 +6,7 @@
  * evaluate(input) decides, for one down unit, what (if anything) to stage: an Offsite Update
  * Relay comment, a dealer template (or proposal text when the unit has no Decisiv reply ref),
  * a dealer question for the user's private channel, or an internal repair-complete flag. Gates
- * G1-G9 run in order. The input is exactly { row, canonicalUnit, decisivCase, ledger,
+ * G1-G9 run in order. The input is exactly { row, canonicalUnit, decisivCase, dtnaCase, ledger,
  * commitments, partsEtas, caseReasons, aiVendorFollowUp, now, cfg }; follow-up item rows are
  * never an input, so a staged item can never close itself.
  */
@@ -106,11 +106,23 @@ function _ownedOffsiteUrls(r) {
   if (r._offsiteWrId && r.workRequestId && String(r._offsiteWrId) !== String(r.workRequestId)) return [];
   return [r.offsiteShopEventUrl, r.savedOffsiteUrl, r.asistSrUrl].map((v) => _s(v).trim()).filter(Boolean);
 }
-const _DTNA_CASE_URL_RE = /^https:\/\/dtna\.my\.site\.com\/Servicetracker\/s\/case\/500[A-Za-z0-9]{15}/;
+const _DTNA_CASE_URL_RE = /^https:\/\/dtna\.my\.site\.com\/Servicetracker\/s\/case\/(500[A-Za-z0-9]{15})/;
 function _ownedDtnaCaseNumber(r) {
   const no = _s(r.dtnaCaseNumber).trim();
   if (!no) return null;
   return _ownedOffsiteUrls(r).some((u) => _DTNA_CASE_URL_RE.test(u) && !/[\s"'<>]/.test(u)) ? no : null;
+}
+/** dtnaRefOf(row) -> { caseId, caseNumber } for the current WR's owned DTNA case URL, else null. */
+function dtnaRefOf(row) {
+  const r = _isObj(row) ? row : {};
+  for (const u of _ownedOffsiteUrls(r)) {
+    if (/[\s"'<>]/.test(u)) continue;
+    const m = _DTNA_CASE_URL_RE.exec(u);
+    if (!m) continue;
+    const no = _ownedDtnaCaseNumber(r);
+    return { caseId: m[1], caseNumber: no && /^\d{1,12}$/.test(no) ? no : null };
+  }
+  return null;
 }
 function _ownedDecisivUrl(r) {
   for (const u of _ownedOffsiteUrls(r)) {
@@ -167,11 +179,12 @@ function _ymd(v) { const m = /^(\d{4}-\d{2}-\d{2})/.exec(_s(v)); return m ? m[1]
 
 function buildFacts(ctx) {
   const { row, dc, resolver, approval, ref, caseNo, now, partsEta, F } = ctx;
+  const dtna = _isObj(ctx.dtnaCase) ? ctx.dtnaCase : null;
   const fields = resolver.fields;
   const stage = fields.stage.value;
   const etr = fields.etr.value;
   const lastDealerUpdateAt = Math.max(resolver.lastOffsiteAt || 0, resolver.lastRelayClaimAt || 0) || null;
-  const roRaw = _first(row.vendorWorkOrderId, row.dealerRo, row.decisivRoNumber, dc.roNumber);
+  const roRaw = _first(row.vendorWorkOrderId, row.dealerRo, row.decisivRoNumber, dc.roNumber, dtna ? dtna.repairOrderNo : null);
   const estimateId = ref ? ref.estimateId : null;
   const facts = {
     unit: _first(row.equipmentId),
@@ -200,7 +213,7 @@ function buildFacts(ctx) {
     callAttempts: Number(row.dealerCallAttempts) || 0,
     etcSlipCount: Number(row.etcSlipCount) || 0,
     refUrl: ref ? ref.srUrl : _ownedDecisivUrl(row),
-    dtnaCaseNo: _ownedDtnaCaseNumber(row),
+    dtnaCaseNo: _ownedDtnaCaseNumber(row) || (dtna ? _first(dtna.caseNumber) : null),
     hasEstimate: approval.state !== 'none' || OT.allFacts(row).some((f) => f.kind === 'estimate' && F.current(f)),
     partsArrivedAt: fields.parts.value === 'arrived' && fields.parts.at != null ? T.localYmd(fields.parts.at) : null,
     partsDelay: /parts\s*delay/i.test(_s(row.lifecycleReason)),
@@ -221,9 +234,10 @@ function internalFactsOf(row, pred) {
 }
 
 // ── Questions to us (§B5.6) and canonical triggers ─────────────────────────
-function _questionTrigger(row, cu, dc, episode, now) {
+function _questionTrigger(row, cu, dc, episode, now, dtnaMsgs) {
   const start = Number.isFinite(episode.startMs) ? episode.startMs : null;
-  const notes = L.parseNotes(row).filter((n) => n.episode !== 'prior' && !(start != null && n.at < start - 3 * DAY) && n.at <= now + DAY);
+  const notes = L.parseNotes(row).filter((n) => n.episode !== 'prior' && !(start != null && n.at < start - 3 * DAY) && n.at <= now + DAY)
+    .concat(Array.isArray(dtnaMsgs) ? dtnaMsgs : []).sort((a, b) => a.at - b.at);
   const off = notes.filter((n) => n.side === 'dealer' || n.side === 'oem');
   const ours = notes.filter((n) => n.side === 'amazon');
   const newestOff = off.length ? off[off.length - 1] : null;
@@ -241,9 +255,10 @@ function _questionTrigger(row, cu, dc, episode, now) {
   return { trigger, noteAt: newestOff ? newestOff.at : 0, noteSha: L.sha1('canonical|' + trigger), side: newestOff ? newestOff.side : null };
 }
 
-function _hasEpisodeEvidence(row, resolver, F, episode, dc) {
+function _hasEpisodeEvidence(row, resolver, F, episode, dc, dtnaMsgs) {
   const start = Number.isFinite(episode.startMs) ? episode.startMs : null;
   for (const f of OT.allFacts(row)) if (F.offsiteF(f) && _ms(f.at) != null) return true;
+  if ((Array.isArray(dtnaMsgs) ? dtnaMsgs : []).some((m) => m.side === 'dealer' || m.side === 'oem')) return true;
   const ev = _isObj(row.offsiteFacts) && Array.isArray(row.offsiteFacts.events) ? row.offsiteFacts.events : [];
   if (ev.some((e) => _isObj(e) && (e.side === 'dealer' || e.side === 'oem') && _ms(e.at) != null && F.current(e))) return true;
   const since = _ms(row.offsiteStageSince);
@@ -276,6 +291,19 @@ function evaluate(input) {
   const pred = isOffsite(row, cu);
   const ref = replyRefOf(row);
   const episodeKey = _s(row.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+  // DTNA-only unit: an owned DTNA case whose pulled cache entry has a repair order (the
+  // Post to DTNA path needs it) gets a dealer item; otherwise today's proposal path.
+  const dtnaRef = ref ? null : dtnaRefOf(row);
+  const dtnaEntry = _isObj(x.dtnaCase) ? x.dtnaCase : null;
+  let dtnaWhy = null;
+  if (dtnaRef) {
+    const act = _isObj(cfg.actions) && _isObj(cfg.actions.dtnaUpdateRequest) ? cfg.actions.dtnaUpdateRequest.mode : undefined;
+    if (!dtnaEntry || dtnaEntry.caseId !== dtnaRef.caseId) dtnaWhy = 'DTNA case not pulled';
+    else if (!_s(dtnaEntry.repairOrderId).trim()) dtnaWhy = 'DTNA case has no repair order';
+    else if (act === 'off') dtnaWhy = 'DTNA action off';
+  }
+  const dtnaOn = !!dtnaRef && !dtnaWhy;
+  const dtnaCase = dtnaOn ? dtnaEntry : null;
   const base = {
     decision: 'none', items: [], gate: null, gateDetail: null, relayGate: null, watch: null,
     resolver: null, approval: null, last: null, episodeKey, predicate: pred,
@@ -291,23 +319,25 @@ function evaluate(input) {
   if (ep.startMs == null) return done({ gate: GATES.NO_EPISODE_EVIDENCE });
   const episode = { startMs: ep.startMs };
   const F = OT.filters(episode, now);
-  const resolver = OT.resolveOffsiteTruth({ row, decisivCase: dc, now, episode, cfg });
+  const resolver = OT.resolveOffsiteTruth({ row, decisivCase: dc, dtnaCase, portalLabel: dtnaOn ? 'DTNA' : undefined, now, episode, cfg });
   const approval = OT.resolveApproval({ row, decisivCase: dc, resolver, now, episode });
   base.resolver = resolver;
   base.approval = approval;
-  if (!_hasEpisodeEvidence(row, resolver, F, episode, dc)) return done({ gate: GATES.NO_EPISODE_EVIDENCE });
+  const dtnaMsgs = dtnaCase ? L.dtnaMessages(dtnaCase, { now, episode }) : [];
+  if (!_hasEpisodeEvidence(row, resolver, F, episode, dc, dtnaMsgs)) return done({ gate: GATES.NO_EPISODE_EVIDENCE });
 
   const ledger = Array.isArray(x.ledger) ? x.ledger : [];
-  const last = L.lastMessages({ row, ledger, now, episode, resolver, decisivCase: dc, episodeKey });
+  const last = L.lastMessages({ row, ledger, now, episode, resolver, decisivCase: dc, dtnaCase, episodeKey });
   base.last = last;
   const caseNo = caseNumberOf(row, { episode });
   const partsEtas = Array.isArray(x.partsEtas) ? x.partsEtas : [];
   const partsEta = A.partsEtaOf({ row, partsEtas, episode, now });
-  const facts = buildFacts({ row, dc, resolver, approval, ref, caseNo, now, partsEta, F });
+  const facts = buildFacts({ row, dc, dtnaCase, resolver, approval, ref, caseNo, now, partsEta, F });
   const internal = internalFactsOf(row, pred);
-  const proposal = !pred.offsite || !ref;
-  const refMode = proposal ? 'proposal' : 'dealer';
-  const refOf = () => ({ refMode, caseNo, refUrl: facts.refUrl, ro: facts.ro, dtnaCaseNo: facts.dtnaCaseNo, estimateId: facts.estimateId });
+  const proposal = !pred.offsite || (!ref && !dtnaOn);
+  const refMode = proposal ? 'proposal' : (dtnaOn ? 'dtna' : 'dealer');
+  const refOf = () => Object.assign({ refMode, caseNo, refUrl: facts.refUrl, ro: facts.ro, dtnaCaseNo: facts.dtnaCaseNo, estimateId: facts.estimateId },
+    dtnaOn ? { dtnaCaseId: dtnaRef.caseId } : {});
   const lastOursAt = last.decisiv.ours ? last.decisiv.ours.at : 0;
   const cycleAt = Math.max(resolver.lastOffsiteAt || 0, lastOursAt || 0);
   const newEvidenceAt = Math.max(resolver.lastOffsiteAt || 0, resolver.lastRelayClaimAt || 0) || null;
@@ -329,7 +359,7 @@ function evaluate(input) {
 
   // G3b (off-site only)
   if (pred.offsite) {
-    const q = _questionTrigger(row, cu, dc, episode, now);
+    const q = _questionTrigger(row, cu, dc, episode, now, dtnaMsgs);
     if (q) {
       const gate = approval.state === 'pending' ? GATES.WE_OWE_APPROVAL
         : (q.trigger === 'decision_required' ? GATES.WE_OWE_DECISION : GATES.WE_OWE_REPLY);
@@ -368,7 +398,7 @@ function evaluate(input) {
   let gate = null;
   let gateDetail = null;
   if (!pred.offsite) gate = GATES.NOT_OFFSITE;
-  else if (!ref) {
+  else if (!ref && !dtnaOn) {
     gate = GATES.NO_REPLY_REF;
     const urls = [row.offsiteShopEventUrl, row.savedOffsiteUrl, row.asistSrUrl].map((v) => _s(v));
     gateDetail = facts.dtnaCaseNo || urls.some((u) => /dtna/i.test(u)) ? 'dtna'
@@ -409,13 +439,17 @@ function evaluate(input) {
   const callEsc = cfg.escalateOnCallAttempts !== false && facts.callAttempts > 0;
   const noUpd = facts.lastDealerUpdateAt == null ? (facts.downtimeDays != null && facts.downtimeDays * DAY > nDays)
     : now - facts.lastDealerUpdateAt > nDays;
-  const escalate = !proposal && (callEsc || noUpd);
+  // A DTNA case entry has no contacts or roles: no escalation tier.
+  const escalate = !proposal && !dtnaOn && (callEsc || noUpd);
   const why = ['template rule ' + pick.rule];
   if (facts.etrMissed) why.push('ETR ' + facts.etr + ' passed');
   if (facts.lastDealerUpdateAt) why.push('last dealer update ' + _md(facts.lastDealerUpdateAt));
   if (active) why.push('commitment due ' + _md(active.dueAt));
+  if (dtnaWhy && proposal) why.push(dtnaWhy);
+  const pulledAt = dtnaCase ? _ms(dtnaCase.pulledAt) : null;
+  if (pulledAt != null && now - pulledAt > DAY) why.push('DTNA data pulled ' + _md(pulledAt));
   const spec = {
-    action: proposal ? 'proposalText' : 'updateRequest', template, asks: kept, confirmAsks: resolver.confirmAsks.slice(0, 2),
+    action: proposal ? 'proposalText' : (dtnaOn ? 'dtnaUpdateRequest' : 'updateRequest'), template, asks: kept, confirmAsks: resolver.confirmAsks.slice(0, 2),
     facts, internal, ref: refOf(), repeat: dd.repeat, commitment: template === 'FOLLOW_UP' && active ? active : null,
     escalate, escalateReason: escalate ? (facts.callAttempts > 0 ? 'call_attempts' : 'no_update_3d') : null, why,
   };
@@ -424,7 +458,7 @@ function evaluate(input) {
 }
 
 module.exports = {
-  GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, caseNumberOf, episodeOf, downtimeDaysOf, evaluate,
+  GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, dtnaRefOf, caseNumberOf, episodeOf, downtimeDaysOf, evaluate,
   parseNotes: L.parseNotes, LINE_RE: L.LINE_RE,
   _ownedDtnaCaseNumber, _ownedOffsiteUrls, _DTNA_CASE_URL_RE,
 };

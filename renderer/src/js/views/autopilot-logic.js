@@ -693,8 +693,9 @@ const FU_ACTION_LABELS = Object.freeze({
   dealerQuestion: 'Dealer question (Just Me DM)',
   completeFlag: 'Repair complete',
   proposalText: 'Proposal text',
+  dtnaUpdateRequest: 'Dealer request (Post to DTNA)',
 });
-const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText']);
+const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest']);
 const FU_STATUS_ORDER = Object.freeze({ pending: 0, shadow: 1, watching: 2 });
 
 function _md(v) {
@@ -714,7 +715,7 @@ function _dayMd(ms) {
 
 /**
  * followUpItems(followUps) -> display models, pending first (then shadow, watching, the rest; stable).
- * preview: null | 'dealer' | 'relay' | 'proposal' (the refMode the view renders the text with).
+ * preview: null | 'dealer' | 'relay' | 'proposal' | 'dtna' (the refMode the view renders the text with).
  */
 export function followUpItems(list) {
   const rows = _arr(list).filter(_obj).map((r, i) => ({ r, i }));
@@ -732,9 +733,11 @@ export function followUpItems(list) {
       why, ai,
       shadow: status === 'shadow',
       label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
-      preview: action === 'updateRequest' ? 'dealer' : (action === 'updateRequestRelay' ? 'relay' : (action === 'proposalText' ? 'proposal' : null)),
+      preview: action === 'updateRequest' ? 'dealer' : (action === 'updateRequestRelay' ? 'relay'
+        : (action === 'proposalText' ? 'proposal' : (action === 'dtnaUpdateRequest' ? 'dtna' : null))),
       buttons: {
         decisiv: pending && action === 'updateRequest',
+        dtna: pending && action === 'dtnaUpdateRequest',
         relay: pending && (action === 'offsiteUpdate' || action === 'updateRequestRelay'),
         dismiss: pending && FU_DISMISSABLE.includes(action),
       },

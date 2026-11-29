@@ -1010,7 +1010,7 @@ export const FOLLOW_UP_TITLES = Object.freeze({
 });
 export const FOLLOW_UP_TEMPLATE_IDS = Object.freeze(['CONFIRMATION_NEEDED', 'FOLLOW_UP', 'UPDATE_REQUEST_REVISED', 'PARTS_UPDATE_REQUEST',
   'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST']);
-const FU_REF_MODES = Object.freeze(['dealer', 'relay', 'proposal']);
+const FU_REF_MODES = Object.freeze(['dealer', 'relay', 'proposal', 'dtna']);
 const FU_REASON_TEMPLATES = Object.freeze(['UPDATE_REQUEST', 'UPDATE_REQUEST_REVISED', 'FOLLOW_UP', 'PARTS_UPDATE_REQUEST']);
 const FU_MAX_LINES = 10;
 const FU_ASK_KEY_RE = /^[A-Z_]{2,20}$/;
@@ -1064,6 +1064,8 @@ function _fuRef(f, refMode) {
   const dtna = /^\d{1,12}$/.test(_fuStr(f.dtnaCaseNo)) ? _fuStr(f.dtnaCaseNo) : '';
   let id = '';
   if (refMode === 'relay') id = url || (caseNo ? 'CASE ' + caseNo : '');
+  // DTNA: the DTNA case number only, never a link.
+  else if (refMode === 'dtna') id = dtna ? 'DTNA CASE ' + dtna : '';
   else if (refMode === 'proposal') id = dtna ? 'DTNA CASE ' + dtna : (caseNo ? 'CASE ' + caseNo : (url || ''));
   else id = caseNo ? 'CASE ' + caseNo : (url || '');
   const parts = [id, ro ? 'RO ' + ro : ''].filter(Boolean);

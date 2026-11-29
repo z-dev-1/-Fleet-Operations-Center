@@ -302,10 +302,10 @@ describe('MF-3: evaluate inputs', () => {
     expect(JSON.stringify(b)).toBe(JSON.stringify(a));
     expect(dealerItem(b).fingerprint).toBe(dealerItem(a).fingerprint);
   });
-  it('the source names exactly the ten documented input keys', () => {
+  it('the source names exactly the eleven documented input keys', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src/autopilot/offsite-followup.js'), 'utf8');
     const used = new Set([...src.matchAll(/\bx\.([a-zA-Z]+)\b/g)].map((m) => m[1]));
-    expect([...used].sort()).toEqual(['aiVendorFollowUp', 'canonicalUnit', 'caseReasons', 'cfg', 'commitments', 'decisivCase', 'ledger', 'now', 'partsEtas', 'row']);
+    expect([...used].sort()).toEqual(['aiVendorFollowUp', 'canonicalUnit', 'caseReasons', 'cfg', 'commitments', 'decisivCase', 'dtnaCase', 'ledger', 'now', 'partsEtas', 'row']);
   });
 });
 

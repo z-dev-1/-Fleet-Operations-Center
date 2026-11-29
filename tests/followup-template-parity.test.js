@@ -51,7 +51,7 @@ describe('main vs renderer follow-up branch', () => {
   let n = 0;
   for (const [i, [facts, slots, extra]] of FIXTURES.entries()) {
     for (const id of RAD.FU_TEMPLATE_IDS) {
-      for (const refMode of ['dealer', 'relay', 'proposal']) {
+      for (const refMode of ['dealer', 'relay', 'proposal', 'dtna']) {
         n++;
         it('fixture ' + i + ' ' + id + ' ' + refMode, () => {
           const opts = Object.assign({}, EXTRA, extra, { refMode });
@@ -63,7 +63,16 @@ describe('main vs renderer follow-up branch', () => {
       }
     }
   }
-  it('covers 17 fixtures x 7 templates x 3 refModes', () => { expect(n).toBe(17 * 7 * 3); });
+  it('covers 17 fixtures x 7 templates x 4 refModes', () => { expect(n).toBe(17 * 7 * 4); });
+  it('refMode dtna: both twins print the DTNA case number (never a URL) and the RO', () => {
+    const f = Object.assign({}, BASE, { dtnaCaseNo: '15739936' });
+    const asks = [A('ETR', 'ETR')];
+    const main = RAD.renderUpdateRequest(f, {}, { followUp: { templateId: 'UPDATE_REQUEST', asks, refMode: 'dtna' } }).text;
+    expect(ra.renderFollowUpText('UPDATE_REQUEST', f, {}, { asks, refMode: 'dtna' })).toBe(main);
+    expect(main.split('\n').pop()).toBe('REF: DTNA CASE 15739936 \u00B7 RO 55');
+    expect(main).not.toMatch(/http/);
+    expect(RAD.renderUpdateRequest(BASE, {}, { followUp: { templateId: 'UPDATE_REQUEST', asks, refMode: 'dtna' } }).text.split('\n').pop()).toBe('REF: RO 55');
+  });
   it('R1-LOW-1: both twins date the 321364 parts line by the parts claim and hide the stage detail only for a relay stage', () => {
     const asks = [A('PARTS_ETA', 'PARTS ETA FOR 4389554')];
     for (const fn of [(id, f, o) => RAD.renderUpdateRequest(f, {}, { followUp: Object.assign({ templateId: id }, o) }).text, (id, f, o) => ra.renderFollowUpText(id, f, {}, o)]) {
