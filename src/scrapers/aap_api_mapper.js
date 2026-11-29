@@ -525,6 +525,23 @@ function toFleetRow(wo, assetSummary, serviceDetail, extra = {}) {
     // now, so any row that carries a vendor / issue / WR id is "relay-synced".
     relaySynced:     !!(mapVendor(wo.vendor) || wo.damageDescription || wo.workRequestId || wo.id),
   };
+  // AAP expected completion + reported location / destination (offsite follow-up F3).
+  // Each key is set only when its source exists, so rows without them are unchanged.
+  const _nz = (v) => (v == null ? '' : String(v).trim());
+  const expIso = _epochToIso(wo.expectedCompletedDateTime);
+  if (expIso) out.aapExpectedCompletedAt = expIso;
+  const rl = wo.reportedLocation && typeof wo.reportedLocation === 'object' ? wo.reportedLocation : null;
+  if (rl) {
+    if (_nz(rl.type)) out.reportedLocationType = _nz(rl.type);
+    if (_nz(rl.geofenceName || rl.code)) out.reportedLocationName = _nz(rl.geofenceName || rl.code);
+  }
+  const dst = wo.destination && typeof wo.destination === 'object' ? wo.destination : null;
+  if (dst && (_nz(dst.type) || _nz(dst.code))) {
+    if (_nz(dst.type)) out.destinationType = _nz(dst.type);
+    if (_nz(dst.code)) out.destinationName = _nz(dst.code);
+    if (_nz(dst.city)) out.destinationCity = _nz(dst.city);
+    if (_nz(dst.subRegion)) out.destinationState = _nz(dst.subRegion);
+  }
   if (extra && extra.extract && extra.extract.enabled && serviceDetail) Object.assign(out, _extractFills(wo, serviceDetail, extra));
   return out;
 }

@@ -128,6 +128,19 @@ describe('ETC classes (AC-4)', () => {
     expect(etaStatus(row({ repairEtc: null }), [], TODAY, NOW).status).toBe('NOT_PROVIDED');
   });
 
+  it('F1: date-based etcMissed with etcMissedCounted false, past non-authoritative ETC, no _factEtc -> PAST_UNVERIFIED', () => {
+    const r = row({ repairEtc: '2026-11-05', repairEtcSource: 'notes', etcMissed: true, etcMissedCounted: false });
+    expect(r._factEtc).toBeUndefined();
+    expect(etaStatus(r, [], TODAY, NOW).status).toBe('PAST_UNVERIFIED');
+    expect(etaStatus(row({ repairEtc: '2026-11-05', repairEtcSource: 'notes', etcMissed: true, etcMissedCounted: true }), [], TODAY, NOW).status).toBe('VERIFIED_OVERDUE');
+  });
+
+  it('F1: legacy row with etcMissed true and no etcMissedCounted key -> VERIFIED_OVERDUE as today', () => {
+    const r = row({ repairEtc: '2026-11-05', repairEtcSource: 'notes', etcMissed: true });
+    expect('etcMissedCounted' in r).toBe(false);
+    expect(etaStatus(r, [], TODAY, NOW)).toMatchObject({ status: 'VERIFIED_OVERDUE', date: '2026-11-05', source: 'notes' });
+  });
+
   it('a past repairEtc from an authoritative source is VERIFIED_OVERDUE; from others PAST_UNVERIFIED only', () => {
     for (const src of ['decisiv', 'offsiteevent/dtna', 'relaygarage/vendor']) {
       const c = one(row({ repairEtc: '2026-11-05', repairEtcSource: src }));

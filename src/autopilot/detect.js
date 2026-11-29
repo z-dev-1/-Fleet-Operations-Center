@@ -88,7 +88,8 @@ function etaStatus(row, cacheEtcs, today, refMs) {
   const feDate = isoDate(fe.date, refMs);
   const statedAt = fe.statedAt || null;
 
-  if (fe.state === 'missed' || r.etcMissed === true) {
+  const counted = Object.prototype.hasOwnProperty.call(r, 'etcMissedCounted') ? r.etcMissedCounted === true : r.etcMissed === true;
+  if (fe.state === 'missed' || counted) {
     return { status: 'VERIFIED_OVERDUE', date: feDate || rowEtc, source: fe.state === 'missed' ? (fe.source || 'wo-facts') : rowSrc, statedAt };
   }
   if (rowEtc && rowEtc < today && isAuthoritativeEtcTag(r.repairEtcSource) && !r.completed) {

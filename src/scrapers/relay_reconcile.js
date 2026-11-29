@@ -543,7 +543,7 @@ async function reconcileUnit(row, opts) {
   // throws. ok:false (AI down/unparseable) -> deterministic fallback, same as
   // the previous inline try/catch.
   const { reason } = require('../orcha/reason');
-  const r = await reason({ prompt, signal: opts.signal, requestId: opts.requestId, label: 'relay-reconcile' });
+  const r = await reason({ prompt, signal: opts.signal, requestId: opts.requestId, label: 'relay-reconcile', priority: opts.priority });
   const decision = r.ok ? _normalizeDecision(brief, r.data, cfg) : _fallbackDecision(brief, cfg);
   // Attach the keys the apply layer needs to post into the right Relay WR.
   decision._serviceUrl = brief._serviceUrl;

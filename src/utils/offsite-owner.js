@@ -22,6 +22,8 @@ const OFFSITE_FIELDS = [
   'dtnaCaseNumber',
   // DTNA Chatter + Files: extracted estimate-PDF context (src/dtna/estimate-text.js).
   'dtnaEstimateText',
+  // Decisiv case cache join (canonical_runner._joinDecisivCase): dealer location + RO.
+  'dealerCity', 'dealerState', 'decisivRoNumber',
 ];
 
 function offsiteUrlOf(row) {

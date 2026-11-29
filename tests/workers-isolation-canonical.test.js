@@ -100,7 +100,7 @@ describe('requestCanonicalPass', () => {
     expect(rb).toEqual(ra);
     expect(rb.notifyQueued).toBe(true);
     expect(b.calls).toEqual(a.calls);
-    expect(b.calls).toEqual([['load', 'fleetData'], ['load', 'canonicalState'], ['save', 'canonicalState'], ['save', 'fleetData']]);
+    expect(b.calls).toEqual([['load', 'fleetData'], ['load', 'decisivCaseCache'], ['load', 'canonicalState'], ['save', 'canonicalState'], ['save', 'fleetData']]);
     expect(b.data).toEqual(a.data);
     expect(B.pushed).toEqual(A.pushed);
     expect(B.log.info.mock.calls).toEqual(A.log.info.mock.calls);
@@ -143,6 +143,21 @@ describe('requestCanonicalPass', () => {
     expect(host.fallbacks).toEqual({});
   });
 
+  it('isolated payload carries decisions; the worker folds them in like the in-process pass', async () => {
+    const DEC = { U1: { equipmentId: 'U1', currentStatus: 'Waiting on parts from the dealer', nextStep: 'Chase the dealer', confidence: 0.8 } };
+    const a = recStore(INITIAL());
+    const ra = runner.runCanonicalPass(mkOpts(a, { decisions: DEC }).opts);
+    const host = activate(fakeHost());
+    const b = recStore(INITIAL());
+    const rb = await runner.requestCanonicalPass(mkOpts(b, { decisions: DEC }).opts);
+    expect(host.request.mock.calls[0][1].decisions).toEqual(DEC);
+    const { isolated, workerMs, ...rest } = rb;
+    expect(rest).toEqual(ra);
+    expect(b.data).toEqual(a.data);
+    expect(b.data.canonicalState.units.U1.aiReconciled).toBe(true);
+    expect(OPS['canonical.buildAll']({ rows: ROWS, prior: {} }).units.U1.aiReconciled).toBe(false);
+  });
+
   it('stale: generation bump → zero saves from _commit then in-process', async () => {
     const host = activate(fakeHost());
     const s = recStore(INITIAL());
@@ -151,8 +166,8 @@ describe('requestCanonicalPass', () => {
     const r = await runner.requestCanonicalPass(O.opts);
     expect(r.ok).toBe(true);
     expect(r.isolated).toBeUndefined();
-    expect(s.calls).toEqual([['load', 'fleetData'], ['load', 'canonicalState'],
-      ['load', 'fleetData'], ['load', 'canonicalState'], ['save', 'canonicalState'], ['save', 'fleetData']]);
+    expect(s.calls).toEqual([['load', 'fleetData'], ['load', 'decisivCaseCache'], ['load', 'canonicalState'],
+      ['load', 'fleetData'], ['load', 'decisivCaseCache'], ['load', 'canonicalState'], ['save', 'canonicalState'], ['save', 'fleetData']]);
     expect(host.fallbacks).toEqual({ stale: 1 });
     expect(O.log.info).toHaveBeenCalledWith('[worker:canonical] running in-process (stale)');
     expect(O.pushed).toHaveLength(1);
@@ -280,9 +295,9 @@ describe('requestCanonicalPass', () => {
     held.resolve(await workerRun('canonical.buildAll', host.request.mock.calls[0][1]));
     await Promise.all(ps.concat([p6]));
     // The held pass's _commit returned STALE (zero saves) and re-ran in-process.
-    const after = real.calls.slice(callsBefore, callsBefore + 6);
-    expect(after).toEqual([['load', 'fleetData'], ['load', 'canonicalState'], ['save', 'canonicalState'], ['save', 'fleetData'],
-      ['load', 'fleetData'], ['load', 'canonicalState']]);
+    const after = real.calls.slice(callsBefore, callsBefore + 8);
+    expect(after).toEqual([['load', 'fleetData'], ['load', 'decisivCaseCache'], ['load', 'canonicalState'], ['save', 'canonicalState'], ['save', 'fleetData'],
+      ['load', 'fleetData'], ['load', 'decisivCaseCache'], ['load', 'canonicalState']]);
     expect(order).toEqual(['f', 'a', 'b', 'c', 'd', 'e']);
     expect(host.fallbacks).toEqual({ overflow: 1, stale: 1 });
   });

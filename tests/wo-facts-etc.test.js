@@ -129,6 +129,25 @@ describe('explicit Missed needs a repair-miss marker', () => {
     expect(etc.counted.state).toBe('none');
     expect(etc.etcMissCount).toBe(0);
   });
+  it('F1: past reported repairEtc without a marker -> etcMissed true (date-based), etcMissedCounted false', () => {
+    const row = { equipmentId: 'U4', relayFacts: relayOf([c('2026-11-05T15:00:00Z', 'fasuser1', 'ETC 11/07')]) };
+    F.refreshRowFacts(row, ON, '2026-11-11');
+    expect(row.repairEtc).toBe('2026-11-07');
+    expect(row.etcMissed).toBe(true);
+    expect(row.etcMissedCounted).toBe(false);
+    expect(row.etcMissCount).toBe(0);
+  });
+  it('F1: future repairEtc -> etcMissed false; explicit miss -> etcMissedCounted true', () => {
+    const fut = { equipmentId: 'U5', relayFacts: relayOf([c('2026-11-09T15:00:00Z', 'fasuser1', 'ETC 11/20')]) };
+    F.refreshRowFacts(fut, ON, '2026-11-11');
+    expect(fut.etcMissed).toBe(false);
+    expect(fut.etcMissedCounted).toBe(false);
+    const rf = relayOf([c('2026-11-05T15:00:00Z', 'fasuser1', 'ETC 11/07'), c('2026-11-09T15:00:00Z', 'fasuser1', 'ETC revised from 11/07 to 11/14')]);
+    const miss = { equipmentId: 'U6', relayFacts: rf };
+    F.refreshRowFacts(miss, ON, '2026-11-11');
+    expect(miss.etcMissed).toBe(true);
+    expect(miss.etcMissedCounted).toBe(true);
+  });
   it('miss then a newer "ETC: N/A" -> still missed in the mirrors and in parseEtc; statedAt = marker time', () => {
     const rf = relayOf([
       c('2026-11-05T15:00:00Z', 'fasuser1', 'ETC 11/07'),

@@ -15,7 +15,7 @@
 const OPS = {
   'canonical.buildAll': (p) => {
     const payload = p || {};
-    const { units, counts } = require('../../../orcha/canonical_state').buildAll(payload.rows, { decisions: {}, prior: payload.prior || {} });
+    const { units, counts } = require('../../../orcha/canonical_state').buildAll(payload.rows, { decisions: payload.decisions || {}, prior: payload.prior || {} });
     return { units, counts };
   },
 };

@@ -324,6 +324,10 @@ const REGISTRY = {
   //   { items: [ { id, equipmentId, serviceUrl, kind:'gap-fill'|'dealer-ask',
   //       text, decision, stagedAt, state:'pending'|'posted'|'dismissed' } ] }.
   relayReconcilePending:   () => path.join(P.dataDir, 'relay_reconcile_pending.json'),
+  // Full pre-change copy of relayReconcilePending, written by
+  // relay_reconcile_apply.expireStalePending before it expires stale items.
+  //   { savedAt, reason:'expire-by-age', doc }
+  relayReconcilePendingBackup: () => path.join(P.dataDir, 'relay_reconcile_pending.backup.json'),
   // Relay write approval queue (src/writes/write-gate.js): addComment /
   // createWorkOrder commits awaiting explicit user approval. Shape:
   //   { items: [ { id, kind, origin, unit, workRequestId, payload, preview,

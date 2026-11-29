@@ -363,11 +363,47 @@ function dismissPending(id) {
   return { ok: true };
 }
 
+/**
+ * expireStalePending({ maxAgeMs, now }, deps) -> { expired } | { expired: 0, error: 'BACKUP_FAILED' }
+ * Pending items staged more than maxAgeMs ago (default 14 days) become state 'expired'.
+ * The full pre-change document is saved to relayReconcilePendingBackup FIRST; when that
+ * save throws nothing changes. Nothing is deleted. deps (tests): { store, notifyRenderer }.
+ */
+const DAY_MS = 86400000;
+function expireStalePending({ maxAgeMs = 14 * DAY_MS, now } = {}, deps) {
+  const d = deps || {};
+  const st = d.store || store;
+  const save = d.store ? (p) => st.save('relayReconcilePending', p) : _savePending;
+  const notify = typeof d.notifyRenderer === 'function' ? d.notifyRenderer : _notifyRenderer;
+  const nowMs = Number.isFinite(now) ? now : Date.now();
+  const doc = st.load('relayReconcilePending', null);
+  if (!doc || !Array.isArray(doc.items)) return { expired: 0 };
+  const cutoff = nowMs - maxAgeMs;
+  const stale = doc.items.filter((it) => {
+    if (!it || it.state !== 'pending') return false;
+    const t = Date.parse(it.stagedAt);
+    return Number.isFinite(t) && t < cutoff;
+  });
+  if (!stale.length) return { expired: 0 };
+  try {
+    st.save('relayReconcilePendingBackup', { savedAt: new Date(nowMs).toISOString(), reason: 'expire-by-age', doc: JSON.parse(JSON.stringify(doc)) });
+  } catch (e) {
+    try { logger.warn('[relay-reconcile] pending expiry skipped: backup failed (' + (e && e.message) + ')'); } catch (_) {}
+    return { expired: 0, error: 'BACKUP_FAILED' };
+  }
+  const at = new Date(nowMs).toISOString();
+  for (const it of stale) { it.state = 'expired'; it.expiredAt = at; it.expireReason = 'age'; }
+  save(doc);
+  notify(doc);
+  return { expired: stale.length };
+}
+
 module.exports = {
   applyReconcile,
   loadPending,
   confirmPending,
   dismissPending,
+  expireStalePending,
   // exported for tests / reuse
   _writeTimeline,
   _postToRelay,

@@ -139,3 +139,139 @@ describe('runCanonicalPass', () => {
     expect(pushed.length).toBe(1);
   });
 });
+
+// ── offsite follow-up F2: Decisiv case cache join (design §B17) ──────────────
+describe('_joinDecisivCase', () => {
+  const J_NOW = Date.parse('2026-11-28T15:00:00Z');
+  const URL = 'https://volvopg.asist.decisiv.net/fleet/estimates/20945735';
+  const rec = (o = {}) => Object.assign({ ok: true, scrapedAt: '2026-11-27T15:00:00Z', dealerCity: 'Dunmore', dealerState: 'PA', roNumber: 'RO-5512' }, o);
+  const row = (o = {}) => Object.assign({ equipmentId: 'U1', workRequestId: 'w1', _offsiteWrId: 'w1', offsiteShopEventUrl: URL }, o);
+
+  it('copies dealerCity / dealerState / roNumber -> decisivRoNumber for the own estimate id', () => {
+    const rows = [row()];
+    expect(runner._joinDecisivCase(rows, { 20945735: rec() }, J_NOW)).toBe(1);
+    expect(rows[0]).toMatchObject({ dealerCity: 'Dunmore', dealerState: 'PA', decisivRoNumber: 'RO-5512' });
+  });
+  it('URL order asistSrUrl -> offsiteShopEventUrl -> savedOffsiteUrl; any Decisiv host; non-Decisiv URLs skipped', () => {
+    const rows = [row({ asistSrUrl: 'https://pssmfleet.decisiv.net/fleet/estimates/111', offsiteShopEventUrl: URL }),
+      row({ offsiteShopEventUrl: 'https://dtna.my.site.com/Servicetracker/s/case/500ABCDEFGHIJKLMNO', savedOffsiteUrl: URL })];
+    runner._joinDecisivCase(rows, { 111: rec({ dealerCity: 'Erie' }), 20945735: rec() }, J_NOW);
+    expect(rows[0].dealerCity).toBe('Erie');
+    expect(rows[1].dealerCity).toBe('Dunmore');
+  });
+  it('requires ok !== false, scrapedAt within 7 days and the offsite owned by the current WR', () => {
+    const cases = [
+      [row(), rec({ ok: false })],
+      [row(), rec({ scrapedAt: '2026-11-20T14:00:00Z' })],
+      [row(), rec({ scrapedAt: '' })],
+      [row({ _offsiteWrId: 'OLD' }), rec()],
+    ];
+    for (const [r, c] of cases) {
+      expect(runner._joinDecisivCase([r], { 20945735: c }, J_NOW)).toBe(0);
+      expect('dealerCity' in r).toBe(false);
+      expect('decisivRoNumber' in r).toBe(false);
+    }
+    const noOwner = row({ _offsiteWrId: undefined });
+    runner._joinDecisivCase([noOwner], { 20945735: rec() }, J_NOW);
+    expect(noOwner.dealerCity).toBe('Dunmore');
+  });
+  it('never blanks a value; missing / corrupt cache leaves rows unchanged', () => {
+    const r = row({ dealerCity: 'Old City', decisivRoNumber: 'RO-1' });
+    runner._joinDecisivCase([r], { 20945735: rec({ dealerCity: '', roNumber: null }) }, J_NOW);
+    expect(r).toMatchObject({ dealerCity: 'Old City', dealerState: 'PA', decisivRoNumber: 'RO-1' });
+    const before = JSON.stringify([row()]);
+    const rows = [row()];
+    expect(runner._joinDecisivCase(rows, null, J_NOW)).toBe(0);
+    expect(runner._joinDecisivCase(rows, 'x', J_NOW)).toBe(0);
+    expect(JSON.stringify(rows)).toBe(before);
+  });
+  it('runs inside the canonical pass and the joined fields are saved on fleetData', () => {
+    const store = fakeStore({ fleetData: { rows: [Object.assign({ lifecycleState: 'Unavailable' }, row())] },
+      canonicalState: { updatedAt: new Date(J_NOW - 60000).toISOString(), units: {} }, decisivCaseCache: { 20945735: rec() } });
+    runner.runCanonicalPass({ decisions: {}, deps: { store, readyNotify: fakeNotify(), notifyDeps: {}, now: () => J_NOW, log: { info() {}, warn() {} } } });
+    expect(store.data.fleetData.rows[0]).toMatchObject({ dealerCity: 'Dunmore', dealerState: 'PA', decisivRoNumber: 'RO-5512' });
+  });
+});
+
+// ── offsite follow-up F4: reconcile decisions in API mode ───────────────────
+describe('decisions pass-through', () => {
+  const quiet = { info() {}, warn() {} };
+  const DEC = { equipmentId: 'U1', currentStatus: 'Waiting on parts from the dealer', nextStep: 'Chase the dealer', confidence: 0.8, nextActionType: 'request_update' };
+  it('opts.decisions reach buildAll; aiReconciled true; lastReconcileAt set', () => {
+    const store = fakeStore({ fleetData: { rows: ROWS }, canonicalState: { updatedAt: new Date(NOW - 60000).toISOString(), units: {}, lastReconcileAt: null } });
+    runner.runCanonicalPass({ decisions: { U1: DEC }, deps: { store, readyNotify: fakeNotify(), notifyDeps: {}, now: () => NOW, log: quiet } });
+    expect(store.data.canonicalState.units.U1.aiReconciled).toBe(true);
+    expect(store.data.canonicalState.lastReconcileAt).toBe(new Date(NOW).toISOString());
+  });
+  it('no decisions -> deterministic records; lastReconcileAt kept from the prior doc', () => {
+    const store = fakeStore({ fleetData: { rows: ROWS }, canonicalState: { updatedAt: new Date(NOW - 60000).toISOString(), units: {}, lastReconcileAt: '2026-10-16T22:43:00.000Z' } });
+    runner.runCanonicalPass({ deps: { store, readyNotify: fakeNotify(), notifyDeps: {}, now: () => NOW, log: quiet } });
+    expect(store.data.canonicalState.units.U1.aiReconciled).toBe(false);
+    expect(store.data.canonicalState.lastReconcileAt).toBe('2026-10-16T22:43:00.000Z');
+  });
+  it('_prepare takes the runner\'s fresh decisions when opts.decisions is absent', () => {
+    const rr = require('../src/scrapers/relay_reconcile_runner');
+    rr._resetForTests();
+    rr._state.cache.set('U1', { decision: DEC, at: NOW - 60000, workRequestId: 'w1', inputFp: 'x' });
+    try {
+      const store = fakeStore({ fleetData: { rows: [Object.assign({ workRequestId: 'w1' }, ROWS[0])] }, canonicalState: { updatedAt: new Date(NOW - 60000).toISOString(), units: {} } });
+      const prep = runner._prepare({ deps: { store, readyNotify: fakeNotify(), now: () => NOW, log: quiet } }, false);
+      expect(prep.decisions).toEqual({ U1: DEC });
+      expect(runner._compute(prep).units.U1.aiReconciled).toBe(true);
+    } finally { rr._resetForTests(); }
+  });
+});
+
+describe('carrier ready notice with reconcile decisions (unchanged gates)', () => {
+  const quiet = { info() {}, warn() {} };
+  const VOLVO = 'https://volvopg.asist.decisiv.net/fleet/estimates/20945735';
+  const flush = () => new Promise((r) => setTimeout(r, 30));
+  function notifyDeps(store, ledger) {
+    return {
+      sendToChannel: vi.fn(async () => ({ ok: true, ts: '1.1' })),
+      askOrcha: vi.fn(async () => 'Unit ready for pickup'),
+      resolveOperatorEntry: vi.fn(() => ({ channelId: 'C1', ownerId: 'U_OWNER' })),
+      fleetRow: (id) => (store.data.fleetData.rows || []).find((r) => r.equipmentId === id) || null,
+      loadLedger: () => ledger, saveLedger: () => {},
+      markCarrierNotified: (id, at) => { const u = store.data.canonicalState.units[id]; if (u) u.carrierNotifiedAt = at; },
+    };
+  }
+  const readyDecision = { equipmentId: 'U1', currentStatus: 'Repair complete, unit is ready for pickup', nextStep: 'Arrange pickup', confidence: 0.9, completed: true };
+
+  it('(a) AI-only ready on a non-Ready Decisiv stage never calls sendToChannel', async () => {
+    const t0 = Date.now();
+    const row = { equipmentId: 'U1', workRequestId: 'w1', _offsiteWrId: 'w1', lifecycleState: 'Unavailable', operator: 'AZNG',
+      offsiteShopEventUrl: VOLVO, offsiteStage: 'repair', offsiteStageDetail: 'Road Test' };
+    const store = fakeStore({ fleetData: { rows: [row] }, canonicalState: { updatedAt: new Date(t0 - 20 * 60000).toISOString(),
+      units: { U1: { equipmentId: 'U1', status: 'in_repair', updatedAt: new Date(t0 - 20 * 60000).toISOString() } } } });
+    const nd = notifyDeps(store, {});
+    const res = runner.runCanonicalPass({ decisions: { U1: readyDecision },
+      deps: { store, readyNotify: require('../src/scrapers/ready_pickup_notify'), notifyDeps: nd, now: () => t0, log: quiet } });
+    expect(store.data.canonicalState.units.U1.status).toBe('ready_for_pickup');
+    expect(res.notifyQueued).toBe(true);
+    await flush();
+    expect(nd.sendToChannel).not.toHaveBeenCalled();
+  });
+
+  it('(b) ready -> not ready -> ready within 24 h -> at most one notice', async () => {
+    const t0 = Date.now();
+    const ledger = {};
+    const base = { equipmentId: 'U1', workRequestId: 'w1', _offsiteWrId: 'w1', lifecycleState: 'Unavailable', operator: 'AZNG', offsiteShopEventUrl: VOLVO };
+    const store = fakeStore({ fleetData: { rows: [] }, canonicalState: { updatedAt: new Date(t0 - 20 * 60000).toISOString(),
+      units: { U1: { equipmentId: 'U1', status: 'in_repair', updatedAt: new Date(t0 - 20 * 60000).toISOString() } } } });
+    const nd = notifyDeps(store, ledger);
+    const pass = (t, stage, since, decision) => {
+      store.data.fleetData.rows = [Object.assign({}, base, { offsiteStage: stage, offsiteStageSince: since })];
+      return runner.runCanonicalPass({ decisions: decision ? { U1: decision } : {},
+        deps: { store, readyNotify: require('../src/scrapers/ready_pickup_notify'), notifyDeps: nd, now: () => t, log: quiet } });
+    };
+    pass(t0, 'ready', new Date(t0 - 5 * 60000).toISOString(), readyDecision);
+    await flush();
+    expect(nd.sendToChannel).toHaveBeenCalledTimes(1);
+    pass(t0 + 3600000, 'repair', new Date(t0 + 3500000).toISOString(), null);
+    await flush();
+    pass(t0 + 2 * 3600000, 'ready', new Date(t0 + 7100000).toISOString(), readyDecision);
+    await flush();
+    expect(nd.sendToChannel.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+});

@@ -1548,6 +1548,8 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
           try {
             require('../orcha/canonical_runner').requestCanonicalPass({ scannedRows: rows, pushData, ctx });
           } catch (e) { logger.warn('[canonical] API-mode pass error (non-fatal): ' + e.message); }
+          // Reconcile decisions in API mode (offsite follow-up F4): decisions only, never posts.
+          try { require('../scrapers/relay_reconcile_runner').schedule({ ctx, pushData }); } catch (_) {}
         }
       })();
     }

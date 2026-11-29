@@ -172,17 +172,69 @@ function _prepare(opts, withGen) {
   if (!rows.length) return { ok: false, early: { ok: false, reason: 'no fleet rows' } };
 
   const overlaid = overlayDeepScanFields(rows, opts.scannedRows);
+  let decCache = {};
+  try { decCache = store.load('decisivCaseCache', {}) || {}; } catch (_) { decCache = {}; }
+  _joinDecisivCase(rows, decCache, now);
+  const decisions = opts.decisions || _freshDecisions(now, rows);
 
   const prevCanon = store.load('canonicalState', {}) || {};
   const priorUnits = prevCanon.units || {};
   const gen = withGen ? { fd: store.generation('fleetData'), cs: store.generation('canonicalState') } : null;
   const lastMs = prevCanon.updatedAt ? Date.parse(prevCanon.updatedAt) : NaN;
   const baseline = !Number.isFinite(lastMs) || (now - lastMs) > GAP_MS;
-  return { ok: true, deps, store, canonical, readyNotify, log, now, fd, rows, overlaid, prevCanon, priorUnits, baseline, gen };
+  return { ok: true, deps, store, canonical, readyNotify, log, now, fd, rows, overlaid, prevCanon, priorUnits, baseline, gen, decisions };
+}
+
+// Reconcile decisions from relay_reconcile_runner (in-memory, < 6 h, same WR). {} on any error.
+function _freshDecisions(now, rows) {
+  try { return require('../scrapers/relay_reconcile_runner').freshDecisions(now, rows) || {}; } catch (_) { return {}; }
+}
+
+/**
+ * _joinDecisivCase(rows, cache, now) -> number of rows updated (in place).
+ * Copies dealerCity / dealerState / roNumber (as decisivRoNumber) from the Decisiv case
+ * cache entry of the row's first Decisiv estimate URL (asistSrUrl, offsiteShopEventUrl,
+ * savedOffsiteUrl). Requires rec.ok !== false, scrapedAt within 7 days and the offsite
+ * owned by the row's current WR. Non-empty values only; a value is never blanked.
+ */
+const DECISIV_JOIN_MAX_MS = 7 * 86400000;
+const _DECISIV_EST_RE = /\/fleet\/estimates\/(\d{1,15})(?!\d)/;
+function _decisivEstimateId(row) {
+  for (const k of ['asistSrUrl', 'offsiteShopEventUrl', 'savedOffsiteUrl']) {
+    const u = row && typeof row[k] === 'string' ? row[k].trim() : '';
+    if (!u) continue;
+    let host = '';
+    try { host = new URL(u).hostname.toLowerCase(); } catch (_) { continue; }
+    if (!host.endsWith('.decisiv.net') && host !== 'decisiv.net') continue;
+    const m = _DECISIV_EST_RE.exec(u);
+    if (m) return m[1];
+  }
+  return '';
+}
+function _joinDecisivCase(rows, cache, now) {
+  if (!Array.isArray(rows) || !cache || typeof cache !== 'object') return 0;
+  const nowMs = Number.isFinite(now) ? now : Date.now();
+  let n = 0;
+  for (const r of rows) {
+    if (!r || typeof r !== 'object') continue;
+    if (String(r._offsiteWrId || r.workRequestId || '') !== String(r.workRequestId || '')) continue;
+    const id = _decisivEstimateId(r);
+    const rec = id ? cache[id] : null;
+    if (!rec || typeof rec !== 'object' || rec.ok === false) continue;
+    const at = rec.scrapedAt ? Date.parse(rec.scrapedAt) : NaN;
+    if (!Number.isFinite(at) || nowMs - at > DECISIV_JOIN_MAX_MS) continue;
+    let touched = false;
+    for (const [from, to] of [['dealerCity', 'dealerCity'], ['dealerState', 'dealerState'], ['roNumber', 'decisivRoNumber']]) {
+      const v = typeof rec[from] === 'string' ? rec[from].trim() : '';
+      if (v && r[to] !== v) { r[to] = v; touched = true; }
+    }
+    if (touched) n++;
+  }
+  return n;
 }
 
 function _compute(prep) {
-  const { units, counts } = prep.canonical.buildAll(prep.rows, { decisions: {}, prior: prep.priorUnits });
+  const { units, counts } = prep.canonical.buildAll(prep.rows, { decisions: prep.decisions || {}, prior: prep.priorUnits });
   return { units, counts };
 }
 
@@ -198,7 +250,7 @@ const STALE = Object.freeze({ stale: true });
  */
 function _commit(prep, built, opts, iso) {
   if (prep.gen && (prep.store.generation('fleetData') !== prep.gen.fd || prep.store.generation('canonicalState') !== prep.gen.cs)) return STALE;
-  const { deps, store, canonical, readyNotify, log, now, fd, rows, overlaid, prevCanon, priorUnits, baseline } = prep;
+  const { deps, store, canonical, readyNotify, log, now, fd, rows, overlaid, prevCanon, priorUnits, baseline, decisions } = prep;
   const tCommit = iso ? _perfNow() : 0;
   // PER-UNIT baseline (FIX 2026-10-28): the file-level updatedAt is NOT enough
   // -- the single-unit refresh (ipc/scrapers.js) saves one unit and stamps the
@@ -226,7 +278,7 @@ function _commit(prep, built, opts, iso) {
   store.save('canonicalState', {
     units,
     updatedAt: new Date(now).toISOString(),
-    lastReconcileAt: prevCanon.lastReconcileAt || null,
+    lastReconcileAt: decisions && Object.keys(decisions).length ? new Date(now).toISOString() : (prevCanon.lastReconcileAt || null),
     ...(baseline ? { baselineAt: new Date(now).toISOString() } : {}),
   });
 
@@ -310,7 +362,7 @@ async function _isolatedPass(opts) {
     if (!prep.ok) return prep.early;
     // Clone-size guard, right after _prepare, with its own fallback key (N3).
     if (prep.rows.length > ROWS_LIMIT) return _inProcess(opts, 'rows-limit');
-    const r = await host.request('canonical.buildAll', { rows: prep.rows, prior: prep.priorUnits }, { timeoutMs: spec.requestTimeoutMs });
+    const r = await host.request('canonical.buildAll', { rows: prep.rows, prior: prep.priorUnits, decisions: prep.decisions || {} }, { timeoutMs: spec.requestTimeoutMs });
     if (!r || r.ok !== true) return _inProcess(opts, _whyFor(r && r.code));
     const t1 = _perfNow();
     let res;
@@ -383,4 +435,5 @@ module.exports = {
   runCanonicalPass, overlayDeepScanFields, GAP_MS, DS_FIELDS,
   requestCanonicalPass, _resetLaneForTests, ROWS_LIMIT,
   _prepare, _compute, _commit, STALE,
+  _joinDecisivCase,
 };
