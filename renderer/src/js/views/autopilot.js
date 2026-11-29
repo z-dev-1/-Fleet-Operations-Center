@@ -851,7 +851,7 @@ export function init(mount, deps = {}) {
     const box = part('banners');
     clear(box);
     const s = st.status;
-    box.appendChild(banner('info', L.SHADOW_TEXT));
+    box.appendChild(banner('info', L.modeBannerText(s)));
     if (st.message) box.appendChild(banner('warn', st.message));
     if (!s) return;
     if (s.ok === false) { box.appendChild(banner('bad', L.codeMessage(s.code))); return; }

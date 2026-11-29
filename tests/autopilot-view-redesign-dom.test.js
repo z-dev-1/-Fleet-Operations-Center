@@ -8,6 +8,9 @@
 process.env.TZ = 'America/New_York';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createExtDom, createBus, ExtElement } from './fixtures/zoom/fake-dom-ext.js';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import { boardFixture, statusFixture, fleetRows, casesFixture, caseFixture, DTNA_CASE } from './fixtures/autopilot/board-fixture.js';
 
 if (typeof globalThis.window === 'undefined') globalThis.window = { app: { platform: 'win32' } };
@@ -454,6 +457,17 @@ describe('existing features stay reachable', () => {
     expect(L.modePill(statusFixture(NOW, { shadow: true })).label).toBe('Shadow');
     expect(L.modePill(Object.assign(statusFixture(NOW), { enabled: false })).label).toBe('Off');
     expect(L.modePill(statusFixture(NOW, { runState: 'paused' })).label).toBe('Approval · Paused');
+  });
+
+  it('mode banner matches the pill: Approval / Shadow / Off / unavailable', async () => {
+    expect(L.modeBannerText(statusFixture(NOW))).toBe(L.APPROVAL_TEXT);
+    expect(L.modeBannerText(statusFixture(NOW, { shadow: true }))).toMatch(/^Shadow mode: drafts are recorded only/);
+    expect(L.modeBannerText(Object.assign(statusFixture(NOW), { enabled: false }))).toBe(L.OFF_TEXT);
+    expect(L.modeBannerText({ ok: false })).toBe(L.SHADOW_TEXT);
+    // The view uses modeBannerText for its info banner (no hard-coded SHADOW_TEXT left).
+    const viewSrc = fs.readFileSync(path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'renderer', 'src', 'js', 'views', 'autopilot.js'), 'utf8');
+    expect(viewSrc).toContain("banner('info', L.modeBannerText(s))");
+    expect(viewSrc).not.toContain('L.SHADOW_TEXT');
   });
 
   it('#ap-styles has no infinite animation and no keyframes; the view never sets innerHTML', async () => {

@@ -223,6 +223,8 @@ export function runButtons(status) {
 
 export const LIVE_READS_TEXT = 'Live reads (approval item 5): AAP getService and Decisiv case status/activity, only on an already-open session (warm-only). Investigation tools read the cache first and make at most one warm-only live read per source per run; they never start a sign-in. DTNA and Aperia use cached data.';
 export const SHADOW_TEXT = 'Shadow mode: nothing is sent. Autopilot only reads and records recommendations.';
+export const APPROVAL_TEXT = 'Approval mode: drafts wait for your approval. Nothing goes to a dealer until you send it. Dealer questions go to your Just Me DM.';
+export const OFF_TEXT = 'Autopilot follow-ups are off: nothing is drafted, staged or sent.';
 export const LOCKED_WRITE_TEXT = 'Not available in V2 (shadow mode)';
 export const PROPOSAL_BADGE = 'Proposal — not published to the unit timeline';
 export const APPROVAL_BADGE = 'Requires approval — not executed in V1';
@@ -826,6 +828,15 @@ export function modePill(status) {
   else if (fu.shadow) { label = 'Shadow'; tone = 'info'; }
   if (s.enabled && s.runState === 'paused') { label += ' · Paused'; tone = 'warn'; }
   return { label, tone, className: 'ap-pill ap-pill--' + tone };
+}
+
+/** modeBannerText(status) -> the info-banner sentence matching modePill (Shadow / Approval / Off). */
+export function modeBannerText(status) {
+  const s = status || {};
+  const fu = _obj(s.config) && _obj(s.config.followUp) ? s.config.followUp : null;
+  if (s.ok === false) return SHADOW_TEXT;               // status unavailable: keep the safe, generic sentence
+  if (!s.enabled || !fu || fu.enabled === false) return OFF_TEXT;
+  return fu.shadow ? 'Shadow mode: drafts are recorded only, nothing is staged or sent.' : APPROVAL_TEXT;
 }
 
 /** shortTime(ms, now) -> 'HH:MM' today, 'MM/DD HH:MM' otherwise, '—' without a time. */
