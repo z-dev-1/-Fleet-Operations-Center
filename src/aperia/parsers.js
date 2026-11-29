@@ -54,11 +54,19 @@ function _vehicleRow(v) {
  * parseVehiclesPage(value) -> { ok:true, rows, totalPages, totalElements, totalUnfiltered } | SHAPE.
  * totalUnfiltered = totalUnfilteredElements (int) | null when absent.
  */
+// Live 2026-11-29: a scoped search with zero matches (e.g. an operator group with 0 vehicles / 0 active issues)
+// omits the list key entirely: { totalUnfilteredElements, totalElements: 0, totalPages: 0 }. That is a valid
+// empty page, not an unknown shape. Only an explicit totalElements === 0 qualifies; anything else stays SHAPE.
+function _emptyPage(value) {
+  return _obj(value) && value.totalElements !== undefined && Number(value.totalElements) === 0;
+}
+
 function parseVehiclesPage(value) {
-  if (!_obj(value) || !Array.isArray(value.vehicles)) return Object.assign({}, SHAPE);
+  if (!_obj(value)) return Object.assign({}, SHAPE);
+  if (!Array.isArray(value.vehicles) && !_emptyPage(value)) return Object.assign({}, SHAPE);
   return {
     ok: true,
-    rows: value.vehicles.map(_vehicleRow).filter(Boolean),
+    rows: (Array.isArray(value.vehicles) ? value.vehicles : []).map(_vehicleRow).filter(Boolean),
     totalPages: _int(value.totalPages),
     totalElements: _int(value.totalElements),
     totalUnfiltered: _intOrNull(value.totalUnfilteredElements),
@@ -172,10 +180,11 @@ function _issueRow(r) {
 
 /** parseIssuesPage(value) -> { ok:true, rows, totalPages, totalElements, totalUnfiltered } | SHAPE. */
 function parseIssuesPage(value) {
-  if (!_obj(value) || !Array.isArray(value.content)) return Object.assign({}, SHAPE);
+  if (!_obj(value)) return Object.assign({}, SHAPE);
+  if (!Array.isArray(value.content) && !_emptyPage(value)) return Object.assign({}, SHAPE);
   return {
     ok: true,
-    rows: value.content.map(_issueRow).filter(Boolean),
+    rows: (Array.isArray(value.content) ? value.content : []).map(_issueRow).filter(Boolean),
     totalPages: _int(value.totalPages),
     totalElements: _int(value.totalElements),
     totalUnfiltered: _intOrNull(value.totalUnfilteredElements),

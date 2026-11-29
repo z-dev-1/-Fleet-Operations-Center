@@ -38,6 +38,16 @@ describe('parseVehiclesPage', () => {
     }
   });
 
+  it('zero-match scoped page omits the list key -> valid empty page (live shape, group 2254)', () => {
+    const v = { totalUnfilteredElements: 8809, totalElements: 0, totalPages: 0 };
+    expect(P.parseVehiclesPage(v)).toEqual({ ok: true, rows: [], totalPages: 0, totalElements: 0, totalUnfiltered: 8809 });
+    const i = { totalElements: 0, totalPages: 0, totalUnfilteredElements: 5555 };
+    expect(P.parseIssuesPage(i)).toEqual({ ok: true, rows: [], totalPages: 0, totalElements: 0, totalUnfiltered: 5555 });
+    // A missing list with a NON-zero total (or no total) is still an unknown shape.
+    expect(P.parseVehiclesPage({ totalElements: 5, totalPages: 1 })).toEqual({ ok: false, code: 'APERIA_SHAPE_UNRECOGNIZED' });
+    expect(P.parseIssuesPage({ totalPages: 0 })).toEqual({ ok: false, code: 'APERIA_SHAPE_UNRECOGNIZED' });
+  });
+
   it('totalUnfiltered = totalUnfilteredElements, null when absent (vehicles and issues)', () => {
     expect(P.parseVehiclesPage(VEHICLES_PAGES[0]).totalUnfiltered).toBe(8);
     expect(P.parseVehiclesPage({ vehicles: [], totalElements: 3 }).totalUnfiltered).toBeNull();
