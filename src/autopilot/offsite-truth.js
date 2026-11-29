@@ -286,7 +286,11 @@ function resolveApproval(input) {
   const fsState = APPROVED_RE.test(fs) ? 'approved' : (/pending|awaiting|requested/i.test(fs) ? 'pending' : null);
   if (fsState) {
     const at = _ms(dc.stageSince);
-    if (stageOf(dc.stage) === 'approval' && at != null) dated.push({ state: fsState, at, src: 'fleetStatus' });
+    const dcStage = stageOf(dc.stage);
+    // An approved fleetStatus on a stage past approval (repair / ready) is dated at stageSince:
+    // the case left approval at that time (user ground truth 39351).
+    const pastApproval = fsState === 'approved' && (dcStage === 'repair' || dcStage === 'ready');
+    if ((dcStage === 'approval' || pastApproval) && at != null) dated.push({ state: fsState, at, src: 'fleetStatus' });
     else undated.push({ state: fsState, at: null, src: 'fleetStatus' });
   }
   const es = _s(row.estimateStatus);

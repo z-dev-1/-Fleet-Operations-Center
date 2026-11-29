@@ -237,6 +237,18 @@ describe('resolveApproval', () => {
     const row = mkRow([], [], { estimateStatus: 'approved', asistNotes: '2026-11-27 15:00 Pat Advisor (Example Truck Center): Approval Requested for the Estimate Version 2' });
     expect(appr(row, { fleetStatus: 'Approved', stage: 'approval', stageSince: iso(at(26, 9)) }).state).toBe('pending');
   });
+  it('39351 pattern: fleetStatus Approved on a repair stage is dated at stageSince and beats an older approval request', () => {
+    const row = mkRow([], [], { asistNotes: '2026-11-09 16:56 Pat Agent (Originator: Uptime Center): Approval Requested for the Estimate Version 1' });
+    const dc = { fleetStatus: 'Approved', stage: 'repair', stageSince: iso(at(10, 7, 35)) };
+    const early = { startMs: at(1, 8) };
+    // the older request is current evidence in this episode; without the repair-stage date it would win
+    expect(OT.resolveApproval({ row, decisivCase: { stage: 'repair' }, now: NOW, episode: early }).state).toBe('pending');
+    expect(OT.resolveApproval({ row, decisivCase: dc, now: NOW, episode: early })).toMatchObject({ state: 'approved', source: 'fleetStatus', at: at(10, 7, 35) });
+    // a newer approval request still wins; a pending fleetStatus on a repair stage stays undated
+    const newer = mkRow([], [], { asistNotes: '2026-11-27 15:00 Pat Advisor (Example Truck Center): Approval Requested for the Estimate Version 2' });
+    expect(appr(newer, { fleetStatus: 'Approved', stage: 'repair', stageSince: iso(at(10, 7, 35)) }).state).toBe('pending');
+    expect(appr(mkRow([], [], {}), { fleetStatus: 'Pending', stage: 'repair', stageSince: iso(at(10, 7, 35)) })).toMatchObject({ state: 'pending', at: null });
+  });
   it('pendingCost always wins; "Not Approved" is not approved', () => {
     expect(appr(mkRow([], [], { estimatePendingCost: '$1,200.00', estimateStatus: 'approved' }), { fleetStatus: 'Approved' })).toMatchObject({ state: 'pending', source: 'pendingCost' });
     expect(appr(mkRow([], [], { estimatePendingCost: '$0.00' }), { fleetStatus: 'Not Approved' }).state).toBe('none');
