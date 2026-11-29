@@ -294,6 +294,111 @@ describe('AI auto-draft on open', () => {
   });
 });
 
+describe('follow-up mode (Autopilot Vendor follow-up item)', () => {
+  const ITEM = {
+    followup_id: 'fu_0123456789abcdef', action: 'updateRequest', template: 'UPDATE_REQUEST', status: 'pending', escalate: true,
+    asks: [{ key: 'CURRENT_STATUS', text: 'CURRENT REPAIR STATUS' }, { key: 'ETR', text: 'ETR' }], confirmAsks: [], repeat: null, commitment: null,
+    facts: { unit: 'U100', dealerName: 'Example Truck Center', component: 'Engine', caseNo: '999', ro: '55', downtimeDays: 4, stageLabel: 'Repair',
+      serviceUrl: 'https://aap.example/wr/1' },
+  };
+  async function openFu(item, ask) {
+    const d = deps();
+    if (ask) d.ai = { ask };
+    fakeModal.show.mockImplementationOnce((o) => {
+      fakeModal.st.opts = o;
+      fakeModal.st.panel = mkPanel(o.body);
+      if (o.onMount) o.onMount(fakeModal.st.panel);
+    });
+    return ra.openDecisivReplyModal(UNIT, ra.decisivReplyRefOf(UNIT), d, { followUp: item });
+  }
+  const text = () => fakeModal.st.panel.map['#ra-dr-text'].value;
+  const status = () => fakeModal.st.panel.map['#ra-dr-draft'].textContent;
+
+  it('the roster payload carries escalate only in follow-up mode; the manual payload is unchanged', async () => {
+    await (await openFu(ITEM)).draft;
+    expect(bridge.decisivReplyRoster).toHaveBeenCalledWith({ estimateId: EST, srUrl: SR, unit: 'U100', escalate: true });
+    await (await openFu(Object.assign({}, ITEM, { escalate: 'yes' }))).draft;
+    expect(bridge.decisivReplyRoster).toHaveBeenCalledWith({ estimateId: EST, srUrl: SR, unit: 'U100', escalate: false });
+    await open(deps());
+    expect(bridge.decisivReplyRoster).toHaveBeenCalledWith({ estimateId: EST, srUrl: SR, unit: 'U100' });
+  });
+
+  it('one ai.ask with the item\'s asks; the template text fills the box with the live roster caseId in REF; nothing is posted', async () => {
+    const ask = vi.fn(async () => ({ ok: true, text: JSON.stringify({ lastStatus: 'Waiting on tech', drop: [], note: '' }) }));
+    const { draft } = await openFu(ITEM, ask);
+    expect(await draft).toBe(true);
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][1]).toEqual({ priority: 'high' });
+    const prompt = ask.mock.calls[0][0];
+    expect(prompt).toContain('- CURRENT_STATUS: CURRENT REPAIR STATUS');
+    expect(prompt).toContain('- ETR: ETR');
+    expect(prompt).toContain('"drop" may only name ask keys from this list: CURRENT_STATUS, ETR');
+    expect(prompt).not.toContain('aap.example');   // internal facts never reach the prompt
+    expect(text().split('\n')).toEqual([
+      'UPDATE REQUEST - EXAMPLE TRUCK CENTER - U100 - ENGINE',
+      'LAST STATUS: WAITING ON TECH',
+      'NEED:', ' 1. CURRENT REPAIR STATUS', ' 2. ETR',
+      'REASON: UNIT DOWN \u00B7 DOWNTIME: 4 DAYS',
+      'REF: CASE ' + CASE + ' \u00B7 RO 55',
+    ]);
+    expect(status()).toBe(ra.DECISIV_DRAFT_READY_TEXT);
+    expect(bridge.decisivReply).not.toHaveBeenCalled();
+  });
+
+  it('drop can only remove the item\'s asks, never add one', async () => {
+    const ask = vi.fn(async () => ({ ok: true, text: JSON.stringify({ lastStatus: '', drop: ['ETR', 'PM_DOT', 'PARTS_ETA'], need: ['PARTS_ETA'], note: '' }) }));
+    const { draft } = await openFu(ITEM, ask);
+    await draft;
+    expect(text()).toContain('NEED:\n 1. CURRENT REPAIR STATUS\nREASON');
+    expect(text()).not.toMatch(/\bETR\b|PARTS ETA|PM\/DOT/);
+    expect(ra.parseFollowUpSlots({ ok: true, text: '{"drop":["ETR","PM_DOT"]}' }, ['ETR'], 'UPDATE_REQUEST').drop).toEqual(['ETR']);
+  });
+
+  it('AI failure, unusable JSON or no AI -> the deterministic draft and the review notice', async () => {
+    for (const ask of [vi.fn(async () => { throw new Error('down'); }), vi.fn(async () => ({ ok: true, text: 'not json' })), null]) {
+      fakeModal.show.mockClear();
+      const { draft } = await openFu(ITEM, ask);
+      expect(await draft).toBe(true);
+      expect(text().split('\n')[1]).toBe('LAST STATUS: REPAIR');
+      expect(text()).toContain('REF: CASE ' + CASE + ' \u00B7 RO 55');
+      expect(status()).toBe(ra.DECISIV_FOLLOWUP_UNAVAILABLE_TEXT);
+      expect(ra.DECISIV_FOLLOWUP_UNAVAILABLE_TEXT).toBe('AI draft unavailable \u2014 deterministic draft inserted; review before staging.');
+    }
+  });
+
+  it('CONFIRMATION NEEDED ignores the AI lastStatus', async () => {
+    const item = Object.assign({}, ITEM, { template: 'CONFIRMATION_NEEDED', asks: [{ key: 'CONFIRM_ETR', text: 'PLEASE CONFIRM ETR' }],
+      confirmAsks: [{ field: 'etr', text: 'DECISIV SHOWS ETR 12/01, OUR NOTES SHOW ETR 12/03 (11/27)' }] });
+    const ask = vi.fn(async () => ({ ok: true, text: JSON.stringify({ lastStatus: 'Ready for pickup', drop: [], note: '' }) }));
+    await (await openFu(item, ask)).draft;
+    expect(text()).not.toMatch(/LAST STATUS|READY FOR PICKUP/);
+    expect(text()).toContain('DECISIV SHOWS ETR 12/01, OUR NOTES SHOW ETR 12/03 (11/27).');
+    expect(ask.mock.calls[0][0]).toContain('Do not state any CONFIRM fact as true');
+  });
+
+  it('an invalid followUp is ignored: manual roster payload and the legacy draft', async () => {
+    for (const bad of [{ template: 'BOGUS' }, 'x', ['UPDATE_REQUEST'], null]) {
+      fakeModal.show.mockClear();
+      const ask = vi.fn(async () => ({ ok: true, text: JSON.stringify({ lastStatus: 'In repair', need: ['ETR'], note: '' }) }));
+      const { draft } = await openFu(bad, ask);
+      await draft;
+      expect(bridge.decisivReplyRoster).toHaveBeenCalledWith({ estimateId: EST, srUrl: SR, unit: 'U100' });
+      expect(text().split('\n')[0]).toBe('UPDATE REQUEST - UNKNOWN - U100 - UNKNOWN');
+    }
+    expect(ra.sanitizeFollowUpItem({ template: 'UPDATE_REQUEST', asks: [{ key: 'NOPE', text: 'X' }, { key: 'ETR', text: 'ETR <b>' }] }).asks).toEqual([]);
+  });
+
+  it('facts.partNumbers: at most 3 valid ids; a space or 41 chars dropped; a non-array dropped', async () => {
+    const item = Object.assign({}, ITEM, { facts: Object.assign({}, ITEM.facts, {
+      partNumbers: ['AB-1', 'bad id', 'X'.repeat(41), 'CD_2+3', 'EF.4', 'GH/5'], orderNumbers: 'PO-1' }) });
+    const ask = vi.fn(async () => ({ ok: true, text: '{"lastStatus":"","drop":[],"note":""}' }));
+    await (await openFu(item, ask)).draft;
+    const prompt = ask.mock.calls[0][0];
+    expect(prompt).toContain('partNumbers: AB-1, CD_2+3, EF.4');
+    expect(prompt).not.toMatch(/GH\/5|bad id|XXXXXXXX|orderNumbers/);
+  });
+});
+
 describe('reuse of the Split View engine (static)', () => {
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const read = (p) => fs.readFileSync(path.join(root, p), 'utf8');

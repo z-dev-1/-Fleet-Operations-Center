@@ -254,6 +254,54 @@ describe('escalation modal', () => {
   });
 });
 
+describe('comment modal opts (Autopilot Vendor follow-up)', () => {
+  const settle = () => new Promise((r) => setImmediate(r));
+  async function openWith(opts) {
+    fakeModal.st.panel = mkPanel();
+    await ra.openCommentModal(UNIT, WR, deps, opts);
+    await settle();
+  }
+  it('initialTemplate offsite-update + autoDraft pre-selects the template and auto-drafts once, no prompt, no write', async () => {
+    await openWith({ initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: 'fu_0123456789abcdef' } });
+    expect(q('#ra-cm-template').value).toBe('offsite-update');
+    expect(window.relayWrites.draftAction).toHaveBeenCalledTimes(1);
+    expect(window.relayWrites.draftAction.mock.calls[0][0]).toMatchObject({ kind: 'comment', template: 'offsite-update', workRequestId: WR, userInputs: {} });
+    expect(q('#ra-cm-text').value).toBe('OFFSITE EST SUBMITTED - <FILL: vendor>');
+    expect(deps.confirm).not.toHaveBeenCalled();
+    expect(window.relayWrites.addComment).not.toHaveBeenCalled();
+    // Re-selecting the same template does not draft again.
+    await choose('#ra-cm-template', 'offsite-update');
+    expect(window.relayWrites.draftAction).toHaveBeenCalledTimes(1);
+  });
+  it('initialTemplate update-request pre-selects it; without autoDraft nothing is drafted on open', async () => {
+    await openWith({ initialTemplate: 'update-request', autoDraft: true });
+    expect(window.relayWrites.draftAction.mock.calls[0][0].template).toBe('update-request');
+    window.relayWrites.draftAction.mockClear();
+    await openWith({ initialTemplate: 'update-request' });
+    expect(q('#ra-cm-template').value).toBe('update-request');
+    expect(window.relayWrites.draftAction).not.toHaveBeenCalled();
+  });
+  it('initialText pre-fills the textarea and makes no draftAction call (even with initialTemplate + autoDraft)', async () => {
+    const t = 'UPDATE REQUEST - EXAMPLE - 322168\nNEED:\n 1. ETR';
+    await openWith({ initialText: '  ' + t + '  ', initialTemplate: 'offsite-update', autoDraft: true });
+    expect(q('#ra-cm-text').value).toBe(t);
+    expect(q('#ra-cm-count').textContent).toBe(t.length + '/' + ra.ESC_MAX);
+    expect(window.relayWrites.draftAction).not.toHaveBeenCalled();
+    expect(window.relayWrites.draftComment).not.toHaveBeenCalled();
+    await action('Submit comment').onClick();
+    expect(window.relayWrites.addComment).toHaveBeenCalledWith(WR, t, '322168', { visibility: 'vendor' });
+  });
+  it('invalid opts are ignored and no opts leave the modal unchanged (no draft on open)', async () => {
+    for (const o of [undefined, {}, { initialTemplate: 'free-form', autoDraft: true }, { initialText: '   ' }, { initialText: 'x'.repeat(ra.ESC_MAX + 1) }, 'x']) {
+      window.relayWrites.draftAction.mockClear();
+      await openWith(o);
+      expect(q('#ra-cm-template').value).toBe('');
+      expect(q('#ra-cm-text').value).toBe('');
+      expect(window.relayWrites.draftAction).not.toHaveBeenCalled();
+    }
+  });
+});
+
 describe('comment modal', () => {
   async function openCm() {
     fakeModal.st.panel = mkPanel();

@@ -32,6 +32,8 @@ import { wrCardActionRowHtml, headerLifecycleButtonHtml, wireRelayActions, decis
 import { dtnaPostButtonHtml } from './dtna-actions.js';
 import { dtnaStageButtonHtml } from './dtna-stage-actions.js';
 import { isSafeHistoryUrl, isAmazonHost as _isAmazonHost, isSafeIdLinkUrl, wireIdLinks, vendorWoOf } from './id-links.js';
+import { renderFollowUpText, relayActionDraftUnit, sanitizeFollowUpItem, followUpComposerFacts, buildFollowUpSlotPrompt, parseFollowUpSlots } from './relay-actions.js';
+import { GATE_SENTENCES } from './autopilot-logic.js';
 export { isSafeHistoryUrl, isSafeIdLinkUrl, wireIdLinks } from './id-links.js';
 
 let _panel    = null;
@@ -1478,6 +1480,60 @@ function _buildOffsiteDraft(unit) {
   return 'Please provide a status update for unit ' + equipId + ': current repair progress, any parts pending, and estimated time to completion.';
 }
 
+// Autopilot Vendor follow-up for Split View (design §B16): the same templates and gates the
+// Autopilot uses. Reads window.autopilot.status() on every call (one call per Split View open)
+// and the unit's exact Autopilot units item. Returns the text to inject, or null to fall through
+// to the existing drafts. Exported for tests.
+export const SPLIT_RELAY_CURRENT_PREFIX = 'AUTOPILOT: RELAY ALREADY HAS THE LATEST OFF-SITE FACTS';
+export const SPLIT_DEALER_QUESTION_TEXT = 'DEALER QUESTION PENDING - ANSWER IT YOURSELF (SEE JUST ME)';
+export async function splitFollowUpText(unit, side) {
+  var ap = window.autopilot;
+  if (!unit || !ap || typeof ap.status !== 'function' || typeof ap.units !== 'function') return null;
+  var st = await ap.status();
+  var fcfg = st && st.ok !== false && st.config && st.config.followUp;
+  if (!fcfg || fcfg.enabled !== true || !unit.workRequestId) return null;
+  var norm = function(s) { return String(s == null ? '' : s).trim().toUpperCase(); };
+  var r = await ap.units({ q: unit.equipmentId, limit: 1 });
+  var item = r && r.ok && Array.isArray(r.items) ? r.items[0] : null;
+  if (!item || norm(item.unit_id) !== norm(unit.equipmentId)) return null;
+  var fus = Array.isArray(item.followUps) ? item.followUps : [];
+  var gate = item.followUpGate || null;
+  var pending = function(a) { return fus.find(function(f) { return f && f.status === 'pending' && f.action === a; }) || null; };
+  if (side === 'relay') {
+    if (!window.relayWrites || typeof window.relayWrites.draftAction !== 'function') return null;
+    var d = await window.relayWrites.draftAction({ kind: 'comment', template: 'offsite-update', workRequestId: unit.workRequestId,
+      unit: relayActionDraftUnit(unit), userInputs: {} });
+    var draft = d && d.ok ? String(d.draft || '').trim() : '';
+    if (!draft) return null;
+    if (!pending('offsiteUpdate') && gate && (gate.relayGate === 'RELAY_CURRENT' || gate.relayGate === 'NO_NEW_OFFSITE_FACTS')) {
+      return SPLIT_RELAY_CURRENT_PREFIX + '\n' + draft;
+    }
+    return draft;
+  }
+  var ur = pending('updateRequest');
+  if (ur) {
+    var fu = sanitizeFollowUpItem(ur);
+    if (!fu) return null;
+    var facts = followUpComposerFacts(fu);
+    var slots = null;
+    if (window.ai && typeof window.ai.ask === 'function') {
+      var timer = null;
+      try {
+        var to = new Promise(function(_, rej) { timer = setTimeout(function() { rej(new Error('split follow-up AI timeout')); }, 60000); });
+        var res = await Promise.race([window.ai.ask(buildFollowUpSlotPrompt(fu, facts), { priority: 'high' }), to]);
+        slots = parseFollowUpSlots(res, fu.asks.map(function(a) { return a.key; }), fu.template);
+      } catch (_) { slots = null; } finally { if (timer) clearTimeout(timer); }
+    }
+    return renderFollowUpText(fu.template, facts, slots || {}, { refMode: 'dealer', asks: fu.asks, confirmAsks: fu.confirmAsks,
+      repeat: fu.repeat, commitment: fu.commitment, escalate: fu.escalate }) || null;
+  }
+  if (pending('dealerQuestion') || (gate && (gate.gate === 'WE_OWE_REPLY' || gate.gate === 'WE_OWE_DECISION'))) return SPLIT_DEALER_QUESTION_TEXT;
+  if (gate && gate.gate && GATE_SENTENCES[gate.gate]) {
+    return 'AUTOPILOT: ' + GATE_SENTENCES[gate.gate].toUpperCase() + ' - NO DEALER REQUEST NEEDED NOW';
+  }
+  return null;
+}
+
 // AI-powered split-view draft injection. Generates a context-aware comment
 // using the unit's timeline, vendor, issue, and days down. Injects into the
 // webview textarea once the AI returns. Falls back to the basic template draft
@@ -1520,6 +1576,20 @@ async function _injectAISplitDraft(webview, unit, side) {
       if (_rr && _rr.ok) _refreshed = true;
     }
   } catch (_re) { /* refresh failed — proceed with whatever data we have */ }
+
+  // ── Autopilot Vendor follow-up (§B16): same templates and gates as the Autopilot.
+  // Any failure or no decision falls through to the drafts below (no regression).
+  try {
+    var _fuText = await splitFollowUpText(unit, side);
+    if (_fuText && webview.isConnected) {
+      webview.executeJavaScript(
+        '(function(){' + selector +
+        'if(ta){ta.focus();ta.value="";document.execCommand("insertText",false,' + JSON.stringify(_fuText) + ');ta.style.background="#e6f7ff";ta.blur();}' +
+        '})()'
+      ).catch(function(){});
+      return;
+    }
+  } catch (_fe) { console.warn('[split-view] follow-up draft failed (' + side + '):', _fe && _fe.message); }
 
   // ── Reconcile-first (2026-10): if the Relay↔Offsite reconcile engine is
   // enabled, use its decision — the gap-fill (an Offsite update Relay is

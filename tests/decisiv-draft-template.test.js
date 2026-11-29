@@ -34,6 +34,10 @@ describe('decisivDraftFacts', () => {
     const f = ra.decisivDraftFacts({ equipmentId: 'U1', vendor: 'Vendor X', level1: 'Brakes', dealerRo: '777', workDuration: '5 days',
       repairTimeline: '11/19 - dealer called back\n11/10 - opened' }, NOW);
     expect(f).toMatchObject({ vendor: 'Vendor X', component: 'Brakes', vendorWo: '777', downtimeText: '5 DAYS' });
+    // VENDOR WO falls back to the Decisiv RO joined from the case cache (F2), after vendorWorkOrderId and dealerRo.
+    expect(ra.decisivDraftFacts({ equipmentId: 'U1', decisivRoNumber: '88123' }, NOW).vendorWo).toBe('88123');
+    expect(ra.decisivDraftFacts({ equipmentId: 'U1', dealerRo: '777', decisivRoNumber: '88123' }, NOW).vendorWo).toBe('777');
+    expect(ra.decisivDraftFacts({ equipmentId: 'U1' }, NOW).vendorWo).toBe(null);
     expect(f.lastUpdateAt).toBe(new Date(2026, 10, 19).getTime());
     expect(ra.decisivDraftFacts({ issueSummary: 'Coolant leak per Jane Doe email $1,200' }, NOW).component).not.toMatch(/\$|1,200/);
   });

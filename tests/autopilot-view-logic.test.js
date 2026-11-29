@@ -245,6 +245,79 @@ describe('V2 logic (§10.3, AC-27, AC-28, AC-37)', () => {
   });
 });
 
+describe('Vendor follow-up logic (§B13)', () => {
+  const FU = (o) => Object.assign({ followup_id: 'fu_' + '0'.repeat(16), unit_id: 'U100', case_id: null, action: 'updateRequest', template: 'STATUS_CHECK',
+    status: 'pending', why: ['template rule 5'], asks: [{ key: 'ON_TRACK', text: 'CONFIRM REPAIR STILL ON TRACK FOR 12/10 ETR' }], facts: { etr: '2026-12-10' } }, o);
+
+  it('followUpItems: pending first (stable), titles, labels, preview mode and buttons per action and status', () => {
+    const items = L.followUpItems([
+      FU({ followup_id: 'a', status: 'shadow' }),
+      FU({ followup_id: 'b', action: 'proposalText' }),
+      FU({ followup_id: 'c', status: 'watching' }),
+      FU({ followup_id: 'd', action: 'offsiteUpdate', template: 'OFFSITE_UPDATE', judge_decision: 'send', judge_reason: XSS }),
+      FU({ followup_id: 'e', action: 'completeFlag', template: 'COMPLETE_FLAG' }),
+      FU({ followup_id: 'f', action: 'updateRequestRelay' }),
+      null,
+    ]);
+    expect(items.map((m) => m.id)).toEqual(['b', 'd', 'e', 'f', 'a', 'c']);
+    const by = Object.fromEntries(items.map((m) => [m.id, m]));
+    expect(by.b).toMatchObject({ title: 'Proposal text — STATUS CHECK', label: L.FOLLOW_UP_PROPOSAL_LABEL, preview: 'proposal',
+      buttons: { decisiv: false, relay: false, dismiss: true } });
+    expect(L.FOLLOW_UP_PROPOSAL_LABEL).toBe('Proposal — no send path; copy it into the vendor\'s portal or call');
+    expect(by.d).toMatchObject({ title: 'Offsite Update (Relay comment)', preview: null, ai: 'AI: send — ' + XSS, buttons: { decisiv: false, relay: true, dismiss: true } });
+    expect(by.e.buttons).toEqual({ decisiv: false, relay: false, dismiss: false });
+    expect(by.f).toMatchObject({ preview: 'relay', buttons: { relay: true, dismiss: true } });
+    expect(by.a).toMatchObject({ shadow: true, label: 'Shadow — would stage', buttons: { decisiv: false, relay: false, dismiss: false } });
+    expect(by.c.buttons.decisiv).toBe(false);
+    expect(L.followUpItems([FU()])[0]).toMatchObject({ title: 'Dealer request (Decisiv reply) — STATUS CHECK', preview: 'dealer', why: ['template rule 5'],
+      buttons: { decisiv: true, relay: false, dismiss: true } });
+    expect(L.followUpItems(null)).toEqual([]);
+    expect(L.FOLLOW_UP_BLOCK_TITLE).toBe('Vendor follow-up (requires approval — not executed by Autopilot)');
+  });
+
+  it('watchLine: commitment wait with weekday, watching with ETR and next check, none without a watch', () => {
+    const due = new Date(2026, 11, 3, 20, 0).getTime();   // Thu 12/03
+    expect(L.watchLine({ gate: 'COMMITMENT_PENDING', watch: { reason: 'COMMITMENT_PENDING', revisitAt: due } })).toBe('⏳ Waiting: dealer said they would update Thu 12/03');
+    const next = new Date(2026, 11, 1, 9, 0).getTime();
+    expect(L.watchLine({ gate: 'FAR_ETR_QUIET', watch: { reason: 'FAR_ETR_QUIET', revisitAt: next } }, { etr: '2026-12-10' })).toBe('👀 Watching: ETR 12/10, next check 12/01');
+    expect(L.watchLine({ gate: 'DEALER_FRESH', watch: { reason: 'DEALER_FRESH', revisitAt: next } })).toBe('👀 Watching: next check 12/01');
+    expect(L.watchLine({ gate: 'NOT_OFFSITE', watch: null })).toBe('');
+    expect(L.watchLine(null)).toBe('');
+  });
+
+  it('completeFlagText per dealer / AAP', () => {
+    expect(L.completeFlagText({ facts: { readyAt: '2026-11-27', readySource: 'dealer' } })).toBe('✅ REPAIR COMPLETE PER DEALER 11/27 · ⚠ AAP STILL UNAVAILABLE, FLIP TO ACTIVE');
+    expect(L.completeFlagText({ facts: { readyAt: null, readySource: 'aap' } })).toBe('✅ REPAIR COMPLETE PER AAP · ⚠ AAP STILL UNAVAILABLE, FLIP TO ACTIVE');
+  });
+
+  it('GATE_SENTENCES covers every gate code plus STAGED; findingsSections adds the superseded suffix only with a gate', () => {
+    for (const g of ['NOT_OFFSITE', 'NO_EPISODE_EVIDENCE', 'WE_OWE_REPLY', 'WE_OWE_DECISION', 'WE_OWE_APPROVAL', 'REPAIR_COMPLETE', 'RECORD_READY_UNVERIFIED',
+      'NO_REPLY_REF', 'DEALER_FRESH', 'FAR_ETR_QUIET', 'COMMITMENT_PENDING', 'DUPLICATE_PENDING', 'DISMISSED', 'ANSWERED', 'OUR_NOTE_COOLDOWN', 'NOTHING_DUE',
+      'NO_NEW_OFFSITE_FACTS', 'RELAY_CURRENT']) expect(L.GATE_SENTENCES[g], g).toBeTruthy();
+    expect(L.GATE_SENTENCES.STAGED).toBe('a Vendor follow-up item is staged below');
+    const rec = { actionsRequiringApproval: [{ action: 'Ask the dealer for an ETR', actionClass: 'vendor_follow_up' }, { action: 'Approve estimate', actionClass: 'estimate_approval' }] };
+    expect(L.findingsSections(rec)[4].items).toEqual(['Ask the dealer for an ETR', 'Approve estimate']);
+    expect(L.findingsSections(rec, { followUpGate: null })[4].items).toEqual(['Ask the dealer for an ETR', 'Approve estimate']);
+    expect(L.findingsSections(rec, { followUpGate: { gate: null } })[4].items[0])
+      .toBe('Ask the dealer for an ETR (superseded by Vendor follow-up: a Vendor follow-up item is staged below)');
+    expect(L.findingsSections(rec, { followUpGate: { gate: 'COMMITMENT_PENDING' } })[4].items)
+      .toEqual(['Ask the dealer for an ETR (superseded by Vendor follow-up: the dealer said they would update by a set time)', 'Approve estimate']);
+  });
+
+  it('groupCasesForList: follow-up-pending cases first on the loaded page, order kept in each group', () => {
+    const page = [{ case_id: 'a' }, { case_id: 'b', followUpPending: 'updateRequest' }, { case_id: 'c' }, { case_id: 'd', followUpPending: 'offsiteUpdate' }];
+    expect(L.groupCasesForList(page).map((c) => c.case_id)).toEqual(['b', 'd', 'a', 'c']);
+    expect(L.groupCasesForList(null)).toEqual([]);
+  });
+
+  it('status line and read-only modes line', () => {
+    expect(L.followUpStatusLine({ followUp: { enabled: true, downEvaluated: 28, pendingNoCase: 3 } })).toBe('Follow-up: 28 down units evaluated · 3 pending without a case');
+    expect(L.followUpStatusLine({})).toBe('');
+    expect(L.followUpModesText({ config: { followUp: { actions: { offsiteUpdate: { mode: 'approval' }, updateRequestRelay: { mode: 'off' } } } } }))
+      .toBe('Follow-up modes: offsiteUpdate approval · updateRequestRelay off');
+  });
+});
+
 describe('autopilot-api wrapper', () => {
   it('resolves UNAVAILABLE when window.autopilot is missing', async () => {
     const prev = globalThis.window.autopilot;
@@ -344,6 +417,99 @@ describe('the view in a fake DOM', () => {
     expect(h.visible).toBe(false);
     expect(h.root.style.display).toBe('none');
     expect(view.init(mount, { bus, addTab, api, document })).toBe(h);
+  });
+
+  it('Vendor follow-up block: drawer and unit panel share it; Open buttons reuse the existing openers; Dismiss; units filter; status line', async () => {
+    view._resetForTests();
+    const { document } = createExtDom();
+    const bus = createBus();
+    const mount = new ExtElement('views-mount', 'div', null);
+    const WRID = '0a1b2c3d-1111-2222-3333-444455556666';
+    const ROW = { equipmentId: 'B13014', workRequestId: WRID, offsiteShopEventUrl: 'https://paccarpg.decisiv.net/fleet/estimates/1000001' };
+    const FUP = (o) => Object.assign({ unit_id: 'B13014', case_id: 'ap_0123456789abcdef', status: 'pending', why: ['template rule 5'], asks: [], confirmAsks: [],
+      facts: { unit: 'B13014', dealerName: 'Example Truck Center', caseNo: '1000002', etr: '2026-12-10', stageLabel: 'Repair' }, repeat: null, commitment: null, escalate: false }, o);
+    const followUps = [
+      FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa1', action: 'updateRequest', template: 'STATUS_CHECK', asks: [{ key: 'ON_TRACK', text: 'CONFIRM REPAIR STILL ON TRACK FOR 12/10 ETR' }] }),
+      FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa2', action: 'offsiteUpdate', template: 'OFFSITE_UPDATE' }),
+      FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa3', action: 'updateRequestRelay', template: 'UPDATE_REQUEST', status: 'shadow' }),
+    ];
+    const kase = { case_id: 'ap_0123456789abcdef', unit_id: 'B13014', state: 'MONITORING', reasons: [],
+      recommendation: { actionsRequiringApproval: [{ action: 'Ask the dealer for an update', actionClass: 'vendor_follow_up' }] } };
+    const unitItem = { unit_id: 'UK600', coverage: 'not_down', followUps: [FUP({ unit_id: 'UK600', case_id: null, followup_id: 'fu_aaaaaaaaaaaaaaa4', action: 'proposalText', template: 'UPDATE_REQUEST',
+      asks: [{ key: 'ETR', text: 'ETR' }], facts: { unit: 'UK600', dtnaCaseNo: '1234567', ro: '55' } })], followUpGate: { gate: 'NO_REPLY_REF', watch: null } };
+    const api = {
+      status: vi.fn(async () => ({ ok: true, enabled: true, runState: 'running', supervisorEnabled: true, config: { features: {}, scope: {},
+        followUp: { enabled: true, maxAsks: 3, linksBlock: true, repeatRequestLine: true, actions: { updateRequest: { mode: 'approval' } } } },
+        followUp: { enabled: true, downEvaluated: 28, pendingNoCase: 3 }, ai: {}, resources: {} })),
+      coverage: vi.fn(async () => ({ ok: false })),
+      units: vi.fn(async () => ({ ok: true, total: 1, items: [unitItem] })),
+      cases: vi.fn(async () => ({ ok: true, total: 1, items: [Object.assign({ followUpPending: 'updateRequest' }, kase)] })),
+      getCase: vi.fn(async () => ({ ok: true, case: kase, runs: [], findings: [], conflicts: {}, events: [], eventsTotal: 0, steps: [], proposals: [], record: null, memory: {},
+        followUps, followUpGate: { gate: 'COMMITMENT_PENDING', watch: { reason: 'COMMITMENT_PENDING', revisitAt: new Date(2026, 11, 3, 20).getTime() } } })),
+      setConfig: vi.fn(async () => ({ ok: true })), control: vi.fn(async () => ({ ok: true })),
+      review: vi.fn(async () => ({ ok: true, status: 'dismissed' })), harnessRun: vi.fn(async () => ({ ok: true })), onChanged: vi.fn(() => () => {}),
+    };
+    const openDecisivReplyModal = vi.fn(async () => {});
+    const openCommentModal = vi.fn(async () => {});
+    const toast = { show: vi.fn() };
+    const modal = { show() {}, close() {} };
+    const h = view.init(mount, { bus, addTab: vi.fn(), api, document, window: {}, state: { get: () => ({ fleet: { rows: [ROW] } }) }, toast, modal,
+      openDecisivReplyModal, openCommentModal });
+    bus.emit('ui:view-change', { to: 'autopilot' });
+    await flush();
+    const texts = () => walk(h.root).map((n) => n.textContent);
+    expect(texts()).toContain('Follow-up: 28 down units evaluated · 3 pending without a case');
+    expect(texts()).toContain('Follow-up modes: updateRequest approval');
+    walk(h.root).find((n) => n.getAttribute && n.getAttribute('data-case') === 'ap_0123456789abcdef').click();
+    await flush();
+    const nodes = walk(h.root);
+    expect(texts()).toContain('Vendor follow-up (requires approval — not executed by Autopilot)');
+    expect(texts()).toContain('⏳ Waiting: dealer said they would update Thu 12/03');
+    expect(texts()).toContain('Ask the dealer for an update (superseded by Vendor follow-up: the dealer said they would update by a set time)');
+    const pre = nodes.find((n) => n.tagName === 'PRE');
+    expect(pre.textContent.split('\n')[0]).toBe('STATUS CHECK - EXAMPLE TRUCK CENTER - B13014');
+    expect(pre.textContent).toContain(' 1. CONFIRM REPAIR STILL ON TRACK FOR 12/10 ETR');
+    const box = (id) => nodes.find((n) => n.getAttribute && n.getAttribute('data-followup') === id);
+    const btns = (b) => walk(b).filter((n) => n.tagName === 'BUTTON').map((n) => n.textContent);
+    expect(btns(box('fu_aaaaaaaaaaaaaaa1'))).toEqual(['Open Decisiv reply', 'Dismiss']);
+    expect(btns(box('fu_aaaaaaaaaaaaaaa2'))).toEqual(['Open Relay comment', 'Dismiss']);
+    expect(btns(box('fu_aaaaaaaaaaaaaaa3'))).toEqual([]);
+    expect(walk(box('fu_aaaaaaaaaaaaaaa3')).some((n) => n.textContent === 'Shadow — would stage')).toBe(true);
+    walk(box('fu_aaaaaaaaaaaaaaa1')).find((n) => n.textContent === 'Open Decisiv reply').click();
+    await flush();
+    expect(openDecisivReplyModal).toHaveBeenCalledTimes(1);
+    const [row, ref, od, opts] = openDecisivReplyModal.mock.calls[0];
+    expect(row).toBe(ROW);
+    expect(ref).toBe(null);
+    expect(od).toEqual({ modal, toast });
+    expect(opts.followUp).toMatchObject({ template: 'STATUS_CHECK', asks: followUps[0].asks, maxAsks: 3, linksBlock: true, repeatRequestLine: true });
+    walk(box('fu_aaaaaaaaaaaaaaa2')).find((n) => n.textContent === 'Open Relay comment').click();
+    await flush();
+    expect(openCommentModal).toHaveBeenCalledWith(ROW, WRID, { modal, toast }, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: 'fu_aaaaaaaaaaaaaaa2' } });
+    walk(box('fu_aaaaaaaaaaaaaaa1')).find((n) => n.textContent === 'Dismiss').click();
+    await flush();
+    expect(api.review).toHaveBeenCalledWith('ap_0123456789abcdef', 'dismiss-followup:updateRequest', undefined);
+
+    // Units: the filter checkbox sends followUp: true; the Follow-up button opens the same block with a unit: target.
+    const label = walk(h.root).find((n) => n.tagName === 'LABEL' && (n.children || []).some((c) => c.textContent === 'Vendor follow-up pending'));
+    const cb = label.children[0];
+    cb.checked = true;
+    cb.dispatch('change');
+    await flush();
+    expect(api.units).toHaveBeenLastCalledWith(expect.objectContaining({ followUp: true }));
+    walk(h.root).find((n) => n.tagName === 'BUTTON' && n.textContent === 'Follow-up').click();
+    await flush();
+    const panel = walk(h.root);
+    expect(panel.some((n) => n.textContent === 'Unit UK600')).toBe(true);
+    const pbox = panel.find((n) => n.getAttribute && n.getAttribute('data-followup') === 'fu_aaaaaaaaaaaaaaa4');
+    expect(walk(pbox).some((n) => n.textContent === L.FOLLOW_UP_PROPOSAL_LABEL)).toBe(true);
+    expect(walk(pbox).find((n) => n.tagName === 'PRE').textContent).toContain('REF: DTNA CASE 1234567 \u00B7 RO 55');
+    expect(btns(pbox)).toEqual(['Dismiss']);
+    walk(pbox).find((n) => n.textContent === 'Dismiss').click();
+    await flush();
+    expect(api.review).toHaveBeenLastCalledWith('unit:UK600', 'dismiss-followup:proposalText', undefined);
+    expect(walk(h.root).every((n) => !n.innerHTML)).toBe(true);
+    view._resetForTests();
   });
 
   it('the view source never assigns innerHTML', () => {

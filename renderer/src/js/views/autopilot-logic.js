@@ -295,13 +295,16 @@ export function parseUnits(text) {
 }
 
 /**
- * findingsSections(aiFindings) -> the five AI-finding sections as plain strings:
+ * findingsSections(aiFindings, { followUpGate }?) -> the five AI-finding sections as plain strings:
  * confirmed facts, inferences, missing information, recommended actions, actions requiring approval.
+ * With a follow-up gate, an AI vendor_follow_up approval action gets the superseded suffix.
  */
-export function findingsSections(f) {
+export function findingsSections(f, opts) {
   const o = f || {};
   const arr = (v) => (Array.isArray(v) ? v : []);
-  const act = (a) => _str(a.action) + (a.rationale ? ' — ' + _str(a.rationale) : '') + (a.owner ? ' (owner: ' + _str(a.owner) + ')' : '');
+  const fg = opts && opts.followUpGate && typeof opts.followUpGate === 'object' ? opts.followUpGate : null;
+  const sup = (a) => (fg && a.actionClass === 'vendor_follow_up' ? ' (superseded by Vendor follow-up: ' + gateSentence(fg.gate || 'STAGED') + ')' : '');
+  const act = (a) => _str(a.action) + (a.rationale ? ' — ' + _str(a.rationale) : '') + (a.owner ? ' (owner: ' + _str(a.owner) + ')' : '') + sup(a);
   return [
     { key: 'confirmedFacts', title: 'Confirmed facts', items: arr(o.confirmedFacts).map((x) => _str(x && x.statement)) },
     {
@@ -646,4 +649,137 @@ export function scopeFilterPatch(texts) {
     domiciles: parseList(t.domiciles, true), carriers: parseList(t.carriers, false), scacs: parseList(t.scacs, true),
     vendors: parseList(t.vendors, false), units: parseUnits(t.units),
   } } };
+}
+
+// ── Vendor follow-up (off-site follow-up loop, design §B13) ─────────────────
+
+export const FOLLOW_UP_BLOCK_TITLE = 'Vendor follow-up (requires approval — not executed by Autopilot)';
+export const FOLLOW_UP_SHADOW_LABEL = 'Shadow — would stage';
+export const FOLLOW_UP_PROPOSAL_LABEL = 'Proposal — no send path; copy it into the vendor\'s portal or call';
+export const FOLLOW_UP_NOT_EVALUATED = 'Not evaluated since restart';
+
+// Follow-up gate codes (src/autopilot/offsite-followup.js GATES) -> plain sentences. STAGED: no gate, an item is staged.
+export const GATE_SENTENCES = Object.freeze({
+  NOT_OFFSITE: 'the unit is not at an off-site vendor',
+  NO_EPISODE_EVIDENCE: 'there is no off-site evidence for the current work request yet',
+  WE_OWE_REPLY: 'the dealer is waiting on a reply from us',
+  WE_OWE_DECISION: 'the dealer is waiting on a decision from us',
+  WE_OWE_APPROVAL: 'the estimate is waiting on our approval',
+  REPAIR_COMPLETE: 'the repair is reported complete',
+  RECORD_READY_UNVERIFIED: 'the record says ready, but no dealer or AAP evidence confirms it',
+  NO_REPLY_REF: 'the unit has no Decisiv case to reply to',
+  DEALER_FRESH: 'the dealer updated recently',
+  FAR_ETR_QUIET: 'the ETR is still ahead and the last dealer update is recent',
+  COMMITMENT_PENDING: 'the dealer said they would update by a set time',
+  DUPLICATE_PENDING: 'the same request is already waiting for approval',
+  DISMISSED: 'the same request was dismissed and nothing new came in',
+  ANSWERED: 'the dealer already answered these asks',
+  OUR_NOTE_COOLDOWN: 'we asked the dealer recently',
+  NOTHING_DUE: 'nothing needs to be asked right now',
+  NO_NEW_OFFSITE_FACTS: 'there are no new off-site facts for Relay',
+  RELAY_CURRENT: 'Relay already has the latest off-site facts',
+  STAGED: 'a Vendor follow-up item is staged below',
+});
+
+/** gateSentence(code) -> plain sentence for a follow-up gate code. */
+export function gateSentence(code) {
+  return GATE_SENTENCES[code] || ('follow-up gate ' + String(code == null ? 'none' : code));
+}
+
+const FU_ACTION_LABELS = Object.freeze({
+  updateRequest: 'Dealer request (Decisiv reply)',
+  offsiteUpdate: 'Offsite Update (Relay comment)',
+  updateRequestRelay: 'Update request (Relay comment)',
+  dealerQuestion: 'Dealer question (Just Me DM)',
+  completeFlag: 'Repair complete',
+  proposalText: 'Proposal text',
+});
+const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText']);
+const FU_STATUS_ORDER = Object.freeze({ pending: 0, shadow: 1, watching: 2 });
+
+function _md(v) {
+  let d = null;
+  if (Number.isFinite(v)) d = new Date(v);
+  else {
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(_str(v));
+    if (m) d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  }
+  if (!d || !Number.isFinite(d.getTime())) return '';
+  return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
+}
+function _dayMd(ms) {
+  if (!Number.isFinite(ms)) return '';
+  return ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][new Date(ms).getDay()] + ' ' + _md(ms);
+}
+
+/**
+ * followUpItems(followUps) -> display models, pending first (then shadow, watching, the rest; stable).
+ * preview: null | 'dealer' | 'relay' | 'proposal' (the refMode the view renders the text with).
+ */
+export function followUpItems(list) {
+  const rows = _arr(list).filter(_obj).map((r, i) => ({ r, i }));
+  rows.sort((a, b) => ((FU_STATUS_ORDER[a.r.status] ?? 9) - (FU_STATUS_ORDER[b.r.status] ?? 9)) || (a.i - b.i));
+  return rows.map(({ r }) => {
+    const action = _str(r.action);
+    const status = _str(r.status);
+    const pending = status === 'pending';
+    const why = _arr(r.why).map((w) => _str(w)).filter(Boolean);
+    const ai = r.judge_decision ? 'AI: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') : '';
+    return {
+      id: _str(r.followup_id), unit: _str(r.unit_id), caseId: _str(r.case_id), action, template: _str(r.template), status,
+      title: (FU_ACTION_LABELS[action] || action) + (r.template && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG)$/.test(r.template)
+        ? ' — ' + _str(r.template).replace(/_/g, ' ') : ''),
+      why, ai,
+      shadow: status === 'shadow',
+      label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
+      preview: action === 'updateRequest' ? 'dealer' : (action === 'updateRequestRelay' ? 'relay' : (action === 'proposalText' ? 'proposal' : null)),
+      buttons: {
+        decisiv: pending && action === 'updateRequest',
+        relay: pending && (action === 'offsiteUpdate' || action === 'updateRequestRelay'),
+        dismiss: pending && FU_DISMISSABLE.includes(action),
+      },
+      item: r,
+    };
+  });
+}
+
+/** watchLine(followUpGate, facts?) -> '⏳ Waiting: …' / '👀 Watching: …' / ''. */
+export function watchLine(gate, facts) {
+  const w = gate && _obj(gate.watch) ? gate.watch : null;
+  if (!w) return '';
+  if (w.reason === 'COMMITMENT_PENDING') {
+    return '⏳ Waiting: dealer said they would update' + (Number.isFinite(w.revisitAt) ? ' ' + _dayMd(w.revisitAt) : '');
+  }
+  const etr = _md(facts && facts.etr);
+  const parts = [etr ? 'ETR ' + etr : '', Number.isFinite(w.revisitAt) ? 'next check ' + _md(w.revisitAt) : ''].filter(Boolean);
+  return '👀 Watching: ' + (parts.length ? parts.join(', ') : gateSentence(w.reason));
+}
+
+/** completeFlagText(item) -> '✅ REPAIR COMPLETE PER <DEALER|AAP> <MM/DD> · ⚠ AAP STILL UNAVAILABLE, FLIP TO ACTIVE'. */
+export function completeFlagText(item) {
+  const f = item && _obj(item.facts) ? item.facts : {};
+  const md = _md(f.readyAt);
+  return '✅ REPAIR COMPLETE PER ' + (f.readySource === 'aap' ? 'AAP' : 'DEALER') + (md ? ' ' + md : '') + ' · ⚠ AAP STILL UNAVAILABLE, FLIP TO ACTIVE';
+}
+
+/** groupCasesForList(items) -> the loaded page with follow-up-pending cases first (stable within each group). */
+export function groupCasesForList(items) {
+  const l = _arr(items);
+  return l.filter((c) => c && c.followUpPending).concat(l.filter((c) => !(c && c.followUpPending)));
+}
+
+/** followUpStatusLine(status) -> 'Follow-up: <n> down units evaluated · <m> pending without a case' or ''. */
+export function followUpStatusLine(status) {
+  const f = status && _obj(status.followUp) ? status.followUp : null;
+  if (!f) return '';
+  if (f.enabled === false) return 'Follow-up: off';
+  return 'Follow-up: ' + _num(f.downEvaluated) + ' down units evaluated · ' + _num(f.pendingNoCase) + ' pending without a case';
+}
+
+/** followUpModesText(status) -> read-only 'Follow-up modes: offsiteUpdate approval · …' or ''. */
+export function followUpModesText(status) {
+  const c = status && _obj(status.config) && _obj(status.config.followUp) ? status.config.followUp : null;
+  if (!c || !_obj(c.actions)) return '';
+  const modes = Object.keys(c.actions).map((k) => k + ' ' + _str(_obj(c.actions[k]) ? c.actions[k].mode : c.actions[k]));
+  return 'Follow-up modes: ' + modes.join(' · ') + (c.shadow ? ' (global shadow on)' : '');
 }

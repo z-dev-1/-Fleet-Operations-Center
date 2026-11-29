@@ -15,6 +15,12 @@ import defaultBus from '../bus.js';
 import { addTab as defaultAddTab } from '../components/toolbar.js';
 import defaultApi from './autopilot-api.js';
 import * as L from './autopilot-logic.js';
+import defaultState from '../state.js';
+import defaultToast from '../components/toast.js';
+import defaultModal from '../components/modal.js';
+import {
+  openDecisivReplyModal as defaultOpenDecisivReply, openCommentModal as defaultOpenComment, renderFollowUpText as defaultRenderFollowUpText,
+} from './relay-actions.js';
 
 const STYLE_ID = 'ap-styles';
 const POLL_MS = 15000;
@@ -81,6 +87,13 @@ export function init(mount, deps = {}) {
   const api = deps.api || defaultApi;
   const doc = deps.document || (typeof document !== 'undefined' ? document : null);
   const win = deps.window || (typeof window !== 'undefined' ? window : null);
+  // Vendor follow-up block: the existing composer / comment modal open pre-filled (design §B13).
+  const appState = deps.state || defaultState;
+  const toast = deps.toast || defaultToast;
+  const modal = deps.modal || defaultModal;
+  const openDecisivReply = deps.openDecisivReplyModal || defaultOpenDecisivReply;
+  const openComment = deps.openCommentModal || defaultOpenComment;
+  const renderFollowUpText = deps.renderFollowUpText || defaultRenderFollowUpText;
   if (!doc || !mount) return null;
 
   const root = doc.createElement('div');
@@ -97,7 +110,7 @@ export function init(mount, deps = {}) {
       carrier: '', scac: '', vendor: '', phase: '', downtimeMin: '', downtimeMax: '', priorityMin: '', group: '', aiPending: false, tier: '', sort: '',
     },
     coverage: null,
-    units: { items: [], total: 0, offset: 0, filter: { coverage: '', eligibility: '' } },
+    units: { items: [], total: 0, offset: 0, filter: { coverage: '', eligibility: '', followUp: false } },
     drawer: null, restartPending: false, visible: false, timer: null, unsub: null, message: '',
   };
 
@@ -277,6 +290,7 @@ export function init(mount, deps = {}) {
     };
     box.appendChild(sel('coverage', 'All coverage', L.UNIT_COVERAGES));
     box.appendChild(sel('eligibility', 'All classes', L.ELIGIBILITY_CLASSES));
+    box.appendChild(check('Vendor follow-up pending', st.units.filter.followUp, (v) => { st.units.filter.followUp = v; st.units.offset = 0; refreshUnits(); }));
   }
 
   function renderUnits() {
@@ -295,6 +309,7 @@ export function init(mount, deps = {}) {
       tr.appendChild(el('td', null, m.owner));
       const td = el('td');
       if (m.caseId) td.appendChild(btn('Open case', () => openCase(m.caseId, 0)));
+      if (Array.isArray(u.followUps) && u.followUps.length) td.appendChild(btn('Follow-up', () => openUnitFollowUp(u)));
       tr.appendChild(td);
       body.appendChild(tr);
     }
@@ -311,10 +326,108 @@ export function init(mount, deps = {}) {
     if (typeof api.units !== 'function') return;
     const f = { limit: PAGE, offset: st.units.offset };
     for (const k of ['coverage', 'eligibility']) if (st.units.filter[k]) f[k] = st.units.filter[k];
+    if (st.units.filter.followUp === true) f.followUp = true;
     const r = await call(api.units(f));
     st.units.items = r && r.ok ? r.items || [] : [];
     st.units.total = r && r.ok ? r.total || 0 : 0;
     renderUnits();
+  }
+
+  // ── Vendor follow-up (shared by the case drawer and the unit panel) ─────
+  function openUnitFollowUp(u) {
+    st.drawer = { unitPanel: { unit: String(u.unit_id || ''), followUps: u.followUps || [], followUpGate: u.followUpGate || null } };
+    renderDrawer();
+  }
+
+  function fleetRowOf(unit) {
+    let rows = [];
+    try { const s = appState.get(); rows = (s && s.fleet && Array.isArray(s.fleet.rows)) ? s.fleet.rows : []; } catch (_) { rows = []; }
+    const key = String(unit || '').trim().toUpperCase();
+    return rows.find((x) => x && String(x.equipmentId || '').trim().toUpperCase() === key) || null;
+  }
+
+  function renderOpts(item) {
+    return { asks: item.asks, confirmAsks: item.confirmAsks, repeat: item.repeat, commitment: item.commitment, escalate: item.escalate };
+  }
+
+  async function openFollowUp(m, ctx) {
+    const row = fleetRowOf(m.unit || ctx.unit);
+    if (!row) { toast.show('warn', 'Unit ' + (m.unit || ctx.unit) + ' is not in the loaded fleet data. Try again after the next sync.'); return; }
+    const od = { modal, toast };
+    try {
+      if (m.action === 'updateRequest') {
+        const cfg = (st.status && st.status.config && st.status.config.followUp) || {};
+        const followUp = Object.assign({}, m.item, { maxAsks: cfg.maxAsks, linksBlock: cfg.linksBlock, repeatRequestLine: cfg.repeatRequestLine });
+        await openDecisivReply(row, null, od, { followUp });
+      } else if (m.action === 'offsiteUpdate') {
+        await openComment(row, row.workRequestId, od, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: m.id } });
+      } else if (m.action === 'updateRequestRelay') {
+        const initialText = renderFollowUpText(m.template, m.item.facts, {}, Object.assign({ refMode: 'relay' }, renderOpts(m.item)));
+        await openComment(row, row.workRequestId, od, { initialText });
+      }
+    } catch (e) { toast.show('error', 'Could not open: ' + ((e && e.message) || 'unknown')); }
+  }
+
+  async function dismissFollowUp(m, ctx, noteText) {
+    const target = ctx.caseId || ('unit:' + String(m.unit || ctx.unit).trim().toUpperCase());
+    const res = await call(api.review(target, 'dismiss-followup:' + m.action, noteText ? noteText.slice(0, 500) : undefined));
+    if (!res.ok) return;
+    note('');
+    if (ctx.caseId) { await openCase(ctx.caseId, 0); refreshCases(); }
+    else {
+      await refreshUnits();
+      const u = (st.units.items || []).find((x) => String(x.unit_id || '') === ctx.unit);
+      st.drawer = { unitPanel: { unit: ctx.unit, followUps: u ? u.followUps || [] : [], followUpGate: u ? u.followUpGate || null : ctx.followUpGate } };
+      renderDrawer();
+    }
+    refreshStatus();
+  }
+
+  // ctx: { unit, caseId|null, followUps, followUpGate }. Built node by node with textContent.
+  function renderFollowUpBlock(d, ctx) {
+    d.appendChild(el('h4', null, L.FOLLOW_UP_BLOCK_TITLE));
+    const gate = ctx.followUpGate || null;
+    const items = L.followUpItems(ctx.followUps);
+    if (!gate) d.appendChild(el('div', 'ap-note', L.FOLLOW_UP_NOT_EVALUATED));
+    else d.appendChild(el('div', 'ap-note', 'Autopilot: ' + L.gateSentence(gate.gate || 'STAGED') + '.'));
+    const firstFacts = items.length && items[0].item ? items[0].item.facts : null;
+    const wl = L.watchLine(gate, firstFacts);
+    if (wl) d.appendChild(el('div', null, wl));
+    if (!items.length) { d.appendChild(el('div', 'ap-note', 'No follow-up items.')); return; }
+    for (const m of items) {
+      const box = el('div', 'ap-section');
+      box.setAttribute('data-followup', m.id);
+      const top = el('div', 'ap-row');
+      top.appendChild(el('strong', null, m.title));
+      top.appendChild(el('span', 'ap-badge ap-badge--' + (m.status === 'pending' ? 'action' : 'mute'), m.status));
+      if (m.label) top.appendChild(el('span', 'ap-approval', m.label));
+      box.appendChild(top);
+      if (m.action === 'completeFlag') box.appendChild(el('div', null, L.completeFlagText(m.item)));
+      if (m.why.length) {
+        box.appendChild(el('div', 'ap-note', 'Why this'));
+        const ul = el('ul', 'ap-list');
+        for (const w of m.why) ul.appendChild(el('li', null, w));
+        box.appendChild(ul);
+      }
+      if (m.ai) box.appendChild(el('div', 'ap-note', m.ai));
+      if (m.preview) {
+        let text = '';
+        try { text = renderFollowUpText(m.template, m.item.facts, {}, Object.assign({ refMode: m.preview }, renderOpts(m.item))); } catch (_) { text = ''; }
+        if (text) box.appendChild(el('pre', 'ap-note', text));
+      }
+      if (!m.shadow) {
+        const br = el('div', 'ap-row');
+        if (m.buttons.decisiv) br.appendChild(btn('Open Decisiv reply', () => openFollowUp(m, ctx)));
+        if (m.buttons.relay) br.appendChild(btn('Open Relay comment', () => openFollowUp(m, ctx)));
+        if (m.buttons.dismiss) {
+          const ni = el('input', 'ap-input'); ni.setAttribute('placeholder', 'Note (optional)'); ni.setAttribute('maxlength', '500');
+          br.appendChild(ni);
+          br.appendChild(btn('Dismiss', () => dismissFollowUp(m, ctx, ni.value)));
+        }
+        if (br.children && br.children.length) box.appendChild(br);
+      }
+      d.appendChild(box);
+    }
   }
 
   function renderTiles() {
@@ -387,7 +500,7 @@ export function init(mount, deps = {}) {
     if (!items.length) {
       const tr = el('tr'); const td = el('td', 'ap-note', st.status && !st.status.enabled ? 'Autopilot is off.' : 'No cases.'); td.setAttribute('colspan', '8'); tr.appendChild(td); body.appendChild(tr);
     }
-    for (const c of items) {
+    for (const c of L.groupCasesForList(items)) {
       const m = L.caseRow(c);
       const tr = el('tr', 'ap-click');
       tr.setAttribute('data-case', m.caseId);
@@ -430,6 +543,15 @@ export function init(mount, deps = {}) {
     clear(d);
     if (!st.drawer) { d.style.display = 'none'; return; }
     d.style.display = '';
+    if (st.drawer.unitPanel) {
+      const p = st.drawer.unitPanel;
+      const uh = el('div', 'ap-row');
+      uh.appendChild(el('strong', null, 'Unit ' + p.unit));
+      uh.appendChild(btn('Close', () => { st.drawer = null; renderDrawer(); }));
+      d.appendChild(uh);
+      renderFollowUpBlock(d, { unit: p.unit, caseId: null, followUps: p.followUps, followUpGate: p.followUpGate });
+      return;
+    }
     const r = st.drawer.data;
     const c = r.case || {};
     const head = el('div', 'ap-row');
@@ -492,7 +614,7 @@ export function init(mount, deps = {}) {
     const findings = c.ai_findings || null;
     d.appendChild(el('h4', null, 'Findings' + (findings && findings.generatedBy ? ' (' + String(findings.generatedBy) + ')' : '')));
     if (findings && findings.summary) d.appendChild(el('div', null, String(findings.summary)));
-    for (const sec of L.findingsSections(Object.assign({}, findings || {}, c.recommendation || {}))) {
+    for (const sec of L.findingsSections(Object.assign({}, findings || {}, c.recommendation || {}), { followUpGate: r.followUpGate || null })) {
       const h = el('div', 'ap-row'); h.appendChild(el('strong', null, sec.title));
       if (sec.badge) h.appendChild(el('span', 'ap-approval', sec.badge));
       d.appendChild(h);
@@ -505,6 +627,8 @@ export function init(mount, deps = {}) {
       }
       d.appendChild(ul);
     }
+
+    renderFollowUpBlock(d, { unit: String(c.unit_id || ''), caseId: c.case_id, followUps: r.followUps || [], followUpGate: r.followUpGate || null });
 
     renderTrace(d, r, c);
 
@@ -636,6 +760,10 @@ export function init(mount, deps = {}) {
     row.appendChild(btn('Stop', () => control('stop'), s.runState === 'stopped'));
     row.appendChild(btn('Run now', () => control('run-now'), rb.runNowDisabled, rb.harnessHint));
     box.appendChild(row);
+    const fuLine = L.followUpStatusLine(s);
+    if (fuLine) box.appendChild(el('div', 'ap-note', fuLine));
+    const fuModes = L.followUpModesText(s);
+    if (fuModes) box.appendChild(el('div', 'ap-note', fuModes));
 
     box.appendChild(el('div', 'ap-section-title', 'Features'));
     const feats = cfg.features || {};
@@ -786,7 +914,11 @@ export function init(mount, deps = {}) {
     await refreshStatus();
     await refreshCases();
     await refreshUnits();
-    if (st.drawer) await openCase(st.drawer.caseId, st.drawer.eventsOffset || 0);
+    if (st.drawer && st.drawer.unitPanel) {
+      const p = st.drawer.unitPanel;
+      const u = (st.units.items || []).find((x) => String(x.unit_id || '') === p.unit);
+      if (u) { st.drawer = { unitPanel: { unit: p.unit, followUps: u.followUps || [], followUpGate: u.followUpGate || null } }; renderDrawer(); }
+    } else if (st.drawer) await openCase(st.drawer.caseId, st.drawer.eventsOffset || 0);
   }
 
   function show() {
