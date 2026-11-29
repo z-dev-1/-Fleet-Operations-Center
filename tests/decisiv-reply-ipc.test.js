@@ -146,6 +146,17 @@ describe('decisiv:reply-roster', () => {
     expect(await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR })).toEqual({ ok: false, code: 'DECISIV_NO_NOTE' });
     expect(api.apiGetForCase).not.toHaveBeenCalled();
   });
+
+  it('escalate: true reaches suggestRecipients (SA -> Service Manager); "yes", 1 and absent stay on the SA', async () => {
+    const roster = ROSTER.concat([{ id: cid(4), name: 'Dealer Manager D', job_role: 'Service Manager', sub_group: 'Dealer Group A', filter_name: 'dealer' }]);
+    mockApi({ apiGetForCase: vi.fn(async () => roster) });
+    const r = await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR, escalate: true });
+    expect(r.suggested).toEqual({ ids: [cid(4)], tier: 'service_manager', basis: 'escalated', label: 'Service Manager (escalated)' });
+    for (const escalate of ['yes', 1, undefined, false]) {
+      const s = await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR, escalate });
+      expect(s.suggested).toEqual({ ids: [cid(1)], tier: 'service_advisor', basis: 'tier', label: 'Service Advisor' });
+    }
+  });
 });
 
 describe('case id from the latest note (estimate_id differs from the URL id)', () => {

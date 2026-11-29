@@ -144,3 +144,33 @@ describe('suggestRecipients ladder', () => {
     expect(R.suggestRecipients([a, b, dupe], e).ids).toEqual([a.id, b.id]);
   });
 });
+
+describe('suggestRecipients opts.escalate (off-site follow-up §B14)', () => {
+  const esc = { escalate: true };
+  it('SA tier -> Service Managers; an engaged SA stays ticked with them', () => {
+    expect(R.suggestRecipients(FULL, [], esc)).toEqual({ ids: SM.map((c) => c.id), tier: 'service_manager', basis: 'escalated', label: 'Service Manager (escalated)' });
+    const e = R.engagementFromNotes({ notes: [note(1, 'x', person(SA2))] });
+    expect(R.suggestRecipients(FULL, e, esc)).toEqual({ ids: [SA2.id, ...SM.map((c) => c.id)], tier: 'service_manager', basis: 'escalated', label: 'Service Manager (escalated)' });
+  });
+  it('SM -> Service Directors; SD -> Fleet; an empty tier above is skipped', () => {
+    expect(R.suggestRecipients(without(FULL, [SA1, SA2]), [], esc)).toMatchObject({ ids: SD.map((c) => c.id), tier: 'service_director', basis: 'escalated' });
+    expect(R.suggestRecipients(without(FULL, [SA1, SA2, ...SM]), [], esc)).toMatchObject({ ids: FS.map((c) => c.id), tier: 'fleet', label: 'Fleet Support / Fleet Manager (escalated)' });
+    expect(R.suggestRecipients(without(FULL, [...SM, ...SD]), [], esc)).toMatchObject({ ids: FS.map((c) => c.id), tier: 'fleet', basis: 'escalated' });
+  });
+  it('Fleet at the top, no higher tier, unclassified and none are unchanged', () => {
+    const top = without(FULL, [SA1, SA2, ...SM, ...SD]);
+    expect(R.suggestRecipients(top, [], esc)).toEqual(R.suggestRecipients(top, []));
+    const saOnly = [SA1, ...NEVERS];
+    expect(R.suggestRecipients(saOnly, [], esc)).toEqual({ ids: [SA1.id], tier: 'service_advisor', basis: 'tier', label: 'Service Advisor' });
+    const list = [...NEVERS, ...OTHERS, ...BLANKS, AMAZON_SA];
+    const e = R.engagementFromNotes({ notes: [note(1, 'x', person(BLANKS[1]))] });
+    expect(R.suggestRecipients(list, e, esc)).toEqual(R.suggestRecipients(list, e));
+    expect(R.suggestRecipients([], [], esc)).toEqual({ ids: [], tier: null, basis: 'none', label: '' });
+  });
+  it('default and non-true escalate values return the base result', () => {
+    const e = R.engagementFromNotes({ notes: [note(1, 'x', person(SA2))] });
+    for (const o of [undefined, {}, { escalate: false }, { escalate: 'yes' }, { escalate: 1 }]) {
+      expect(R.suggestRecipients(FULL, e, o)).toEqual(R.suggestRecipients(FULL, e));
+    }
+  });
+});

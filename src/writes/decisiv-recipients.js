@@ -115,8 +115,25 @@ function engagementFromNotes(json, { maxNotes = 20 } = {}) {
     .map(({ id, name, jobRole, rank }) => ({ id, name, jobRole, rank }));
 }
 
-/** { ids, tier, basis:'engaged'|'tier'|'last-engaged'|'none', label } */
-function suggestRecipients(contacts, engaged) {
+/**
+ * opts.escalate === true (off-site follow-up, design §B14): from the base tier at index i in
+ * TIERS, the first non-empty tier above i, plus the engaged Service Advisor when the base pick
+ * was 'engaged'. No higher tier -> the base result.
+ */
+function _escalate(base, rows) {
+  const i = TIERS.indexOf(base.tier);
+  if (i < 0) return base;
+  for (let j = i + 1; j < TIERS.length; j++) {
+    const ids = rows.filter((r) => r.cls === TIERS[j]).map((r) => r.id);
+    if (!ids.length) continue;
+    const all = base.basis === 'engaged' ? base.ids.concat(ids.filter((id) => !base.ids.includes(id))) : ids;
+    return { ids: all.slice(0, MAX_RECIPIENTS), tier: TIERS[j], basis: 'escalated', label: TIER_LABELS[TIERS[j]] + ' (escalated)' };
+  }
+  return base;
+}
+
+/** { ids, tier, basis:'engaged'|'tier'|'last-engaged'|'escalated'|'none', label } */
+function suggestRecipients(contacts, engaged, opts) {
   const all = (Array.isArray(contacts) ? contacts : []).filter((c) => c && c.id);
   const list = all.filter((c) => !isAmazonSide(c));
   const eng = Array.isArray(engaged) ? engaged : [];
@@ -136,14 +153,15 @@ function suggestRecipients(contacts, engaged) {
   });
   const byRank = (a, b) => a.rank - b.rank;
   const out = (ids, tier, basis) => ({ ids: ids.slice(0, MAX_RECIPIENTS), tier, basis, label: tier ? TIER_LABELS[tier] : '' });
+  const done = (r) => (opts && opts.escalate === true ? _escalate(r, rows) : r);
   for (const tier of TIERS) {
     const inTier = rows.filter((r) => r.cls === tier);
     if (!inTier.length) continue;
     if (tier === ROLE_CLASSES.SERVICE_ADVISOR) {
       const eSa = inTier.filter((r) => r.rank != null).sort(byRank);
-      if (eSa.length) return out([eSa[0].id], tier, 'engaged');
+      if (eSa.length) return done(out([eSa[0].id], tier, 'engaged'));
     }
-    return out(inTier.map((r) => r.id), tier, 'tier');
+    return done(out(inTier.map((r) => r.id), tier, 'tier'));
   }
   const blank = rows.filter((r) => r.cls === ROLE_CLASSES.BLANK && r.rank != null).sort(byRank);
   if (blank.length) return out([blank[0].id], 'unclassified', 'last-engaged');

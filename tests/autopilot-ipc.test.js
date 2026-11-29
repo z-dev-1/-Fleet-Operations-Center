@@ -513,6 +513,15 @@ describe('shared-file edits (B13)', () => {
     expect(src).toContain('  registerRepairIntelIPC(ctx);\n' + line + '\n');
   });
 
+  it('the follow-up assist start line follows the unchanged autopilot line, once', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'src', 'ipc', 'index.js'), 'utf8').replace(/\r\n/g, '\n');
+    const line = "  try { require('./autopilot').registerAutopilotIPC(ctx); } catch (e) { logger.warn('Autopilot IPC registration failed: ' + e.message); }";
+    const fu = "  try { require('../scrapers/followup_assist').start(ctx); } catch (e) { logger.warn('Follow-up assist start failed: ' + e.message); }";
+    expect(src.split(line).length - 1).toBe(1);
+    expect(src.split(fu).length - 1).toBe(1);
+    expect(src).toContain('  registerRepairIntelIPC(ctx);\n' + line + '\n' + fu + '\n');
+  });
+
   it('R12: no aperia:<letter> in the Autopilot IPC, renderer and preload block', () => {
     const files = [
       path.join(ROOT, 'src', 'ipc', 'autopilot.js'),

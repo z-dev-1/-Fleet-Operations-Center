@@ -88,6 +88,7 @@ function registerAllIPC(ctx) {
   registerAuthHealthIPC(ctx);
   registerRepairIntelIPC(ctx);
   try { require('./autopilot').registerAutopilotIPC(ctx); } catch (e) { logger.warn('Autopilot IPC registration failed: ' + e.message); }
+  try { require('../scrapers/followup_assist').start(ctx); } catch (e) { logger.warn('Follow-up assist start failed: ' + e.message); }
   registerAssistantIPC(ctx);
   registerTelemetryIPC(ctx);
   registerWorkersIPC(ctx);

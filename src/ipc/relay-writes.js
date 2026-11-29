@@ -188,12 +188,13 @@ function registerRelayWritesIPC(ctx) {
     if (!r || !r.ok) return { ok: false, code: String((r && r.code) || 'DECISIV_API_ERROR').slice(0, 40) };
     // Pre-tick suggestion (roster ids only; engagement names never leave main).
     let suggested = { ids: [], tier: null, basis: 'none', label: '' };
+    const escalate = payload.escalate === true;   // follow-up composer only; anything else is false
     try {
-      const s = require('../writes/decisiv-recipients').suggestRecipients(r.contacts, r.engaged);
+      const s = require('../writes/decisiv-recipients').suggestRecipients(r.contacts, r.engaged, { escalate });
       const known = new Set(r.contacts.map((c) => c.id));
       suggested = { ids: s.ids.filter((id) => known.has(id)), tier: s.tier, basis: s.basis, label: s.label };
     } catch (_) { /* no suggestion; the user picks */ }
-    logger.info('[decisiv-reply] suggested tier=' + (suggested.tier || 'none') + ' basis=' + suggested.basis + ' count=' + suggested.ids.length);
+    logger.info('[decisiv-reply] suggested tier=' + (suggested.tier || 'none') + ' basis=' + suggested.basis + ' count=' + suggested.ids.length + ' escalated=' + escalate);
     return {
       ok: true, caseId: r.caseId, estimateId: ref.estimateId,
       contacts: r.contacts.map((c) => ({ id: c.id, name: c.name, jobRole: c.jobRole, subGroup: c.subGroup, filterName: c.filterName })),
