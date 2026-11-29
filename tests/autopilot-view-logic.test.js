@@ -470,7 +470,8 @@ describe('the view in a fake DOM', () => {
     expect(pre.textContent.split('\n')[0]).toBe('STATUS CHECK - EXAMPLE TRUCK CENTER - B13014');
     expect(pre.textContent).toContain(' 1. CONFIRM REPAIR STILL ON TRACK FOR 12/10 ETR');
     const box = (id) => nodes.find((n) => n.getAttribute && n.getAttribute('data-followup') === id);
-    const btns = (b) => walk(b).filter((n) => n.tagName === 'BUTTON').map((n) => n.textContent);
+    // Part C: the card's action buttons (.ap-act); the ⋯ Details toggle and source links are not actions.
+    const btns = (b) => walk(b).filter((n) => n.tagName === 'BUTTON' && /\bap-act\b/.test(n.className)).map((n) => n.textContent);
     expect(btns(box('fu_aaaaaaaaaaaaaaa1'))).toEqual(['Open Decisiv reply', 'Dismiss']);
     expect(btns(box('fu_aaaaaaaaaaaaaaa2'))).toEqual(['Open Relay comment', 'Dismiss']);
     expect(btns(box('fu_aaaaaaaaaaaaaaa3'))).toEqual([]);
@@ -510,6 +511,36 @@ describe('the view in a fake DOM', () => {
     expect(api.review).toHaveBeenLastCalledWith('unit:UK600', 'dismiss-followup:proposalText', undefined);
     expect(walk(h.root).every((n) => !n.innerHTML)).toBe(true);
     view._resetForTests();
+  });
+
+  it('Part C pure helpers: whySentence, dmPreviewText, settingsPatch, businessHoursPatch, actionModeRows, saveErrorText, sourceLinks', () => {
+    expect(L.whySentence('template rule 7', { staleHours: 36 })).toBe('No dealer update in 36 h and no ETR on file.');
+    expect(L.whySentence('template rule 5', { farEtrCheckInDays: 3 })).toBe('No dealer check-in for 3 business days while the ETR is still far off.');
+    expect(L.whySentence('ETR 2026-11-26 passed')).toBe('The ETR 11/26 passed.');
+    expect(L.whySentence('canonical reply_to_vendor')).toBe('The dealer is waiting on a reply from us.');
+    expect(L.whySentence('DTNA case not pulled')).toBe('DTNA case not pulled.');
+    const dm = L.dmPreviewText({ unit_id: 'B1', note_at: new Date(2026, 10, 28, 9, 5).getTime(),
+      facts: { unit: 'B1', dealerName: 'Example Dealer', stageLabel: 'IN REPAIR', etr: '2026-12-03', partsStatus: 'ordered', downtimeDays: 4, refUrl: 'https://x.decisiv.net/fleet/estimates/1' } });
+    expect(dm.split('\n')).toEqual(['❓ *B1* · Example Dealer asked (11/28 09:05): "‹question from the dealer thread›"',
+      'CONTEXT: IN REPAIR · ETR 12/03 · PARTS ordered · DOWN 4 DAYS', 'Decisiv ↗', '_Nothing was sent to the dealer._']);
+    const meta = { ranges: { staleHours: { min: 1, max: 168 } }, intervalMs: { min: 60000, max: 3600000 } };
+    expect(L.settingsPatch('staleHours', ' 48 ', meta)).toEqual({ ok: true, patch: { followUp: { staleHours: 48 } } });
+    for (const v of ['0', '169', '1.5', '', '-3']) expect(L.settingsPatch('staleHours', v, meta).ok, v).toBe(false);
+    expect(L.settingsPatch('intervalMin', '60', meta)).toEqual({ ok: true, patch: { intervalMs: 3600000 } });
+    expect(L.settingsPatch('nope', '1', meta).ok).toBe(false);
+    const bh = { enabled: true, start: 7, end: 18, days: [1, 2, 3, 4, 5] };
+    expect(L.businessHoursPatch(bh, { end: 7 }).ok).toBe(false);
+    expect(L.businessHoursPatch(bh, { days: [] }).ok).toBe(false);
+    expect(L.businessHoursPatch(bh, { days: [6, 0, 6] })).toEqual({ ok: true, patch: { followUp: { businessHours: { enabled: true, start: 7, end: 18, days: [0, 6] } } } });
+    const rows = L.actionModeRows({ config: { followUp: { actions: { updateRequest: { mode: 'approval' }, dealerQuestion: { mode: 'auto' } } } },
+      followUpMeta: { actions: ['updateRequest', 'dealerQuestion'], autoLocked: ['updateRequest'] } });
+    expect(rows.map((r) => [r.action, r.mode, r.segments.map((s) => s.label).join('|')])).toEqual([
+      ['updateRequest', 'approval', 'Off|Shadow|Approve|Auto 🔒'], ['dealerQuestion', 'auto', 'Off|Shadow|Approve|Auto']]);
+    expect(rows[0].segments[3]).toMatchObject({ locked: true, title: 'Auto-send not enabled yet' });
+    expect(L.saveErrorText({ ok: false, code: 'LOCKED_V2', field: 'followUp.actions.updateRequest.mode' })).toBe('Auto-send not enabled yet');
+    expect(L.saveErrorText({ ok: false, code: 'INVALID_INPUT', field: 'followUp.staleHours' })).toBe('The value is not valid. (followUp.staleHours)');
+    expect(L.sourceLinks({ refUrl: 'javascript:alert(1)', dtnaCaseNo: '123' }, {}, { serviceUrl: 'http://x', workRequestId: 'wr-1' }))
+      .toEqual([{ label: 'Relay WR wr-1', url: '' }, { label: 'DTNA case 123', url: '' }]);
   });
 
   it('the view source never assigns innerHTML', () => {

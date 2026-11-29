@@ -68,7 +68,8 @@ describe('Open Post to DTNA', () => {
     return { h, api, toast, modal, openDtnaCommentModal, openDecisivReplyModal, openCommentModal };
   }
   const box = (h, id) => walk(h.root).find((n) => n.getAttribute && n.getAttribute('data-followup') === id);
-  const btns = (b) => walk(b).filter((n) => n.tagName === 'BUTTON').map((n) => n.textContent);
+  // Part C: the card's action buttons (.ap-act); the ⋯ Details toggle and source links are not actions.
+  const btns = (b) => walk(b).filter((n) => n.tagName === 'BUTTON' && /\bap-act\b/.test(n.className)).map((n) => n.textContent);
 
   it('opens the Post to DTNA modal with { caseId } and the drafted text (REF DTNA CASE, no URL); nothing else opens', async () => {
     const t = await mountWith([FUP({ followup_id: 'fu_bbbbbbbbbbbbbbb1' })]);

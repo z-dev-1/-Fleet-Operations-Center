@@ -338,6 +338,14 @@ function evaluate(input) {
   const refMode = proposal ? 'proposal' : (dtnaOn ? 'dtna' : 'dealer');
   const refOf = () => Object.assign({ refMode, caseNo, refUrl: facts.refUrl, ro: facts.ro, dtnaCaseNo: facts.dtnaCaseNo, estimateId: facts.estimateId },
     dtnaOn ? { dtnaCaseId: dtnaRef.caseId } : {});
+  // Part C: the dashboard's Watching / KPI summary of the unit (dealer-facing facts only).
+  base.summary = {
+    stage: facts.stage, stageLabel: facts.stageLabel, etr: facts.etr, etrMissed: facts.etrMissed, partsStatus: facts.partsStatus,
+    partsEta: facts.partsEta, partsDelay: facts.partsDelay, dealerName: facts.dealerName, dealerCity: facts.dealerCity,
+    dealerState: facts.dealerState, component: facts.component, downtimeDays: facts.downtimeDays == null ? null : facts.downtimeDays,
+    lastDealerUpdateAt: facts.lastDealerUpdateAt, refMode, refUrl: facts.refUrl, dtnaCaseNo: facts.dtnaCaseNo,
+    dtnaCaseId: dtnaOn ? dtnaRef.caseId : null,
+  };
   const lastOursAt = last.decisiv.ours ? last.decisiv.ours.at : 0;
   const cycleAt = Math.max(resolver.lastOffsiteAt || 0, lastOursAt || 0);
   const newEvidenceAt = Math.max(resolver.lastOffsiteAt || 0, resolver.lastRelayClaimAt || 0) || null;

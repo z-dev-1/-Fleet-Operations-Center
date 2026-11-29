@@ -677,6 +677,6 @@ function cfgFp(cfg) {
 
 module.exports = {
   DEFAULTS, DEFAULT_UNITS, FEATURE_KEYS, WRITE_KEYS, LOCKED_WRITES, FROZEN_ALWAYS_ON, EQUIPMENT, FILTER_KEYS,
-  FU_DEFAULTS, FU_ACTIONS, FU_MODES, AUTO_LOCKED,
+  FU_DEFAULTS, FU_ACTIONS, FU_MODES, AUTO_LOCKED, INT_FIELDS, FU_INT_FIELDS,
   resolveAutopilotConfig, loadAutopilotConfig, saveAutopilotPatch, enableSupervisorSetting, cfgFp,
 };

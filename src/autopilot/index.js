@@ -98,6 +98,11 @@ function createAutopilot(deps) {
       config: cfg,
       supervisorEnabled: supEnabled,
       supervisorEnvOverride: env.FLEET_WORKERS ?? null,
+      // Part C: the ⚙ drawer reads the action list, the Auto lock and the ranges from main (no renderer copy).
+      followUpMeta: {
+        actions: configMod.FU_ACTIONS.slice(), autoLocked: configMod.AUTO_LOCKED.slice(),
+        ranges: configMod.FU_INT_FIELDS, intervalMs: configMod.INT_FIELDS.intervalMs,
+      },
     };
     if (!cfg.enabled) return base;
     const out = Object.assign(base, { worker: _worker() });
@@ -211,6 +216,30 @@ function createAutopilot(deps) {
   }
 
   function _offList() { return { ok: true, enabled: false, total: 0, items: [] }; }
+
+  /**
+   * followUpBoard() (Part C, read-only) -> { ok, enabled, items, recent, gates, sentToday }
+   * items: open follow-up rows (<= 500); recent: rows closed in the last 7 days (<= 300); gates: the
+   * last pass per unit; sentToday: sent_seen + sent_dm rows closed since local midnight.
+   * Master switch or follow-ups off -> the off shape with no SQL.
+   */
+  function followUpBoard() {
+    const cfg = loadCfg();
+    if (!cfg.enabled || !cfg.followUp || !cfg.followUp.enabled) return { ok: true, enabled: false, items: [], recent: [], gates: [], sentToday: 0 };
+    if (!controller.ensureSchema()) return { ok: false, code: 'STORAGE_UNAVAILABLE' };
+    const now = clock();
+    const midnight = new Date(now);
+    midnight.setHours(0, 0, 0, 0);
+    let gates = [];
+    try { gates = typeof controller.followUpGatesAll === 'function' ? controller.followUpGatesAll() : []; } catch (_) { gates = []; }
+    return {
+      ok: true, enabled: true,
+      items: cs.openFollowUpsAll().slice(0, 500),
+      recent: cs.recentFollowUps({ sinceMs: now - 7 * 24 * HOUR, limit: 300 }),
+      gates,
+      sentToday: cs.sentFollowUpCount(midnight.getTime()),
+    };
+  }
 
   function listCases(filter) {
     const cfg = loadCfg();
@@ -497,7 +526,7 @@ function createAutopilot(deps) {
   }
 
   return {
-    boot, status, runOnce, control, setConfig, listCases, getCase, review, harnessRun, coverage, listUnits, deepInvestigate, controller,
+    boot, status, runOnce, control, setConfig, listCases, getCase, review, harnessRun, coverage, listUnits, deepInvestigate, followUpBoard, controller,
     reserveFollowUpAi, followUpJudgeable, applyFollowUpJudgment, recordJudgeFailure, followUpDmDue, reserveFollowUpDm,
     recordDmAttempt, markFollowUpDelivered, recordWriteLedger, commitmentsNeedingAi, recordAiCommitment, recordJustMeChannel,
     followUpConfig, unitRow, followUpPassOnce,
@@ -521,6 +550,7 @@ module.exports = {
   coverage: () => _inst().coverage(),
   listUnits: (filter) => _inst().listUnits(filter),
   deepInvestigate: (caseId) => _inst().deepInvestigate(caseId),
+  followUpBoard: () => _inst().followUpBoard(),
   // Off-site follow-up facade (MF-7).
   reserveFollowUpAi: (...a) => _inst().reserveFollowUpAi(...a),
   followUpJudgeable: (...a) => _inst().followUpJudgeable(...a),

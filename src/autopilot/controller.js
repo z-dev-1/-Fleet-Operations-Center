@@ -411,7 +411,7 @@ function createController(deps) {
       // step 7
       _fuGates.set(u, {
         decision: ev.decision, gate: ev.gate, gateDetail: ev.gateDetail, relayGate: ev.relayGate, watch: ev.watch,
-        at: now, episodeKey: ev.episodeKey, caseId: c ? c.case_id : null,
+        at: now, episodeKey: ev.episodeKey, caseId: c ? c.case_id : null, summary: ev.summary || null,
       });
       evaluated++;
     }
@@ -461,6 +461,8 @@ function createController(deps) {
 
   function followUpGateFor(unitId) { return _fuGates.get(normUnit(unitId)) || null; }
   function followUpLastPass() { return _fuLastPass; }
+  /** followUpGatesAll() -> [{ unit, ...gate entry }] of every unit the last pass evaluated (Part C board). */
+  function followUpGatesAll() { return [..._fuGates].map(([unit, g]) => Object.assign({ unit }, g)); }
 
   // ── the tick pipeline ───────────────────────────────────────────────────
   async function _pipeline(sctx, opts) {
@@ -888,7 +890,7 @@ function createController(deps) {
     ensureRegistered, spec, tick, runOnce, withMutex, isRunning, whenIdle, abortInFlight, beginExternalRun, control,
     onConfigChanged, scheduleRunOnce: _scheduleRunOnce, setPendingTrigger, setCtx, status,
     ensureSchema: _ensureSchema, ports: _portsObj, limiter, owner, runInvestigation,
-    followUpPassOnce, followUpGateFor, followUpLastPass,
+    followUpPassOnce, followUpGateFor, followUpLastPass, followUpGatesAll,
   };
 }
 

@@ -22,7 +22,7 @@ const handlers = {};
 const { registerAutopilotIPC } = require('../src/ipc/autopilot');
 
 const CHANNELS = ['autopilot:status', 'autopilot:cases', 'autopilot:case', 'autopilot:set-config', 'autopilot:control', 'autopilot:review', 'autopilot:harness-run',
-  'autopilot:coverage', 'autopilot:units', 'autopilot:deep-investigate'];
+  'autopilot:coverage', 'autopilot:units', 'autopilot:deep-investigate', 'autopilot:followups'];
 const call = (ch, arg) => handlers[ch]({}, arg);
 const apSql = (spy) => spy.mock.calls.map((c) => String(c[0])).filter((q) => /\bap_/.test(q));
 
@@ -44,7 +44,7 @@ function seed(unit, extra) {
 beforeEach(() => { vi.restoreAllMocks(); setup(); });
 
 describe('registration', () => {
-  it('registers exactly the ten channels and boots the facade (worker registered)', () => {
+  it('registers exactly the eleven channels and boots the facade (worker registered)', () => {
     expect(Object.keys(handlers).sort()).toEqual(CHANNELS.slice().sort());
     expect(env.supervisor.registerCalls).toBe(1);
     expect(env.supervisor.active()).toBe(true);
@@ -434,6 +434,7 @@ describe('supervisor disabled and master OFF: zero ap_* SQL', () => {
       expect(await call('autopilot:coverage')).toEqual({ ok: true, enabled: false });
       expect(await call('autopilot:units', {})).toEqual({ ok: true, enabled: false, total: 0, items: [] });
       expect(await call('autopilot:deep-investigate', { caseId: 'ap_0123456789abcdef' })).toEqual({ ok: false, code: 'DISABLED' });
+      expect(await call('autopilot:followups')).toEqual({ ok: true, enabled: false, items: [], recent: [], gates: [], sentToday: 0 });
       expect(apSql(prep)).toEqual([]);
       expect(apSql(exec)).toEqual([]);
     });
@@ -491,10 +492,44 @@ describe('off-site follow-up IPC validation (off-site follow-up design §B13, §
   });
 });
 
+describe('Part C: autopilot:followups (read-only board) and the Auto lock in main', () => {
+  const cfgMod = require('../src/autopilot/config');
+  it('takes no input: undefined, null or {} -> the board; anything else INVALID_INPUT field input', async () => {
+    for (const arg of [5, 'x', [], { a: 1 }]) expect(await call('autopilot:followups', arg), JSON.stringify(arg)).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'input' });
+    for (const arg of [undefined, null, {}]) expect(await call('autopilot:followups', arg), String(arg)).toMatchObject({ ok: true, enabled: true, items: [], recent: [], gates: [], sentToday: 0 });
+  });
+  it('followups never pushes autopilot:changed (read-only)', async () => {
+    pushes.length = 0;
+    await call('autopilot:followups');
+    expect(pushes).toEqual([]);
+  });
+  it('set-config with mode auto for every AUTO_LOCKED action -> LOCKED_V2 with the field; nothing saved; dealerQuestion auto is accepted', async () => {
+    expect(cfgMod.AUTO_LOCKED.length).toBeGreaterThan(0);
+    const before = JSON.stringify(env.settings.doc);
+    for (const a of cfgMod.AUTO_LOCKED) {
+      expect(await call('autopilot:set-config', { followUp: { actions: { [a]: { mode: 'auto' } } } }), a)
+        .toEqual({ ok: false, code: 'LOCKED_V2', field: 'followUp.actions.' + a + '.mode' });
+    }
+    expect(JSON.stringify(env.settings.doc)).toBe(before);
+    expect(cfgMod.AUTO_LOCKED).not.toContain('dealerQuestion');
+    const ok = await call('autopilot:set-config', { followUp: { actions: { dealerQuestion: { mode: 'auto' } } } });
+    expect(ok.ok).toBe(true);
+    expect(ok.config.followUp.actions.dealerQuestion.mode).toBe('auto');
+  });
+  it('status carries followUpMeta from main: actions, autoLocked, ranges and the intervalMs range', async () => {
+    const s = await call('autopilot:status');
+    expect(s.followUpMeta).toEqual({ actions: cfgMod.FU_ACTIONS.slice(), autoLocked: cfgMod.AUTO_LOCKED.slice(), ranges: cfgMod.FU_INT_FIELDS, intervalMs: { min: 60000, max: 3600000 } });
+  });
+  it('run every N min writes intervalMs; 0 and 61 minutes are refused by main', async () => {
+    expect((await call('autopilot:set-config', { intervalMs: 5 * 60000 })).config.intervalMs).toBe(300000);
+    for (const v of [0, 61 * 60000]) expect(await call('autopilot:set-config', { intervalMs: v })).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'intervalMs' });
+  });
+});
+
 describe('shared-file edits (B13)', () => {
   const pre = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
 
-  it('preload exposes autopilot directly after the zoomMeet block with the eleven pinned keys', () => {
+  it('preload exposes autopilot directly after the zoomMeet block with the twelve pinned keys', () => {
     const zm = pre.indexOf("expose('zoomMeet'");
     const zmEnd = pre.indexOf('\n});\n', zm) + 5;
     const ap = pre.indexOf("expose('autopilot'");
@@ -504,7 +539,9 @@ describe('shared-file edits (B13)', () => {
     expect(between.replace(/\/\/[^\n]*\n/g, '').trim()).toBe('');
     const block = pre.slice(ap, pre.indexOf('\n});\n', ap));
     const keys = [...block.matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]);
-    expect(keys).toEqual(['status', 'cases', 'getCase', 'setConfig', 'control', 'review', 'harnessRun', 'coverage', 'units', 'deepInvestigate', 'onChanged']);
+    expect(keys).toEqual(['status', 'cases', 'getCase', 'setConfig', 'control', 'review', 'harnessRun', 'coverage', 'units', 'deepInvestigate', 'followups', 'onChanged']);
+    // Part C: the read-only follow-up board.
+    expect(block).toContain("  followups:       ()        => ipcRenderer.invoke('autopilot:followups'),\n");
     // V2 §10.2: the three added lines, exactly.
     expect(block).toContain("  coverage:        ()        => ipcRenderer.invoke('autopilot:coverage'),\n");
     expect(block).toContain("  units:           (filter)  => ipcRenderer.invoke('autopilot:units', filter || {}),\n");

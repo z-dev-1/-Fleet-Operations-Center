@@ -365,3 +365,28 @@ describe('prune additions', () => {
     expect(cs.metaGet('fu_dm_hour:2026-12-27T10')).toBe(null);
   });
 });
+
+describe('Part C board reads: recentFollowUps and sentFollowUpCount', () => {
+  it('closed rows newest first since a time (open rows excluded); sent_seen + sent_dm counted from local midnight', () => {
+    const midnight = new Date(T);
+    midnight.setHours(0, 0, 0, 0);
+    const M = midnight.getTime();
+    const mk = (unit, fp, action) => up(spec({ fingerprint: fp, action: action || 'updateRequest' }), { unitId: unit }).followupId;
+    const before = mk('U1', 'fp_before');
+    const seen = mk('U2', 'fp_seen');
+    const dm = mk('U3', 'fp_dm', 'dealerQuestion');
+    const dis = mk('U4', 'fp_dis');
+    const open = mk('U5', 'fp_open');
+    cs.closeFollowUps([{ id: before, status: 'sent_seen', reason: 'our_note' }], { now: M - 60000 });
+    cs.closeFollowUps([{ id: seen, status: 'sent_seen', reason: 'our_note' }], { now: M + H });
+    expect(cs.markDelivered(dm, { at: M + 2 * H, channel: 'justme' })).toBe(true);
+    cs.closeFollowUps([{ id: dis, status: 'dismissed', reason: 'user' }], { now: M + 3 * H });
+    expect(cs.sentFollowUpCount(M)).toBe(2);
+    expect(cs.sentFollowUpCount(M - 2 * H)).toBe(3);
+    const recent = cs.recentFollowUps({ sinceMs: M - 2 * H, limit: 300 });
+    expect(recent.map((r) => r.followup_id)).toEqual([dis, dm, seen, before]);
+    expect(recent.map((r) => r.followup_id)).not.toContain(open);
+    expect(recent[0]).toMatchObject({ status: 'dismissed', close_reason: 'user', why: ['template rule x'] });
+    expect(cs.recentFollowUps({ sinceMs: M, limit: 2 }).map((r) => r.followup_id)).toEqual([dis, dm]);
+  });
+});

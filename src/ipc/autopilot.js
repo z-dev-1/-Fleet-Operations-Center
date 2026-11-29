@@ -9,6 +9,7 @@
  *                             steps, proposals, record, memory }
  *   autopilot:coverage      (no input) -> { ok, pass, reconcileOk, groups, queue, ai, sources } | { ok:true, enabled:false }
  *   autopilot:units         { coverage?, eligibility?, domicile?, scac?, q?, limit?, offset?, followUp? } -> { ok, total, items }
+ *   autopilot:followups     (no input) -> { ok, enabled, items, recent, gates, sentToday } (read-only, Part C)
  *   autopilot:deep-investigate { caseId } -> { ok:true, state:'QUEUED' } | { ok:false, code } (pushes autopilot:changed)
  *   autopilot:set-config    patch (plain object; writes.* -> LOCKED_V2)
  *   autopilot:control       { action: pause | resume | stop | run-now | enable-supervisor }
@@ -340,6 +341,13 @@ function registerAutopilotIPC(ctx, deps) {
     const v = validateCoverageInput(arg);
     if (!v.ok) return v;
     return ap.coverage();
+  });
+
+  // Part C (read-only): the follow-up board; same no-input rule as autopilot:coverage.
+  guard('autopilot:followups', (arg) => {
+    const v = validateCoverageInput(arg);
+    if (!v.ok) return v;
+    return ap.followUpBoard();
   });
 
   guard('autopilot:units', (arg) => {

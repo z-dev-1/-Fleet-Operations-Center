@@ -686,7 +686,7 @@ export function gateSentence(code) {
   return GATE_SENTENCES[code] || ('follow-up gate ' + String(code == null ? 'none' : code));
 }
 
-const FU_ACTION_LABELS = Object.freeze({
+export const FU_ACTION_LABELS = Object.freeze({
   updateRequest: 'Dealer request (Decisiv reply)',
   offsiteUpdate: 'Offsite Update (Relay comment)',
   updateRequestRelay: 'Update request (Relay comment)',
@@ -785,4 +785,501 @@ export function followUpModesText(status) {
   if (!c || !_obj(c.actions)) return '';
   const modes = Object.keys(c.actions).map((k) => k + ' ' + _str(_obj(c.actions[k]) ? c.actions[k].mode : c.actions[k]));
   return 'Follow-up modes: ' + modes.join(' · ') + (c.shadow ? ' (global shadow on)' : '');
+}
+
+// ── Part C: the Fleet Autopilot board (header, KPI tiles, tabs, cards, ⚙ drawer) ──
+
+export const TABS = Object.freeze([['needs', 'Needs You'], ['staged', 'Staged'], ['watching', 'Watching'], ['activity', 'Activity']]);
+export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText']);
+export const CARD_KINDS = Object.freeze({
+  dealerQuestion: { key: 'question', tag: '❓ Dealer asked us' },
+  updateRequest: { key: 'update', tag: '📨 Update request' },
+  updateRequestRelay: { key: 'update', tag: '📨 Update request' },
+  dtnaUpdateRequest: { key: 'update', tag: '📨 Update request' },
+  completeFlag: { key: 'release', tag: '✅ Release/Pickup' },
+  offsiteUpdate: { key: 'relay', tag: '📝 Relay update' },
+  proposalText: { key: 'proposal', tag: '📋 Proposal' },
+});
+export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
+export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
+export const STAGE_UNKNOWN = 'Stage unknown';
+export const SUB_FILTERS = Object.freeze({
+  dealer: 'Waiting on dealer', parts: 'Waiting on parts', ready: 'Ready / Release', sent: 'Sent today',
+});
+const WE_OWE = new Set(['WE_OWE_REPLY', 'WE_OWE_DECISION', 'WE_OWE_APPROVAL']);
+const OPEN_CARD = new Set(['pending', 'shadow']);
+const HOUR_MS = 3600000;
+const PARTS_TEXT = Object.freeze({ ordered: 'Parts ordered', backorder: 'Parts on backorder', arrived: 'Parts arrived', unconfirmed: 'Parts status unconfirmed' });
+const _cap = (s) => { const t = _str(s).trim(); return t ? t.charAt(0).toUpperCase() + t.slice(1) + (/[.!?]$/.test(t) ? '' : '.') : ''; };
+const _https = (u) => (/^https:\/\/[^\s]+$/i.test(_str(u)) ? _str(u) : '');
+const _pad2 = (n) => String(n).padStart(2, '0');
+function _fuCfg(status) { return status && _obj(status.config) && _obj(status.config.followUp) ? status.config.followUp : {}; }
+
+/** modePill(status) -> { label, tone, className }: Off / Shadow / Approval (+ ' · Paused'). */
+export function modePill(status) {
+  const s = status || {};
+  const fu = _obj(s.config) && _obj(s.config.followUp) ? s.config.followUp : null;
+  let label = 'Approval';
+  let tone = 'ok';
+  if (s.ok === false) { label = 'Unavailable'; tone = 'mute'; }
+  else if (!s.enabled || !fu || fu.enabled === false) { label = 'Off'; tone = 'mute'; }
+  else if (fu.shadow) { label = 'Shadow'; tone = 'info'; }
+  if (s.enabled && s.runState === 'paused') { label += ' · Paused'; tone = 'warn'; }
+  return { label, tone, className: 'ap-pill ap-pill--' + tone };
+}
+
+/** shortTime(ms, now) -> 'HH:MM' today, 'MM/DD HH:MM' otherwise, '—' without a time. */
+export function shortTime(ms, now) {
+  if (!Number.isFinite(ms)) return '—';
+  const d = new Date(ms);
+  const n = new Date(Number.isFinite(now) ? now : Date.now());
+  const hm = _pad2(d.getHours()) + ':' + _pad2(d.getMinutes());
+  return d.toDateString() === n.toDateString() ? hm : _md(ms) + ' ' + hm;
+}
+
+function _boardOk(b) { return !!(b && b.ok !== false && b.enabled !== false); }
+function _offsiteGates(b) { return _boardOk(b) ? _arr(b.gates).filter((g) => _obj(g) && g.gate !== 'NOT_OFFSITE') : []; }
+function _sum(g) { return g && _obj(g.summary) ? g.summary : null; }
+function _waitParts(s) { return !!s && (s.partsStatus === 'ordered' || s.partsStatus === 'backorder' || s.partsDelay === true); }
+function _stale(s, now, staleHours) { return !Number.isFinite(s.lastDealerUpdateAt) || now - s.lastDealerUpdateAt > (staleHours || 24) * HOUR_MS; }
+
+/** headerMeta(status, board, now) -> { lastRun, nextRun, watched } display strings. */
+export function headerMeta(status, board, now) {
+  const s = status || {};
+  const w = _obj(s.worker) ? s.worker : null;
+  const fu = _obj(s.followUp) ? s.followUp : {};
+  const down = Number.isFinite(fu.downEvaluated) ? fu.downEvaluated : null;
+  const off = _boardOk(board) ? _offsiteGates(board).length : null;
+  return {
+    lastRun: s.lastTick && Number.isFinite(s.lastTick.at) ? shortTime(s.lastTick.at, now) : '—',
+    nextRun: w && Number.isFinite(w.nextRunAt) ? shortTime(w.nextRunAt, now) : '—',
+    watched: (down == null ? '—' : down) + ' down / ' + (off == null ? '—' : off) + ' off-site',
+  };
+}
+
+function _byStagedDesc(a, b) { return (Number(b.staged_at) || 0) - (Number(a.staged_at) || 0); }
+
+/**
+ * needsYouEntries(board) -> [{ row, gate }]: units whose gate says we owe the dealer (the unit's latest
+ * dealerQuestion row, else a gate-only card), open dealerQuestion rows, then open completeFlag rows.
+ */
+export function needsYouEntries(board) {
+  if (!_boardOk(board)) return [];
+  const items = _arr(board.items).filter(_obj);
+  const all = items.concat(_arr(board.recent).filter(_obj));
+  const gateBy = new Map(_arr(board.gates).filter(_obj).map((g) => [_str(g.unit), g]));
+  const out = [];
+  const seen = new Set();
+  const latestQ = (u) => all.filter((r) => r.unit_id === u && r.action === 'dealerQuestion').sort(_byStagedDesc)[0] || null;
+  for (const g of _arr(board.gates)) {
+    if (!_obj(g) || !WE_OWE.has(g.gate)) continue;
+    const u = _str(g.unit);
+    seen.add(u);
+    out.push({ row: latestQ(u), gate: g });
+  }
+  for (const r of items) {
+    if (r.action !== 'dealerQuestion' || !OPEN_CARD.has(r.status) || seen.has(r.unit_id)) continue;
+    seen.add(r.unit_id);
+    out.push({ row: r, gate: gateBy.get(r.unit_id) || null });
+  }
+  for (const r of items) if (r.action === 'completeFlag' && OPEN_CARD.has(r.status)) out.push({ row: r, gate: gateBy.get(r.unit_id) || null });
+  return out;
+}
+
+/** stagedEntries(board) -> [{ row, gate }] open (pending, shadow) staged rows; pending first, then most days down. */
+export function stagedEntries(board) {
+  if (!_boardOk(board)) return [];
+  const gateBy = new Map(_arr(board.gates).filter(_obj).map((g) => [_str(g.unit), g]));
+  const dd = (r) => (_obj(r.facts) && Number.isFinite(r.facts.downtimeDays) ? r.facts.downtimeDays : -1);
+  return _arr(board.items).filter((r) => _obj(r) && STAGED_ACTIONS.includes(r.action) && OPEN_CARD.has(r.status))
+    .sort((a, b) => ((a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1)) || (dd(b) - dd(a)))
+    .map((r) => ({ row: r, gate: gateBy.get(r.unit_id) || null }));
+}
+
+/** watchMatches(gate, sub, now, staleHours) -> whether a Watching row passes the tile sub-filter. */
+export function watchMatches(g, sub, now, staleHours) {
+  const s = _sum(g);
+  if (!sub) return true;
+  if (!s) return false;
+  if (sub === 'parts') return _waitParts(s);
+  if (sub === 'ready') return s.stage === 'ready';
+  if (sub === 'dealer') return s.stage !== 'ready' && !_waitParts(s);
+  return true;
+}
+
+/** kpiTiles(board, status, now) -> [{ key, label, value, sub, tone, link:{ tab, sub? } }]; '—' while the board is unavailable. */
+export function kpiTiles(board, status, now) {
+  const t = Number.isFinite(now) ? now : Date.now();
+  const staleH = _fuCfg(status).staleHours;
+  const ok = _boardOk(board);
+  const v = (n) => (ok ? String(n) : '—');
+  const gates = _offsiteGates(board);
+  const needs = needsYouEntries(board);
+  const staged = stagedEntries(board);
+  const pending = staged.filter((e) => e.row.status === 'pending').length;
+  const dealer = gates.filter((g) => watchMatches(g, 'dealer', t, staleH));
+  const stale = dealer.filter((g) => _stale(_sum(g), t, staleH)).length;
+  const missed = dealer.filter((g) => _sum(g).etrMissed === true).length;
+  const parts = gates.filter((g) => watchMatches(g, 'parts', t, staleH));
+  const noEta = parts.filter((g) => !_sum(g).partsEta).length;
+  const flags = new Set(_arr(ok ? board.items : []).filter((r) => _obj(r) && r.action === 'completeFlag' && OPEN_CARD.has(r.status)).map((r) => r.unit_id));
+  const ready = new Set(gates.filter((g) => watchMatches(g, 'ready', t, staleH)).map((g) => _str(g.unit)).concat([...flags]));
+  const off = board && board.enabled === false;
+  const sub = (s) => (ok ? s : (off ? 'Follow-ups off' : 'Unavailable'));
+  return [
+    { key: 'needs', label: 'Needs You', value: v(needs.length), sub: sub('dealer questions and releases'), tone: 'red', link: { tab: 'needs' } },
+    { key: 'staged', label: 'Staged for approval', value: v(staged.length), sub: sub(pending + ' ready to approve'), tone: 'acc', link: { tab: 'staged' } },
+    { key: 'dealer', label: 'Waiting on dealer', value: v(dealer.length), sub: sub(stale + ' stale · ' + missed + ' ETR missed'), tone: 'org', link: { tab: 'watching', sub: 'dealer' } },
+    { key: 'parts', label: 'Waiting on parts', value: v(parts.length), sub: sub(noEta + ' with no ETA'), tone: 'ylw', link: { tab: 'watching', sub: 'parts' } },
+    { key: 'ready', label: 'Ready / Release', value: v(ready.size), sub: sub(flags.size + ' still Unavailable in AAP'), tone: 'grn', link: { tab: 'watching', sub: 'ready' } },
+    { key: 'sent', label: 'Sent today', value: v(Number.isFinite(board && board.sentToday) ? board.sentToday : 0), sub: sub('posted or sent as DM'), tone: 'pur', link: { tab: 'activity', sub: 'sent' } },
+  ];
+}
+
+/** matchesQuery(text, q) -> case-insensitive substring match; an empty q matches everything. */
+export function matchesQuery(text, q) {
+  const n = _str(q).trim().toLowerCase();
+  return !n || _str(text).toLowerCase().includes(n);
+}
+
+function _dealerText(f) {
+  const loc = [_str(f.dealerCity), _str(f.dealerState)].filter(Boolean).join(', ');
+  return _str(f.dealerName) ? _str(f.dealerName) + (loc ? ' (' + loc + ')' : '') : 'Dealer unknown';
+}
+function _daysDown(f) { return Number.isFinite(f.downtimeDays) ? Math.floor(f.downtimeDays) + ' days down' : ''; }
+function _etrText(f) { const e = _md(f.etr); return e ? 'ETR ' + e + (f.etrMissed ? ' (missed)' : '') : 'No ETR'; }
+function _partsText(f) {
+  const p = PARTS_TEXT[f.partsStatus] || (f.partsDelay ? 'Parts delay' : '');
+  if (!p) return '';
+  const eta = _md(f.partsEta);
+  return p + (f.partsStatus === 'ordered' || f.partsStatus === 'backorder' || f.partsDelay ? (eta ? ' · ETA ' + eta : ' · no ETA') : '');
+}
+
+/**
+ * watchGroups(board, { sub, q, now, staleHours }) -> [{ label, rows }] every tracked off-site unit grouped by
+ * stage (CHECKED IN → READY, then Stage unknown). A row: { unit, dealer, component, daysDown, etr, parts, line, stale, caseId }.
+ */
+export function watchGroups(board, opts) {
+  const o = opts || {};
+  const now = Number.isFinite(o.now) ? o.now : Date.now();
+  const groups = new Map();
+  for (const g of _offsiteGates(board)) {
+    if (!watchMatches(g, o.sub, now, o.staleHours)) continue;
+    const s = _sum(g) || {};
+    const row = {
+      unit: _str(g.unit), dealer: s.dealerName ? _dealerText(s) : '', component: _str(s.component), daysDown: _daysDown(s),
+      etr: s.stage ? _etrText(s) : '', etrMissed: s.etrMissed === true, parts: _partsText(s), caseId: _str(g.caseId),
+      stale: !!_sum(g) && s.stage !== 'ready' && _stale(s, now, o.staleHours),
+      line: watchLine(g, s) || (WE_OWE.has(g.gate) ? '❗ ' + _cap(gateSentence(g.gate))
+        : (!g.gate && ['stage', 'proposal', 'flag'].includes(g.decision) ? '📨 A follow-up is staged for approval.' : _cap(gateSentence(g.gate || 'NOTHING_DUE')))),
+    };
+    if (!matchesQuery([row.unit, s.dealerName, row.component].join(' '), o.q)) continue;
+    const label = s.stageLabel && STAGE_ORDER.includes(s.stageLabel) ? s.stageLabel : STAGE_UNKNOWN;
+    if (!groups.has(label)) groups.set(label, []);
+    groups.get(label).push(row);
+  }
+  const order = STAGE_ORDER.concat([STAGE_UNKNOWN]);
+  return order.filter((l) => groups.has(l)).map((label) => ({
+    label, rows: groups.get(label).sort((a, b) => (parseInt(b.daysDown, 10) || 0) - (parseInt(a.daysDown, 10) || 0) || a.unit.localeCompare(b.unit)),
+  }));
+}
+
+const CLOSE_REASONS = Object.freeze({
+  our_note: 'we posted it; seen in the thread', offsite_update: 'the dealer posted a newer update', pending_expiry: 'not approved in time',
+  changed: 'the facts changed; a newer item replaces it', superseded_by_newer_question: 'the dealer asked a newer question',
+  ai_skip: 'the AI review said skip', dm_failed: 'the DM could not be delivered', not_down: 'the unit is back in service',
+  episode_changed: 'a new work request started', disabled: 'follow-ups were turned off', user: 'dismissed by you', justme: 'delivered to your Just Me DM',
+});
+const ACTIVITY_VERBS = Object.freeze({
+  sent_seen: ['Sent', 'ok'], sent_dm: ['DM sent', 'ok'], dismissed: ['Dismissed', 'mute'], superseded: ['Superseded', 'mute'],
+  expired: ['Expired', 'warn'], skipped: ['Skipped', 'mute'], closed: ['Closed', 'mute'],
+});
+function _closeWhy(r) {
+  const cr = _str(r.close_reason);
+  if (r.status === 'skipped' && r.judge_reason) return _cap('AI review: ' + _str(r.judge_reason));
+  if (r.status === 'sent_dm') return _cap(CLOSE_REASONS.justme);
+  if (r.status === 'dismissed' && cr && cr !== 'user') return _cap('Dismissed by you — note: ' + cr);
+  if (GATE_SENTENCES[cr]) return _cap(GATE_SENTENCES[cr]);
+  return _cap(CLOSE_REASONS[cr] || cr.replace(/_/g, ' '));
+}
+
+/**
+ * activityRows(board, { sub, q, now }) -> [{ at, time, unit, verb, tone, what, why }] newest first: closed follow-up
+ * rows (sent, DM sent, dismissed, superseded, expired, skipped, closed) and the units the last pass skipped.
+ */
+export function activityRows(board, opts) {
+  const o = opts || {};
+  if (!_boardOk(board)) return [];
+  const out = [];
+  for (const r of _arr(board.recent)) {
+    if (!_obj(r)) continue;
+    const v = ACTIVITY_VERBS[r.status] || [_cap(r.status).replace(/\.$/, ''), 'mute'];
+    const f = _obj(r.facts) ? r.facts : {};
+    out.push({ at: Number(r.closed_at) || 0, unit: _str(r.unit_id), verb: v[0], tone: v[1], what: FU_ACTION_LABELS[r.action] || _str(r.action),
+      why: _closeWhy(r), search: [r.unit_id, f.dealerName, f.component].join(' '), sent: r.status === 'sent_seen' || r.status === 'sent_dm' });
+  }
+  if (o.sub !== 'sent') {
+    for (const g of _offsiteGates(board)) {
+      if (g.decision !== 'none' && g.decision !== 'watch') continue;
+      if (WE_OWE.has(g.gate)) continue;
+      const s = _sum(g) || {};
+      out.push({ at: Number(g.at) || 0, unit: _str(g.unit), verb: g.decision === 'watch' ? 'Watching' : 'Skipped', tone: 'mute', what: 'Follow-up check',
+        why: watchLine(g, s) || _cap(gateSentence(g.gate || 'NOTHING_DUE')), search: [g.unit, s.dealerName, s.component].join(' '), sent: false });
+    }
+  }
+  return out.filter((x) => (o.sub === 'sent' ? x.sent : true) && matchesQuery(x.search, o.q))
+    .sort((a, b) => b.at - a.at || a.unit.localeCompare(b.unit))
+    .map((x) => Object.assign(x, { time: shortTime(x.at, o.now) }));
+}
+
+const RULE_WHY = Object.freeze({
+  2: () => 'The dealer\'s promised update is overdue.',
+  conflict: () => 'Sources disagree on the repair status, so the dealer is asked to confirm.',
+  3: () => 'The ETR has passed.',
+  4: () => 'The ETR is close; the dealer is asked to confirm it is still on track.',
+  5: (c) => 'No dealer check-in for ' + (c.farEtrCheckInDays || 2) + ' business days while the ETR is still far off.',
+  '5b': () => 'The repair looks at risk (parts, ETR slips or a stalled stage).',
+  7: (c) => 'No dealer update in ' + (c.staleHours || 24) + ' h and no ETR on file.',
+});
+/** whySentence(why, cfg) -> one plain "Why this" sentence for a stored why_json entry. */
+export function whySentence(w, cfg) {
+  const s = _str(w).trim();
+  const c = cfg || {};
+  let m;
+  if ((m = /^template rule (\S+)$/.exec(s))) return RULE_WHY[m[1]] ? RULE_WHY[m[1]](c) : 'Follow-up rule ' + m[1] + '.';
+  if ((m = /^ETR (\d{4}-\d{2}-\d{2}) passed$/.exec(s))) return 'The ETR ' + _md(m[1]) + ' passed.';
+  if ((m = /^last dealer update (.+)$/.exec(s))) return 'Last dealer update ' + m[1] + '.';
+  if ((m = /^commitment due (.+)$/.exec(s))) return 'The dealer said they would update by ' + m[1] + '.';
+  if (s === 'canonical reply_to_vendor') return 'The dealer is waiting on a reply from us.';
+  if (s === 'canonical decision_required') return 'The dealer needs a decision from us.';
+  if (s === 'canonical awaiting_reply') return 'A reply from us is still pending.';
+  if (s === 'dealer note asks us') return 'The dealer\'s latest note asks us a question.';
+  if (s === 'repair complete') return 'The dealer or AAP reports the repair complete, but AAP still shows the unit Unavailable.';
+  if ((m = /^new off-site (.+)$/.exec(s))) return 'New off-site ' + m[1].replace(/\betr\b/gi, 'ETR') + ' to record in Relay.';
+  return _cap(s);
+}
+
+/** recipientLabel(action, row, cfg) -> the suggested recipient (a channel / tier label; rows carry no named contact). */
+export function recipientLabel(action, r, cfg) {
+  const c = cfg || {};
+  if (action === 'updateRequest') {
+    if (!(r && r.escalate === true)) return 'Dealer (Decisiv thread)';
+    const why = r.escalate_reason === 'call_attempts' ? 'calls went unanswered'
+      : (r.escalate_reason === 'no_update_3d' ? 'no update in ' + (c.escalateNoUpdateDays || 3) + ' days' : _str(r.escalate_reason).replace(/_/g, ' '));
+    return 'Dealer (Decisiv thread) + escalation: ' + why;
+  }
+  return ({
+    dtnaUpdateRequest: 'Dealer (DTNA case)', updateRequestRelay: 'Relay WR comment', offsiteUpdate: 'Relay WR comment',
+    dealerQuestion: 'You (Just Me DM)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no send path)',
+  })[action] || '';
+}
+
+/** sourceLinks(facts, ref, fleetRow) -> [{ label, url }]; url is '' for a text-only reference, else an https link. */
+export function sourceLinks(f, ref, fleetRow) {
+  const facts = _obj(f) ? f : {};
+  const rf = _obj(ref) ? ref : {};
+  const fr = _obj(fleetRow) ? fleetRow : {};
+  const out = [];
+  const du = _https(facts.refUrl) || _https(rf.refUrl);
+  if (du) out.push({ label: 'Decisiv case ↗', url: du });
+  const su = _https(fr.serviceUrl);
+  if (su) out.push({ label: 'AAP WR ↗', url: su });
+  else if (_str(fr.workRequestId)) out.push({ label: 'Relay WR ' + _str(fr.workRequestId), url: '' });
+  const dn = _str(facts.dtnaCaseNo || rf.dtnaCaseNo);
+  if (/^\d{1,12}$/.test(dn)) out.push({ label: 'DTNA case ' + dn, url: '' });
+  return out;
+}
+
+/**
+ * dmPreviewText(row) -> the Just Me DM a dealerQuestion row becomes (twin of followup_assist _dmText without the
+ * self-mention; the question itself is read from the dealer thread when the DM is sent, so a placeholder stands in).
+ */
+export function dmPreviewText(row) {
+  const r = _obj(row) ? row : {};
+  const f = _obj(r.facts) ? r.facts : {};
+  const at = Number(r.note_at);
+  const asked = Number.isFinite(at) && at > 0 ? ' (' + _md(at) + ' ' + _pad2(new Date(at).getHours()) + ':' + _pad2(new Date(at).getMinutes()) + ')' : '';
+  const lines = [
+    '❓ *' + (_str(f.unit) || _str(r.unit_id)) + '* · ' + (_str(f.dealerName) || 'Dealer') + ' asked' + asked + ': "‹question from the dealer thread›"',
+    'CONTEXT: ' + (_str(f.stageLabel) || 'STAGE UNKNOWN') + ' · ETR ' + (_md(f.etr) || 'NONE') + ' · PARTS ' + (_str(f.partsStatus) || '—')
+      + (Number.isFinite(f.downtimeDays) ? ' · DOWN ' + f.downtimeDays + ' DAYS' : ''),
+  ];
+  if (_https(f.refUrl)) lines.push('Decisiv ↗');
+  lines.push('_Nothing was sent to the dealer._');
+  return lines.join('\n');
+}
+
+/** offsiteSummaryText(facts) -> the off-site facts an Offsite Update records (the comment itself is drafted when opened). */
+export function offsiteSummaryText(f) {
+  const x = _obj(f) ? f : {};
+  const asOf = _md(x.stageAsOf);
+  const lines = ['STAGE: ' + (_str(x.stageLabel) || 'UNKNOWN') + (asOf ? ' AS OF ' + asOf : ''), 'ETR: ' + (_md(x.etr) ? _md(x.etr) + (x.etrMissed ? ' (MISSED)' : '') : 'NONE')];
+  const p = _partsText(x);
+  if (p) lines.push('PARTS: ' + p.toUpperCase());
+  if (_str(x.dealerName)) lines.push('DEALER: ' + _dealerText(x).toUpperCase());
+  return lines.join('\n');
+}
+
+function _detailRows(r, g) {
+  const rows = [];
+  const v = (x) => (x == null || x === '' ? '—' : (typeof x === 'object' ? JSON.stringify(x) : String(x)));
+  if (r) {
+    rows.push(['Status', v(r.status)], ['Action', v(r.action)], ['Template', v(r.template)], ['Gate', v(r.gate)], ['Follow-up id', v(r.followup_id)],
+      ['Fingerprint', v(r.fingerprint)], ['Staged', formatTime(r.staged_at)], ['Updated', formatTime(r.updated_at)],
+      ['Asks', _arr(r.asks).map((a) => (_obj(a) ? _str(a.key) : _str(a))).join(', ') || '—'],
+      ['Confirm asks', _arr(r.confirmAsks).map((a) => (_obj(a) ? _str(a.text) : _str(a))).join(' | ') || '—'],
+      ['Commitment', v(r.commitment)], ['Case', v(r.case_id)]);
+  }
+  if (g) rows.push(['Last check', formatTime(g.at)], ['Decision (last check)', v(g.decision)], ['Gate (last check)', v(g.gate)], ['Gate detail', v(g.gateDetail)]);
+  const f = r && _obj(r.facts) ? r.facts : (_sum(g) || {});
+  for (const k of Object.keys(f)) rows.push(['facts.' + k, v(f[k])]);
+  return rows;
+}
+
+/**
+ * cardModel(row, gate, { cfg, fleetRow, now }) -> the card view model (Part C). row may be null (a gate-only
+ * "dealer asked us" card built from the last pass summary). preview: the refMode the view renders the template text
+ * with (same sendOpts as the modal); text: the ready text for the other kinds.
+ */
+export function cardModel(row, gate, opts) {
+  const o = opts || {};
+  const cfg = o.cfg || {};
+  const r = _obj(row) ? row : null;
+  const g = _obj(gate) ? gate : null;
+  const m = r ? followUpItems([r])[0] : null;
+  const action = r ? _str(r.action) : 'dealerQuestion';
+  const f = r && _obj(r.facts) ? r.facts : (_sum(g) || {});
+  const unit = _str((r && r.unit_id) || (g && g.unit) || f.unit);
+  const status = r ? _str(r.status) : 'open';
+  const shadow = status === 'shadow';
+  const tags = [];
+  if (action === 'dtnaUpdateRequest') tags.push({ label: 'DTNA POST', tone: 'info' });
+  const n = r && Number.isInteger(r.repeat_n) ? r.repeat_n : 0;
+  if (n >= 2) tags.push({ label: n === 2 ? '2ND REQUEST' : (n === 3 ? '3RD REQUEST' : '4TH+ REQUEST'), tone: 'warn' });
+  if (action === 'completeFlag') tags.push({ label: '⚠ STILL UNAVAILABLE IN AAP', tone: 'bad' });
+  if (r && r.escalate === true) tags.push({ label: 'ESCALATION', tone: 'bad' });
+  if (f.etrMissed === true && action !== 'completeFlag') tags.push({ label: 'ETR MISSED', tone: 'warn' });
+  if (r && action === 'dealerQuestion' && status === 'sent_dm') tags.push({ label: 'DM SENT', tone: 'mute' });
+  if (shadow) tags.push({ label: 'SHADOW', tone: 'mute' });
+
+  let text = '';
+  let textLabel = 'Message, as it will be posted';
+  const preview = m ? m.preview : null;
+  if (action === 'proposalText') textLabel = 'Proposal text (copy it into the portal or a call)';
+  else if (action === 'completeFlag') { text = completeFlagText(r); textLabel = 'Flag'; }
+  else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
+  else if (action === 'offsiteUpdate') { text = offsiteSummaryText(f); textLabel = 'Drafted when you open the Relay comment · facts it records'; }
+
+  const why = [];
+  const add = (s) => { if (s && !why.includes(s)) why.push(s); };
+  const rawWhy = r ? _arr(r.why).map(_str) : [];
+  // "ETR <date> passed" already says what rule 3 says.
+  const etrPassed = rawWhy.some((w) => /^ETR \d{4}-\d{2}-\d{2} passed$/.test(w));
+  for (const w of rawWhy) if (!(etrPassed && w === 'template rule 3')) add(whySentence(w, cfg));
+  if (n >= 2) add('Asked ' + n + ' times; last asked ' + (_md(r.last_asked_at) || 'earlier') + '.');
+  if (r && r.judge_decision) add('AI review: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') + '.');
+  if (g && WE_OWE.has(g.gate)) add(_cap(gateSentence(g.gate)));
+  if (!why.length) add(_cap(gateSentence((g && g.gate) || 'NOTHING_DUE')));
+
+  const ref = r && _obj(r.ref) ? r.ref : {};
+  const sum = _sum(g) || {};
+  const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false };
+  const caseId = _str((r && r.case_id) || (g && g.caseId));
+  buttons.answer = action === 'dealerQuestion';
+  buttons.openCase = !!caseId;
+  return {
+    id: m ? m.id : 'gate:' + unit, unit, action, kind: CARD_KINDS[action] || { key: 'update', tag: _str(action) }, tags, status, shadow,
+    dealer: _dealerText(f), component: _str(f.component), daysDown: _daysDown(f), recipient: recipientLabel(action, r, cfg),
+    staged: r && Number.isFinite(r.staged_at) ? 'staged ' + shortTime(r.staged_at, o.now) : '',
+    preview, template: m ? m.template : '', text, textLabel, why, sources: sourceLinks(f, ref, o.fleetRow), buttons, caseId,
+    refMode: _str(ref.refMode || sum.refMode), dtnaCaseId: _str(ref.dtnaCaseId || sum.dtnaCaseId),
+    label: m ? m.label : '', item: m, search: [unit, f.dealerName, f.component].join(' '),
+    details: () => _detailRows(r, g),
+  };
+}
+
+// ⚙ drawer: [key, label, unit, help]. intervalMin writes intervalMs (minutes × 60000).
+export const SETTINGS_RULES = Object.freeze([
+  ['intervalMin', 'Run every', 'min', 'How often Autopilot checks the fleet.'],
+  ['staleHours', 'Stale after', 'hours', 'No dealer update for this long counts as stale.'],
+  ['escalateNoUpdateDays', 'Escalate after', 'days', 'With no update for this long, the escalation contacts are added.'],
+  ['ourAskCooldownHours', 'Cooldown between asks', 'hours', 'Minimum time between two of our requests to the same dealer.'],
+  ['maxAsks', 'Max asks per message', 'asks', 'How many NEED lines one message can carry.'],
+  ['farEtrCheckInDays', 'Far-ETR check-in', 'business days', 'Check in this often while the ETR is still far off.'],
+  ['commitmentGraceHours', 'Commitment grace', 'hours', 'Extra time after the dealer\'s promised update before we follow up.'],
+]);
+export const MODE_SEGMENTS = Object.freeze([['off', 'Off'], ['shadow', 'Shadow'], ['approval', 'Approve'], ['auto', 'Auto']]);
+export const WEEKDAYS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
+
+/** settingsRange(key, followUpMeta) -> { min, max } from main's ranges, or null. */
+export function settingsRange(key, meta) {
+  const m = _obj(meta) ? meta : {};
+  if (key === 'intervalMin') {
+    const r = _obj(m.intervalMs) ? m.intervalMs : null;
+    return r ? { min: Math.max(1, Math.ceil(r.min / 60000)), max: Math.floor(r.max / 60000) } : null;
+  }
+  const r = _obj(m.ranges) && _obj(m.ranges[key]) ? m.ranges[key] : null;
+  return r ? { min: r.min, max: r.max } : null;
+}
+
+/** settingsValue(key, status) -> the stored value shown in the field. */
+export function settingsValue(key, status) {
+  const c = status && _obj(status.config) ? status.config : {};
+  if (key === 'intervalMin') return Number.isFinite(c.intervalMs) ? Math.round(c.intervalMs / 60000) : null;
+  const fu = _fuCfg(status);
+  return Number.isFinite(fu[key]) ? fu[key] : null;
+}
+
+/** settingsPatch(key, raw, followUpMeta) -> { ok:true, patch } | { ok:false, error }: whole numbers in main's range only. */
+export function settingsPatch(key, raw, meta) {
+  const r = settingsRange(key, meta);
+  if (!r) return { ok: false, error: 'This setting is not available.' };
+  const s = _str(raw).trim();
+  const err = { ok: false, error: 'Enter a whole number from ' + r.min + ' to ' + r.max + '.' };
+  if (!/^\d+$/.test(s)) return err;
+  const n = parseInt(s, 10);
+  if (n < r.min || n > r.max) return err;
+  return { ok: true, patch: key === 'intervalMin' ? { intervalMs: n * 60000 } : { followUp: { [key]: n } } };
+}
+
+/** businessHoursPatch(current, change) -> { ok:true, patch } with the full businessHours object | { ok:false, error }. */
+export function businessHoursPatch(cur, change) {
+  const b = Object.assign({ enabled: false, start: 7, end: 18, days: [1, 2, 3, 4, 5] }, _obj(cur) ? cur : {}, _obj(change) ? change : {});
+  const start = Number(b.start);
+  const end = Number(b.end);
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > 23 || !(start < end)) return { ok: false, error: 'Start must be before end (hours 0–23).' };
+  const days = [...new Set(_arr(b.days).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6))].sort((x, y) => x - y);
+  if (!days.length) return { ok: false, error: 'Pick at least one day.' };
+  return { ok: true, patch: { followUp: { businessHours: { enabled: b.enabled === true, start, end, days } } } };
+}
+
+/** actionModeRows(status) -> [{ action, label, mode, segments:[{ mode, label, locked, title }] }] (lock list from main). */
+export function actionModeRows(status) {
+  const s = status || {};
+  const meta = _obj(s.followUpMeta) ? s.followUpMeta : {};
+  const fu = _fuCfg(s);
+  const acts = _obj(fu.actions) ? fu.actions : {};
+  const list = _arr(meta.actions).length ? _arr(meta.actions) : Object.keys(acts);
+  const locked = new Set(_arr(meta.autoLocked));
+  return list.map((a) => ({
+    action: _str(a), label: FU_ACTION_LABELS[a] || _str(a), mode: _obj(acts[a]) ? _str(acts[a].mode) : '',
+    segments: MODE_SEGMENTS.map(([mode, label]) => {
+      const lk = mode === 'auto' && locked.has(a);
+      return { mode, label: lk ? label + ' 🔒' : label, locked: lk, title: lk ? AUTO_LOCKED_TITLE : '' };
+    }),
+  }));
+}
+
+/** saveErrorText(result) -> the inline message for a failed set-config (a locked Auto -> 'Auto-send not enabled yet'). */
+export function saveErrorText(res) {
+  const r = res || {};
+  if (r.code === 'LOCKED_V2' && /\.mode$/.test(_str(r.field))) return AUTO_LOCKED_TITLE;
+  return codeMessage(r.code) + (r.field ? ' (' + _str(r.field) + ')' : '');
+}
+
+/** justMeText(status) -> the read-only Just Me DM channel line. */
+export function justMeText(status) {
+  const ch = status && _obj(status.followUp) && _obj(status.followUp.justMeChannel) ? status.followUp.justMeChannel : null;
+  if (!ch || (!ch.name && !ch.id)) return 'Not detected yet';
+  return (ch.name ? '#' + _str(ch.name) : '') + (ch.id ? (ch.name ? ' · ' : '') + _str(ch.id) : '') + (Number.isFinite(ch.at) ? ' · seen ' + formatTime(ch.at) : '');
 }

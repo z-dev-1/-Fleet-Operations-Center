@@ -7,8 +7,12 @@
  * .ap- prefix, so no shared CSS file changes. Status is polled every 15 s only while the view
  * is visible and refreshed on 'autopilot:changed'.
  *
- * Sections: Overview, Coverage (V2), Cases, Units (V2), Case drawer (V2: trace, record, proposals,
- * Deep investigate), Controls, Diagnostics. Every data value is set with
+ * Layout (phase 2 Part C): header (mode pill, last / next run, watched count, Pause, Run now, ⚙),
+ * banners, KPI tiles, tabs Needs You · Staged · Watching · Activity with a search box, follow-up
+ * cards, the case drawer (V2: trace, record, proposals, Deep investigate, review) and the ⚙
+ * settings drawer (master switch, per-action modes, rules, message style, scope, Just Me DM,
+ * Advanced: the former Controls and Diagnostics). The cases list and the coverage / units tables
+ * live in collapsible sections of the Watching tab. Every data value is set with
  * textContent / setAttribute; the view never assigns innerHTML (the shell is built node by node).
  */
 import defaultBus from '../bus.js';
@@ -28,49 +32,165 @@ const DTNA_CASE_ID_RE = /^500[A-Za-z0-9]{15}$/;
 const POLL_MS = 15000;
 const PAGE = 50;
 
+// Theme tokens only (fleet.css --bg/--panel/--card/--el/--bdr/--txt/--txt2/--acc/--grn/--red/--org/--ylw/--pur and
+// the --redd/--grnd/--orgd/--purd/--adim tints), so every theme applies. Transitions only; no animation.
 const CSS = `
-.ap-root { flex-direction: column; gap: 12px; padding: 14px 18px; overflow: auto; height: 100%; box-sizing: border-box; color: var(--txt, #e6edf3); }
-.ap-head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.ap-title { font-size: 16px; font-weight: 600; }
-.ap-banner { padding: 8px 12px; border-radius: 6px; font-size: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.ap-banner--info { background: rgba(88,166,255,.12); border: 1px solid rgba(88,166,255,.35); }
-.ap-banner--warn { background: rgba(210,153,34,.12); border: 1px solid rgba(210,153,34,.4); }
-.ap-banner--bad { background: rgba(248,81,73,.12); border: 1px solid rgba(248,81,73,.4); }
-.ap-section { border: 1px solid var(--border, #30363d); border-radius: 8px; padding: 10px 12px; }
+.ap-root { flex-direction: column; gap: 12px; padding: 14px 18px 24px; overflow: auto; height: 100%; box-sizing: border-box; color: var(--txt); background: var(--bg); font-size: 13px; }
+.ap-head { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 10px 14px; background: var(--panel); border: 1px solid var(--bdr); border-radius: 10px; }
+.ap-head-main { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ap-title { font-size: 17px; font-weight: 650; letter-spacing: .2px; }
+.ap-pill { display: inline-flex; align-items: center; padding: 2px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid var(--bdr); }
+.ap-pill--ok { color: var(--grn); background: var(--grnd); border-color: color-mix(in srgb, var(--grn) 40%, transparent); }
+.ap-pill--info { color: var(--acc); background: var(--adim); border-color: color-mix(in srgb, var(--acc) 40%, transparent); }
+.ap-pill--warn { color: var(--org); background: var(--orgd); border-color: color-mix(in srgb, var(--org) 40%, transparent); }
+.ap-pill--mute { color: var(--txt2); background: var(--el); }
+.ap-meta { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--txt2); }
+.ap-meta b { color: var(--txt); font-weight: 600; margin-left: 4px; }
+.ap-head-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.ap-banners { display: flex; flex-direction: column; gap: 6px; }
+.ap-banners:empty { display: none; }
+.ap-banner { padding: 7px 12px; border-radius: 8px; font-size: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border: 1px solid var(--bdr); }
+.ap-banner--info { background: var(--adim); border-color: color-mix(in srgb, var(--acc) 35%, transparent); color: var(--txt); }
+.ap-banner--warn { background: var(--orgd); border-color: color-mix(in srgb, var(--org) 40%, transparent); }
+.ap-banner--bad { background: var(--redd); border-color: color-mix(in srgb, var(--red) 40%, transparent); }
+.ap-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.ap-kpi { position: relative; text-align: left; padding: 10px 12px 10px 14px; border-radius: 10px; background: var(--card); border: 1px solid var(--bdr); color: var(--txt); cursor: pointer; font: inherit; transition: border-color .15s, background .15s; overflow: hidden; }
+.ap-kpi::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--kpi, var(--acc)); }
+.ap-kpi:hover { border-color: var(--kpi, var(--acc)); }
+.ap-kpi[aria-current="true"] { border-color: var(--kpi, var(--acc)); background: var(--el); }
+.ap-kpi-val { font-size: 24px; font-weight: 700; line-height: 1.1; color: var(--kpi, var(--txt)); }
+.ap-kpi-lbl { font-size: 12px; font-weight: 600; margin-top: 2px; }
+.ap-kpi-sub { font-size: 11px; color: var(--txt2); margin-top: 2px; }
+.ap-kpi--red { --kpi: var(--red); } .ap-kpi--acc { --kpi: var(--acc); } .ap-kpi--org { --kpi: var(--org); }
+.ap-kpi--ylw { --kpi: var(--ylw); } .ap-kpi--grn { --kpi: var(--grn); } .ap-kpi--pur { --kpi: var(--pur); }
+.ap-tabbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; border-bottom: 1px solid var(--bdr); padding-bottom: 0; }
+.ap-tabs { display: flex; gap: 2px; }
+.ap-tab { font: inherit; font-size: 13px; font-weight: 600; color: var(--txt2); background: transparent; border: 0; border-bottom: 2px solid transparent; padding: 8px 12px; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+.ap-tab:hover { color: var(--txt); }
+.ap-tab[aria-selected="true"] { color: var(--txt); border-bottom-color: var(--acc); }
+.ap-count { font-size: 11px; font-weight: 600; padding: 0 6px; border-radius: 999px; background: var(--el); color: var(--txt2); }
+.ap-tab[aria-selected="true"] .ap-count { background: var(--adim); color: var(--acc); }
+.ap-search { margin-left: auto; min-width: 240px; font: inherit; font-size: 12.5px; padding: 6px 10px; border-radius: 8px; border: 1px solid var(--bdr); background: var(--panel); color: var(--txt); }
+.ap-chip { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; padding: 2px 4px 2px 10px; border-radius: 999px; background: var(--adim); color: var(--acc); border: 1px solid color-mix(in srgb, var(--acc) 35%, transparent); }
+.ap-chip button { font: inherit; border: 0; background: transparent; color: inherit; cursor: pointer; padding: 0 6px; }
+.ap-panel { display: flex; flex-direction: column; gap: 10px; }
+.ap-empty { padding: 26px 14px; text-align: center; color: var(--txt2); border: 1px dashed var(--bdr); border-radius: 10px; font-size: 12.5px; }
+.ap-card { background: var(--card); border: 1px solid var(--bdr); border-left: 4px solid var(--kind, var(--acc)); border-radius: 10px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.ap-card--question { --kind: var(--red); } .ap-card--update { --kind: var(--acc); } .ap-card--release { --kind: var(--grn); }
+.ap-card--relay { --kind: var(--pur); } .ap-card--proposal { --kind: var(--org); }
+.ap-card-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ap-kind { font-size: 11px; font-weight: 700; letter-spacing: .3px; text-transform: uppercase; color: var(--kind); background: color-mix(in srgb, var(--kind) 14%, transparent); padding: 2px 8px; border-radius: 6px; }
+.ap-tag { font-size: 10.5px; font-weight: 700; letter-spacing: .3px; padding: 2px 7px; border-radius: 6px; border: 1px solid var(--bdr); color: var(--txt2); }
+.ap-tag--info { color: var(--acc); border-color: color-mix(in srgb, var(--acc) 40%, transparent); }
+.ap-tag--warn { color: var(--org); border-color: color-mix(in srgb, var(--org) 45%, transparent); background: var(--orgd); }
+.ap-tag--bad { color: var(--red); border-color: color-mix(in srgb, var(--red) 45%, transparent); background: var(--redd); }
+.ap-card-time { margin-left: auto; font-size: 11px; color: var(--txt2); }
+.ap-card-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.ap-card-unit { font-size: 15px; font-weight: 700; }
+.ap-card-facts { display: flex; gap: 6px 14px; flex-wrap: wrap; font-size: 12px; color: var(--txt2); }
+.ap-card-facts span + span::before { content: '·'; margin-right: 14px; margin-left: -8px; color: var(--bdr); }
+.ap-card-to { font-size: 12px; color: var(--txt2); }
+.ap-card-to b { color: var(--txt); font-weight: 600; }
+.ap-text-lbl { font-size: 11px; font-weight: 600; color: var(--txt2); text-transform: uppercase; letter-spacing: .3px; }
+.ap-card-text { margin: 0; padding: 10px 12px; background: var(--bg); border: 1px solid var(--bdr); border-radius: 8px; font-family: 'Cascadia Mono', Consolas, ui-monospace, monospace; font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: var(--txt); }
+.ap-why-title { font-size: 11px; font-weight: 600; color: var(--txt2); text-transform: uppercase; letter-spacing: .3px; }
+.ap-why { margin: 0; padding-left: 18px; font-size: 12.5px; display: flex; flex-direction: column; gap: 2px; }
+.ap-sources { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--txt2); }
+.ap-link { font: inherit; font-size: 12px; border: 0; background: transparent; color: var(--acc); cursor: pointer; padding: 0; text-decoration: underline; text-underline-offset: 2px; }
+.ap-ref { font-size: 12px; color: var(--txt); padding: 1px 6px; border-radius: 5px; background: var(--el); }
+.ap-card-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding-top: 8px; border-top: 1px solid var(--bdr); }
+.ap-card-actions .ap-spacer { flex: 1; }
+.ap-details { display: grid; grid-template-columns: max-content 1fr; gap: 3px 14px; font-size: 11.5px; padding: 8px 10px; background: var(--panel); border: 1px solid var(--bdr); border-radius: 8px; }
+.ap-details > div:nth-child(odd) { color: var(--txt2); }
+.ap-details > div { word-break: break-word; }
+.ap-group { display: flex; flex-direction: column; border: 1px solid var(--bdr); border-radius: 10px; overflow: hidden; background: var(--card); }
+.ap-group-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--bdr); font-size: 12px; font-weight: 700; letter-spacing: .4px; }
+.ap-wrow { display: grid; grid-template-columns: 300px minmax(220px, 1fr) auto; gap: 12px; align-items: center; padding: 8px 12px; border-top: 1px solid var(--bdr); font-size: 12.5px; }
+.ap-group-head + .ap-wrow { border-top: 0; }
+.ap-wrow-unit b { font-size: 13px; }
+.ap-wrow-sub { font-size: 11.5px; color: var(--txt2); }
+.ap-wrow-chips { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.ap-mini { font-size: 11px; padding: 1px 7px; border-radius: 6px; background: var(--el); color: var(--txt2); white-space: nowrap; }
+.ap-mini--warn { color: var(--org); background: var(--orgd); }
+.ap-mini--bad { color: var(--red); background: var(--redd); }
+.ap-arow { display: grid; grid-template-columns: 82px 96px 90px minmax(160px, 1fr) minmax(200px, 2fr); gap: 10px; align-items: baseline; padding: 7px 12px; border-top: 1px solid var(--bdr); font-size: 12.5px; }
+.ap-arow:first-child { border-top: 0; }
+.ap-arow-time { color: var(--txt2); font-size: 11.5px; }
+.ap-arow-why { color: var(--txt2); }
+.ap-section { border: 1px solid var(--bdr); border-radius: 10px; padding: 10px 12px; background: var(--card); }
 .ap-section-title { font-weight: 600; font-size: 13px; margin-bottom: 8px; }
+.ap-collapse { border: 1px solid var(--bdr); border-radius: 10px; background: var(--card); }
+.ap-collapse-head { width: 100%; display: flex; align-items: center; gap: 8px; font: inherit; font-size: 12.5px; font-weight: 600; color: var(--txt); background: transparent; border: 0; padding: 9px 12px; cursor: pointer; text-align: left; }
+.ap-collapse-head .ap-caret { color: var(--txt2); width: 12px; }
+.ap-collapse-body { padding: 4px 12px 12px; display: flex; flex-direction: column; gap: 8px; }
 .ap-tiles { display: flex; gap: 8px; flex-wrap: wrap; }
-.ap-tile { min-width: 110px; padding: 8px 10px; border-radius: 6px; background: rgba(110,118,129,.12); }
+.ap-tile { min-width: 110px; padding: 8px 10px; border-radius: 8px; background: var(--el); }
 .ap-tile-val { font-size: 18px; font-weight: 600; }
-.ap-tile-lbl { font-size: 11px; opacity: .75; }
+.ap-tile-lbl { font-size: 11px; color: var(--txt2); }
 .ap-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 4px 0; font-size: 12px; }
-.ap-btn { font-size: 12px; padding: 4px 10px; border-radius: 5px; border: 1px solid var(--border, #30363d); background: rgba(110,118,129,.15); color: inherit; cursor: pointer; }
+.ap-btn { font: inherit; font-size: 12px; padding: 5px 11px; border-radius: 7px; border: 1px solid var(--bdr); background: var(--el); color: var(--txt); cursor: pointer; transition: border-color .15s, background .15s; }
+.ap-btn:hover:not([disabled]) { border-color: var(--acc); }
+.ap-btn--primary { background: var(--acc); border-color: var(--acc); color: var(--bg); font-weight: 600; }
+.ap-btn--primary:hover:not([disabled]) { filter: brightness(1.08); }
+.ap-btn--ghost { background: transparent; color: var(--txt2); }
+.ap-btn--icon { padding: 5px 9px; font-size: 14px; line-height: 1; }
 .ap-btn[disabled] { opacity: .45; cursor: not-allowed; }
-.ap-input { font-size: 12px; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--border, #30363d); background: transparent; color: inherit; }
-.ap-textarea { width: 100%; min-height: 54px; font-family: inherit; }
+.ap-input { font: inherit; font-size: 12px; padding: 4px 8px; border-radius: 6px; border: 1px solid var(--bdr); background: var(--panel); color: var(--txt); }
+.ap-input.ap-invalid { border-color: var(--red); }
+.ap-textarea { width: 100%; min-height: 54px; font-family: inherit; box-sizing: border-box; }
 .ap-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.ap-table th, .ap-table td { text-align: left; padding: 4px 6px; border-bottom: 1px solid rgba(110,118,129,.2); vertical-align: top; }
+.ap-table th, .ap-table td { text-align: left; padding: 5px 6px; border-bottom: 1px solid var(--bdr); vertical-align: top; }
+.ap-table th { color: var(--txt2); font-weight: 600; }
 .ap-table tr.ap-click { cursor: pointer; }
-.ap-table tr.ap-click:hover { background: rgba(88,166,255,.08); }
-.ap-table tr.ap-conflict td { background: rgba(210,153,34,.10); }
-.ap-badge { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; white-space: nowrap; }
-.ap-badge--info { background: rgba(88,166,255,.18); }
-.ap-badge--busy { background: rgba(163,113,247,.2); }
-.ap-badge--action { background: rgba(210,153,34,.22); }
-.ap-badge--ok { background: rgba(63,185,80,.2); }
-.ap-badge--warn { background: rgba(210,153,34,.22); }
-.ap-badge--bad { background: rgba(248,81,73,.22); }
-.ap-badge--mute { background: rgba(110,118,129,.2); }
-.ap-approval { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 10px; background: rgba(248,81,73,.15); border: 1px solid rgba(248,81,73,.35); }
-.ap-note { font-size: 11px; opacity: .75; }
-.ap-drawer { position: fixed; top: 48px; right: 0; bottom: 0; width: min(760px, 92vw); background: var(--bg, #0d1117); border-left: 1px solid var(--border, #30363d); padding: 12px 16px; overflow: auto; z-index: 50; box-shadow: -6px 0 18px rgba(0,0,0,.35); }
+.ap-table tr.ap-click:hover { background: var(--adim); }
+.ap-table tr.ap-conflict td { background: var(--orgd); }
+.ap-badge { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; white-space: nowrap; background: var(--el); }
+.ap-badge--info { background: var(--adim); color: var(--acc); }
+.ap-badge--busy { background: var(--purd); color: var(--pur); }
+.ap-badge--action { background: var(--orgd); color: var(--org); }
+.ap-badge--ok { background: var(--grnd); color: var(--grn); }
+.ap-badge--warn { background: var(--orgd); color: var(--org); }
+.ap-badge--bad { background: var(--redd); color: var(--red); }
+.ap-badge--mute { background: var(--el); color: var(--txt2); }
+.ap-approval { display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 4px; font-size: 10px; background: var(--redd); border: 1px solid color-mix(in srgb, var(--red) 35%, transparent); }
+.ap-note { font-size: 11.5px; color: var(--txt2); }
+.ap-drawer { position: fixed; top: 48px; right: 0; bottom: 0; width: min(760px, 92vw); background: var(--bg); border-left: 1px solid var(--bdr); padding: 12px 16px; overflow: auto; z-index: 50; box-shadow: -8px 0 24px rgba(0,0,0,.35); box-sizing: border-box; }
 .ap-drawer h4 { margin: 12px 0 6px; font-size: 13px; }
+.ap-settings { width: min(560px, 94vw); padding: 0; display: flex; flex-direction: column; }
+.ap-settings-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 10px; padding: 12px 16px; background: var(--panel); border-bottom: 1px solid var(--bdr); }
+.ap-settings-head strong { font-size: 15px; }
+.ap-settings-head .ap-btn { margin-left: auto; }
+.ap-settings-body { padding: 12px 16px 20px; display: flex; flex-direction: column; gap: 12px; }
+.ap-sgroup { border: 1px solid var(--bdr); border-radius: 10px; background: var(--card); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+.ap-sgroup-title { font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--txt2); }
+.ap-sgroup-help { font-size: 11.5px; color: var(--txt2); margin-top: -4px; }
+.ap-srow { display: grid; grid-template-columns: minmax(150px, 1fr) auto; gap: 4px 12px; align-items: center; }
+.ap-srow-lbl { font-size: 12.5px; }
+.ap-srow-help { grid-column: 1 / -1; font-size: 11px; color: var(--txt2); margin-top: -2px; }
+.ap-srow-ctl { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
+.ap-srow-ctl .ap-input[type="number"] { width: 64px; text-align: right; }
+.ap-unit { font-size: 11.5px; color: var(--txt2); min-width: 128px; }
+.ap-field-err { grid-column: 1 / -1; font-size: 11.5px; color: var(--red); }
+.ap-seg { display: inline-flex; border: 1px solid var(--bdr); border-radius: 8px; overflow: hidden; background: var(--panel); }
+.ap-seg button { font: inherit; font-size: 11.5px; padding: 4px 10px; min-width: 64px; border: 0; border-left: 1px solid var(--bdr); background: transparent; color: var(--txt2); cursor: pointer; }
+.ap-seg button:first-child { border-left: 0; }
+.ap-seg button[aria-pressed="true"] { background: var(--adim); color: var(--acc); font-weight: 700; }
+.ap-seg button[disabled] { cursor: not-allowed; opacity: .55; }
+.ap-switch { position: relative; width: 36px; height: 20px; border-radius: 999px; border: 1px solid var(--bdr); background: var(--el); cursor: pointer; padding: 0; transition: background .15s; }
+.ap-switch::after { content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--txt2); transition: left .15s, background .15s; }
+.ap-switch[aria-checked="true"] { background: var(--acc); border-color: var(--acc); }
+.ap-switch[aria-checked="true"]::after { left: 18px; background: var(--bg); }
+.ap-days { display: flex; gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
+.ap-day { font: inherit; font-size: 11px; padding: 3px 7px; border-radius: 6px; border: 1px solid var(--bdr); background: transparent; color: var(--txt2); cursor: pointer; }
+.ap-day[aria-pressed="true"] { background: var(--adim); color: var(--acc); border-color: color-mix(in srgb, var(--acc) 40%, transparent); }
+.ap-readonly { font-size: 12.5px; padding: 6px 10px; border-radius: 8px; background: var(--panel); border: 1px solid var(--bdr); }
 .ap-list { margin: 0; padding-left: 18px; font-size: 12px; }
 .ap-kv { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; font-size: 12px; }
 .ap-grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
 .ap-tile.ap-click { cursor: pointer; }
-.ap-tile.ap-click:hover { background: rgba(88,166,255,.14); }
+.ap-tile.ap-click:hover { background: var(--adim); }
 .ap-trace { display: flex; flex-direction: column; gap: 6px; }
-.ap-trace-row { border-left: 2px solid rgba(110,118,129,.35); padding: 2px 0 2px 8px; font-size: 12px; }
+.ap-trace-row { border-left: 2px solid var(--bdr); padding: 2px 0 2px 8px; font-size: 12px; }
 `;
 
 const CASE_COLUMNS = ['Unit', 'Domicile', 'State', 'Primary reason', 'Days down', 'ETC', 'Re-check', 'Priority'];
@@ -97,6 +217,8 @@ export function init(mount, deps = {}) {
   const openComment = deps.openCommentModal || defaultOpenComment;
   const renderFollowUpText = deps.renderFollowUpText || defaultRenderFollowUpText;
   const openDtnaComment = deps.openDtnaCommentModal || defaultOpenDtnaComment;
+  // Card source links open in the in-app window; only https links are passed on.
+  const openUrl = deps.openUrl || ((u) => { if (win && win.aap && typeof win.aap.openUrl === 'function') return win.aap.openUrl(u); return null; });
   if (!doc || !mount) return null;
 
   const root = doc.createElement('div');
@@ -115,6 +237,9 @@ export function init(mount, deps = {}) {
     coverage: null,
     units: { items: [], total: 0, offset: 0, filter: { coverage: '', eligibility: '', followUp: false } },
     drawer: null, restartPending: false, visible: false, timer: null, unsub: null, message: '',
+    // Part C board: the follow-up board, the active tab, search, the tile sub-filter, the ⚙ drawer.
+    board: null, boardSeq: 0, tab: 'needs', q: '', sub: '', settings: false, fieldErr: {}, details: new Set(),
+    open: { cases: false, units: false, advanced: false },
   };
 
   // ── DOM helpers (textContent only for data) ─────────────────────────────
@@ -129,26 +254,78 @@ export function init(mount, deps = {}) {
     if (typeof node.replaceChildren === 'function') { node.replaceChildren(); return; }
     while (node.firstChild) node.removeChild(node.firstChild);
   }
-  function section(title, child) {
-    const s = el('div', 'ap-section');
-    s.appendChild(el('div', 'ap-section-title', title));
-    if (child) s.appendChild(child);
-    return s;
+  // A collapsible section (closed by default; the body stays in the DOM, hidden).
+  function collapse(key, title, body) {
+    const box = el('div', 'ap-collapse');
+    box.setAttribute('data-collapse', key);
+    const head = el('button', 'ap-collapse-head');
+    head.type = 'button';
+    const caret = el('span', 'ap-caret');
+    head.appendChild(caret);
+    head.appendChild(el('span', null, title));
+    const sync = () => {
+      head.setAttribute('aria-expanded', st.open[key] ? 'true' : 'false');
+      caret.textContent = st.open[key] ? '▾' : '▸';
+      body.style.display = st.open[key] ? '' : 'none';
+    };
+    head.addEventListener('click', () => { st.open[key] = !st.open[key]; sync(); });
+    box.appendChild(head);
+    box.appendChild(body);
+    sync();
+    return box;
   }
+
   // The static shell, built node by node (no HTML parsing).
   function buildShell() {
     const head = el('div', 'ap-head');
-    head.appendChild(el('div', 'ap-title', '🛰️ Fleet Autopilot'));
-    head.appendChild(el('span', 'ap-badge ap-badge--info', 'Shadow mode'));
+    const hm = head.appendChild(el('div', 'ap-head-main'));
+    hm.appendChild(el('div', 'ap-title', '🛰️ Fleet Autopilot'));
+    parts.pill = hm.appendChild(el('span', 'ap-pill ap-pill--mute', '—'));
+    parts.meta = head.appendChild(el('div', 'ap-meta'));
+    parts.headActions = head.appendChild(el('div', 'ap-head-actions'));
     root.appendChild(head);
     parts.banners = root.appendChild(el('div', 'ap-banners'));
-    parts.tiles = el('div', 'ap-tiles');
-    root.appendChild(section('Overview', parts.tiles));
-    const cov = section('Coverage');
-    parts.coverage = cov.appendChild(el('div', 'ap-tiles'));
-    parts.sources = cov.appendChild(el('div'));
-    root.appendChild(cov);
-    const cases = section('Cases');
+    parts.kpis = root.appendChild(el('div', 'ap-kpis'));
+
+    const bar = root.appendChild(el('div', 'ap-tabbar'));
+    parts.tabs = bar.appendChild(el('div', 'ap-tabs'));
+    parts.tabs.setAttribute('role', 'tablist');
+    parts.tabBtns = {};
+    for (const [key, label] of L.TABS) {
+      const b = el('button', 'ap-tab');
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('data-tab', key);
+      b.appendChild(el('span', null, label));
+      parts.tabBtns[key] = { btn: b, count: b.appendChild(el('span', 'ap-count', '')) };
+      b.addEventListener('click', () => selectTab(key, ''));
+      parts.tabs.appendChild(b);
+    }
+    parts.chip = bar.appendChild(el('span', 'ap-chip'));
+    parts.chip.style.display = 'none';
+    const search = bar.appendChild(el('input', 'ap-search'));
+    search.type = 'search';
+    search.setAttribute('placeholder', 'Search unit, dealer or component');
+    search.setAttribute('aria-label', 'Search unit, dealer or component');
+    search.setAttribute('maxlength', '60');
+    search.addEventListener('input', () => { st.q = String(search.value || ''); renderLists(); });
+    parts.search = search;
+
+    parts.panels = {};
+    for (const [key] of L.TABS) {
+      const p = el('div', 'ap-panel');
+      p.setAttribute('role', 'tabpanel');
+      p.setAttribute('data-panel', key);
+      parts.panels[key] = root.appendChild(p);
+    }
+    parts.needsList = parts.panels.needs.appendChild(el('div', 'ap-panel'));
+    parts.stagedList = parts.panels.staged.appendChild(el('div', 'ap-panel'));
+    parts.watchList = parts.panels.watching.appendChild(el('div', 'ap-panel'));
+    parts.activityList = parts.panels.activity.appendChild(el('div', 'ap-panel'));
+
+    // Watching: the investigation cases list and the coverage / units tables (unchanged code, collapsible).
+    const cases = el('div', 'ap-collapse-body');
+    parts.tiles = cases.appendChild(el('div', 'ap-tiles'));
     parts.filters = cases.appendChild(el('div', 'ap-row'));
     const table = el('table', 'ap-table');
     const thead = el('thead');
@@ -159,8 +336,12 @@ export function init(mount, deps = {}) {
     parts.cases = table.appendChild(el('tbody'));
     cases.appendChild(table);
     parts.pager = cases.appendChild(el('div', 'ap-row'));
-    root.appendChild(cases);
-    const units = section('Units');
+    parts.panels.watching.appendChild(collapse('cases', 'All cases (investigations)', cases));
+    const units = el('div', 'ap-collapse-body');
+    units.appendChild(el('div', 'ap-section-title', 'Coverage'));
+    parts.coverage = units.appendChild(el('div', 'ap-tiles'));
+    parts.sources = units.appendChild(el('div'));
+    units.appendChild(el('div', 'ap-section-title', 'Units'));
     parts.unitFilters = units.appendChild(el('div', 'ap-row'));
     const ut = el('table', 'ap-table');
     const uh = el('tr');
@@ -169,15 +350,29 @@ export function init(mount, deps = {}) {
     parts.units = ut.appendChild(el('tbody'));
     units.appendChild(ut);
     parts.unitPager = units.appendChild(el('div', 'ap-row'));
-    root.appendChild(units);
-    const grid = el('div', 'ap-grid2');
-    parts.controls = el('div');
-    parts.diag = el('div');
-    grid.appendChild(section('Controls', parts.controls));
-    grid.appendChild(section('Diagnostics', parts.diag));
-    root.appendChild(grid);
+    parts.panels.watching.appendChild(collapse('units', 'Coverage & units', units));
+
     parts.drawer = root.appendChild(el('div', 'ap-drawer'));
     parts.drawer.style.display = 'none';
+
+    // ⚙ settings drawer; Advanced holds the former Controls and Diagnostics sections.
+    const sd = root.appendChild(el('div', 'ap-drawer ap-settings'));
+    sd.setAttribute('data-drawer', 'settings');
+    sd.setAttribute('role', 'dialog');
+    sd.setAttribute('aria-label', 'Autopilot settings');
+    sd.style.display = 'none';
+    const sh = sd.appendChild(el('div', 'ap-settings-head'));
+    sh.appendChild(el('strong', null, '⚙ Autopilot settings'));
+    sh.appendChild(el('span', 'ap-note', 'Changes apply on the next run; no restart.'));
+    sh.appendChild(btn('Close', () => openSettings(false)));
+    parts.settingsBody = sd.appendChild(el('div', 'ap-settings-body'));
+    const adv = el('div', 'ap-collapse-body');
+    parts.controls = adv.appendChild(el('div'));
+    adv.appendChild(el('div', 'ap-section-title', 'Diagnostics'));
+    parts.diag = adv.appendChild(el('div'));
+    const advWrap = sd.appendChild(el('div', 'ap-settings-body'));
+    advWrap.appendChild(collapse('advanced', 'Advanced (investigations, diagnostics, harness, Stop)', adv));
+    parts.settings = sd;
   }
   function btn(label, onClick, disabled, title) {
     const b = el('button', 'ap-btn', label);
@@ -202,7 +397,456 @@ export function init(mount, deps = {}) {
     return r || { ok: false };
   }
 
-  // ── Overview ────────────────────────────────────────────────────────────
+  function btnc(cls, label, onClick, disabled, title) {
+    const b = btn(label, onClick, disabled, title);
+    b.className = 'ap-btn ' + cls;
+    return b;
+  }
+  const fuCfg = () => (st.status && st.status.config && st.status.config.followUp) || {};
+
+  // ── Header, KPI tiles, tabs (Part C) ────────────────────────────────────
+  function renderHeader() {
+    const s = st.status;
+    const pill = L.modePill(s);
+    parts.pill.className = pill.className;
+    parts.pill.textContent = pill.label;
+    const meta = part('meta');
+    clear(meta);
+    const hm = L.headerMeta(s, st.board, Date.now());
+    for (const [k, v] of [['Last run', hm.lastRun], ['Next run', hm.nextRun], ['Watching', hm.watched]]) {
+      const i = el('span', 'ap-meta-item', k);
+      i.appendChild(el('b', null, v));
+      meta.appendChild(i);
+    }
+    const box = part('headActions');
+    clear(box);
+    const ok = !!(s && s.ok !== false);
+    const paused = ok && s.runState === 'paused';
+    box.appendChild(btn(paused ? 'Resume' : 'Pause', () => control(paused ? 'resume' : 'pause'),
+      !ok || !s.enabled || (!paused && s.runState !== 'running')));
+    const rb = L.runButtons(s);
+    box.appendChild(btnc('ap-btn--primary', 'Run now', () => control('run-now'), rb.runNowDisabled, rb.harnessHint));
+    const gear = btnc('ap-btn--icon', '⚙', () => openSettings(!st.settings));
+    gear.setAttribute('aria-label', 'Settings');
+    gear.setAttribute('title', 'Settings');
+    box.appendChild(gear);
+  }
+
+  function renderKpis() {
+    const box = part('kpis');
+    clear(box);
+    for (const t of L.kpiTiles(st.board, st.status, Date.now())) {
+      const b = el('button', 'ap-kpi ap-kpi--' + t.tone);
+      b.type = 'button';
+      b.setAttribute('data-tile', t.key);
+      const active = st.tab === t.link.tab && (t.link.sub || '') === st.sub && (t.link.sub || t.key === st.tab);
+      b.setAttribute('aria-current', active ? 'true' : 'false');
+      b.appendChild(el('div', 'ap-kpi-val', t.value));
+      b.appendChild(el('div', 'ap-kpi-lbl', t.label));
+      b.appendChild(el('div', 'ap-kpi-sub', t.sub));
+      b.addEventListener('click', () => selectTab(t.link.tab, t.link.sub || ''));
+      box.appendChild(b);
+    }
+  }
+
+  function selectTab(tab, sub) {
+    st.tab = tab;
+    st.sub = sub || '';
+    renderTabs();
+    renderKpis();
+    renderLists();
+  }
+
+  function renderTabs() {
+    for (const [key] of L.TABS) {
+      const on = st.tab === key;
+      parts.tabBtns[key].btn.setAttribute('aria-selected', on ? 'true' : 'false');
+      parts.panels[key].style.display = on ? 'flex' : 'none';
+    }
+    const chip = part('chip');
+    clear(chip);
+    if (st.sub && L.SUB_FILTERS[st.sub]) {
+      chip.style.display = '';
+      chip.appendChild(el('span', null, 'Filter: ' + L.SUB_FILTERS[st.sub]));
+      const x = el('button', null, '✕');
+      x.type = 'button';
+      x.setAttribute('aria-label', 'Clear filter');
+      x.addEventListener('click', () => selectTab(st.tab, ''));
+      chip.appendChild(x);
+    } else chip.style.display = 'none';
+  }
+
+  // null | 'off' | 'unavailable'
+  function boardProblem() {
+    const b = st.board;
+    if (!b) return 'loading';
+    if (b.ok === false) return 'unavailable';
+    if (b.enabled === false) return 'off';
+    return null;
+  }
+  function emptyBox(list, text) { list.appendChild(el('div', 'ap-empty', text)); }
+  function boardEmpty(list) {
+    const p = boardProblem();
+    if (!p) return false;
+    emptyBox(list, p === 'off' ? 'Follow-ups are off. Turn them on in ⚙ Settings.'
+      : (p === 'loading' ? 'Loading…' : 'Follow-up data unavailable (' + L.codeMessage(st.board && st.board.code) + ') — retrying on the next refresh.'));
+    return true;
+  }
+
+  function renderLists() {
+    const now = Date.now();
+    const cfg = fuCfg();
+    const needs = L.needsYouEntries(st.board);
+    const staged = L.stagedEntries(st.board);
+    const card = ({ row, gate }) => L.cardModel(row, gate, { cfg, fleetRow: fleetRowOf(row ? row.unit_id : gate && gate.unit), now });
+    const q = st.q;
+    const counts = { needs: needs.length, staged: staged.length, watching: null, activity: null };
+
+    const nl = part('needsList');
+    clear(nl);
+    if (!boardEmpty(nl)) {
+      const cards = needs.map(card).filter((c) => L.matchesQuery(c.search, q));
+      if (!cards.length) emptyBox(nl, q ? 'No Needs You items match “' + q + '”.' : 'Nothing needs you right now. Dealer questions and repair-complete flags show up here.');
+      for (const c of cards) nl.appendChild(renderCard(c, { unit: c.unit, caseId: null }));
+    }
+    const sl = part('stagedList');
+    clear(sl);
+    if (!boardEmpty(sl)) {
+      const cards = staged.map(card).filter((c) => L.matchesQuery(c.search, q));
+      if (!cards.length) emptyBox(sl, q ? 'No staged items match “' + q + '”.' : 'Nothing is staged for approval.');
+      for (const c of cards) sl.appendChild(renderCard(c, { unit: c.unit, caseId: null }));
+    }
+    const wl = part('watchList');
+    clear(wl);
+    if (!boardEmpty(wl)) {
+      const groups = L.watchGroups(st.board, { sub: st.sub, q, now, staleHours: cfg.staleHours });
+      counts.watching = groups.reduce((n, g) => n + g.rows.length, 0);
+      if (!groups.length) emptyBox(wl, q || st.sub ? 'No watched units match.' : 'No off-site units are being watched yet.');
+      for (const g of groups) wl.appendChild(renderGroup(g));
+    }
+    const al = part('activityList');
+    clear(al);
+    if (!boardEmpty(al)) {
+      const rows = L.activityRows(st.board, { sub: st.sub, q, now });
+      counts.activity = rows.length;
+      if (!rows.length) emptyBox(al, st.sub === 'sent' ? 'Nothing was sent today.' : 'No activity in the last 7 days.');
+      else {
+        const box = el('div', 'ap-group');
+        for (const r of rows.slice(0, 300)) {
+          const line = el('div', 'ap-arow');
+          line.appendChild(el('span', 'ap-arow-time', r.time));
+          line.appendChild(el('span', null)).appendChild(el('span', 'ap-badge ap-badge--' + r.tone, r.verb));
+          line.appendChild(el('b', null, r.unit));
+          line.appendChild(el('span', null, r.what));
+          line.appendChild(el('span', 'ap-arow-why', r.why));
+          box.appendChild(line);
+        }
+        al.appendChild(box);
+      }
+    }
+    for (const [key] of L.TABS) {
+      const n = counts[key];
+      parts.tabBtns[key].count.textContent = n == null || boardProblem() ? '' : String(n);
+      parts.tabBtns[key].count.style.display = n == null || boardProblem() ? 'none' : '';
+    }
+  }
+
+  function renderGroup(g) {
+    const box = el('div', 'ap-group');
+    box.setAttribute('data-stage', g.label);
+    const h = box.appendChild(el('div', 'ap-group-head', g.label));
+    h.appendChild(el('span', 'ap-count', String(g.rows.length)));
+    for (const r of g.rows) {
+      const row = el('div', 'ap-wrow');
+      row.setAttribute('data-unit', r.unit);
+      const a = row.appendChild(el('div', 'ap-wrow-unit'));
+      a.appendChild(el('b', null, r.unit));
+      if (r.dealer) a.appendChild(el('div', 'ap-wrow-sub', r.dealer));
+      const mid = row.appendChild(el('div'));
+      mid.appendChild(el('div', null, r.line));
+      if (r.component) mid.appendChild(el('div', 'ap-wrow-sub', r.component));
+      const chips = row.appendChild(el('div', 'ap-wrow-chips'));
+      if (r.daysDown) chips.appendChild(el('span', 'ap-mini', r.daysDown));
+      if (r.etr) chips.appendChild(el('span', 'ap-mini' + (r.etrMissed ? ' ap-mini--bad' : ''), r.etr));
+      if (r.parts) chips.appendChild(el('span', 'ap-mini', r.parts));
+      if (r.stale) chips.appendChild(el('span', 'ap-mini ap-mini--warn', 'Stale'));
+      if (r.caseId) chips.appendChild(btnc('ap-btn--ghost', 'Open case', () => openCase(r.caseId, 0)));
+      box.appendChild(row);
+    }
+    return box;
+  }
+
+  // One card (Needs You, Staged and the drawers' follow-up block). ctx: { unit, caseId|null }.
+  function renderCard(c, ctx) {
+    const card = el('div', 'ap-card ap-card--' + c.kind.key);
+    card.setAttribute('data-followup', c.id);
+    card.setAttribute('data-kind', c.kind.key);
+    const top = card.appendChild(el('div', 'ap-card-top'));
+    top.appendChild(el('span', 'ap-kind', c.kind.tag));
+    for (const t of c.tags) top.appendChild(el('span', 'ap-tag ap-tag--' + t.tone, t.label));
+    if (c.staged) top.appendChild(el('span', 'ap-card-time', c.staged));
+    const head = card.appendChild(el('div', 'ap-card-head'));
+    head.appendChild(el('span', 'ap-card-unit', c.unit));
+    const facts = head.appendChild(el('div', 'ap-card-facts'));
+    for (const x of [c.dealer, c.component, c.daysDown]) if (x) facts.appendChild(el('span', null, x));
+    if (c.recipient) {
+      const to = card.appendChild(el('div', 'ap-card-to', 'Suggested recipient: '));
+      to.appendChild(el('b', null, c.recipient));
+    }
+    if (c.label) card.appendChild(el('div', 'ap-note', c.label));
+    let text = c.text;
+    if (c.preview && c.item) {
+      try { text = renderFollowUpText(c.template, c.item.item.facts, {}, sendOpts(c.item)); } catch (_) { text = ''; }
+    }
+    card.appendChild(el('div', 'ap-text-lbl', c.textLabel));
+    card.appendChild(el('pre', 'ap-card-text', text || '(no text)'));
+    card.appendChild(el('div', 'ap-why-title', 'Why this'));
+    const ul = card.appendChild(el('ul', 'ap-why'));
+    for (const w of c.why) ul.appendChild(el('li', null, w));
+    if (c.sources.length) {
+      const src = card.appendChild(el('div', 'ap-sources', 'Sources:'));
+      for (const s of c.sources) {
+        if (s.url) {
+          const a = el('button', 'ap-link', s.label);
+          a.type = 'button';
+          a.setAttribute('title', s.url);
+          a.addEventListener('click', () => { if (/^https:\/\//i.test(s.url)) { try { openUrl(s.url); } catch (_) {} } });
+          src.appendChild(a);
+        } else src.appendChild(el('span', 'ap-ref', s.label));
+      }
+    }
+    const act = card.appendChild(el('div', 'ap-card-actions'));
+    const m = c.item;
+    const b = c.buttons;
+    if (m && !c.shadow) {
+      if (b.decisiv) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Decisiv reply', () => openFollowUp(m, ctx)));
+      if (b.dtna) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Post to DTNA', () => openFollowUp(m, ctx)));
+      if (b.relay) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Relay comment', () => openFollowUp(m, ctx)));
+    }
+    if (b.answer) act.appendChild(btnc('ap-btn--primary ap-act', 'Answer', () => answer(c)));
+    if (b.openCase) act.appendChild(btnc('ap-act', 'Open case', () => openCase(c.caseId, 0)));
+    if (m && !c.shadow && b.dismiss) {
+      const ni = el('input', 'ap-input');
+      ni.setAttribute('placeholder', 'Dismiss note (optional)');
+      ni.setAttribute('aria-label', 'Dismiss note');
+      ni.setAttribute('maxlength', '500');
+      act.appendChild(ni);
+      act.appendChild(btnc('ap-act', 'Dismiss', () => dismissFollowUp(m, ctx, ni.value)));
+    }
+    act.appendChild(el('span', 'ap-spacer'));
+    const det = el('div', 'ap-details');
+    det.style.display = 'none';
+    const tog = btnc('ap-btn--ghost', '⋯ Details', () => {
+      const open = !st.details.has(c.id);
+      if (open) st.details.add(c.id); else st.details.delete(c.id);
+      fillDetails(det, c, open, tog);
+    });
+    tog.setAttribute('aria-expanded', 'false');
+    act.appendChild(tog);
+    card.appendChild(det);
+    if (st.details.has(c.id)) fillDetails(det, c, true, tog);
+    return card;
+  }
+  // Raw values only after ⋯ Details is clicked.
+  function fillDetails(det, c, open, tog) {
+    clear(det);
+    tog.setAttribute('aria-expanded', open ? 'true' : 'false');
+    det.style.display = open ? '' : 'none';
+    if (!open) return;
+    for (const [k, v] of c.details()) { det.appendChild(el('div', null, k)); det.appendChild(el('div', null, v)); }
+  }
+
+  // Answer a dealer question: the unit's portal modal with no prefill.
+  async function answer(c) {
+    const row = fleetRowOf(c.unit);
+    if (!row) { toast.show('warn', 'Unit ' + c.unit + ' is not in the loaded fleet data. Try again after the next sync.'); return; }
+    const od = { modal, toast };
+    try {
+      if (c.refMode === 'dtna' && DTNA_CASE_ID_RE.test(c.dtnaCaseId)) await openDtnaComment(row, { caseId: c.dtnaCaseId }, od, {});
+      else if (c.refMode === 'dealer') await openDecisivReply(row, null, od);
+      else await openComment(row, row.workRequestId, od, {});
+    } catch (e) { toast.show('error', 'Could not open: ' + ((e && e.message) || 'unknown')); }
+  }
+
+  async function refreshBoard() {
+    const seq = ++st.boardSeq;
+    let r;
+    if (typeof api.followups !== 'function') r = { ok: false, code: 'UNAVAILABLE' };
+    else { try { r = await api.followups(); } catch (_) { r = { ok: false, code: 'INTERNAL' }; } }
+    if (seq !== st.boardSeq) return;   // a newer refresh already answered
+    st.board = r || { ok: false, code: 'UNAVAILABLE' };
+    renderHeader();
+    renderKpis();
+    renderLists();
+  }
+
+  // ── ⚙ settings drawer (Part C) ──────────────────────────────────────────
+  function openSettings(open) {
+    st.settings = !!open;
+    if (st.settings && st.drawer) { st.drawer = null; renderDrawer(); }
+    parts.settings.style.display = st.settings ? 'flex' : 'none';
+    if (st.settings) renderSettings();
+  }
+
+  async function saveSetting(errKey, patch) {
+    let r;
+    try { r = await api.setConfig(patch); } catch (_) { r = { ok: false, code: 'INTERNAL' }; }
+    r = r || { ok: false, code: 'UNAVAILABLE' };
+    if (r.ok) {
+      delete st.fieldErr[errKey];
+      await refreshStatus();
+      refreshBoard();
+    } else {
+      // Recoverable: inline message; the re-render shows the stored value again.
+      st.fieldErr[errKey] = L.saveErrorText(r);
+      renderSettings();
+    }
+    return r;
+  }
+
+  function sgroup(box, title, help) {
+    const g = box.appendChild(el('div', 'ap-sgroup'));
+    g.appendChild(el('div', 'ap-sgroup-title', title));
+    if (help) g.appendChild(el('div', 'ap-sgroup-help', help));
+    return g;
+  }
+  function srow(g, key, label, help) {
+    const r = g.appendChild(el('div', 'ap-srow'));
+    r.setAttribute('data-setting', key);
+    r.appendChild(el('div', 'ap-srow-lbl', label));
+    const ctl = r.appendChild(el('div', 'ap-srow-ctl'));
+    if (help) r.appendChild(el('div', 'ap-srow-help', help));
+    const err = r.appendChild(el('div', 'ap-field-err', st.fieldErr[key] || ''));
+    err.style.display = st.fieldErr[key] ? '' : 'none';
+    const setErr = (msg) => { err.textContent = msg || ''; err.style.display = msg ? '' : 'none'; };
+    return { ctl, setErr };
+  }
+  function sw(key, on, patchFor, disabled) {
+    const b = el('button', 'ap-switch');
+    b.type = 'button';
+    b.setAttribute('role', 'switch');
+    b.setAttribute('aria-checked', on ? 'true' : 'false');
+    b.setAttribute('data-switch', key);
+    if (disabled) b.disabled = true;
+    b.addEventListener('click', () => { if (!b.disabled) saveSetting(key, patchFor(!on)); });
+    return b;
+  }
+  function seg(key, options, current, patchFor) {
+    const s = el('div', 'ap-seg');
+    s.setAttribute('role', 'group');
+    s.setAttribute('data-seg', key);
+    for (const o of options) {
+      const b = el('button', null, o.label);
+      b.type = 'button';
+      b.setAttribute('data-mode', o.value);
+      b.setAttribute('aria-pressed', o.value === current ? 'true' : 'false');
+      if (o.title) b.setAttribute('title', o.title);
+      if (o.locked) b.disabled = true;
+      // The renderer is not the trust boundary: a forced click still goes to main, which refuses a locked Auto.
+      b.addEventListener('click', () => { if (o.value !== current) saveSetting(key, patchFor(o.value)); });
+      s.appendChild(b);
+    }
+    return s;
+  }
+
+  function renderSettings() {
+    const box = part('settingsBody');
+    if (!box) return;
+    clear(box);
+    const s = st.status;
+    if (!s || s.ok === false) { box.appendChild(el('div', 'ap-empty', 'Status unavailable.')); return; }
+    const fu = fuCfg();
+    const meta = s.followUpMeta || {};
+
+    const g1 = sgroup(box, 'Autopilot');
+    let r = srow(g1, 'enabled', 'Autopilot on', 'Master switch. Off stops every check; nothing runs.');
+    r.ctl.appendChild(sw('enabled', !!s.enabled, (v) => ({ enabled: v })));
+    r = srow(g1, 'followUp.enabled', 'Vendor follow-ups on', 'Stage dealer follow-ups, Relay updates and Just Me DMs.');
+    r.ctl.appendChild(sw('followUp.enabled', fu.enabled !== false, (v) => ({ followUp: { enabled: v } })));
+    r = srow(g1, 'followUp.shadow', 'Mode', 'Shadow records what it would stage; Approval stages items for you to approve.');
+    r.ctl.appendChild(seg('followUp.shadow', [{ value: 'shadow', label: 'Shadow' }, { value: 'approval', label: 'Approval' }],
+      fu.shadow ? 'shadow' : 'approval', (v) => ({ followUp: { shadow: v === 'shadow' } })));
+
+    const g2 = sgroup(box, 'Actions', 'Off: never. Shadow: record only. Approve: staged for your approval. Auto: sends on its own (🔒 = not enabled yet).');
+    for (const a of L.actionModeRows(s)) {
+      const key = 'followUp.actions.' + a.action + '.mode';
+      const rr = srow(g2, key, a.label);
+      rr.ctl.appendChild(seg(key, a.segments.map((x) => ({ value: x.mode, label: x.label, title: x.title, locked: x.locked })), a.mode,
+        (v) => ({ followUp: { actions: { [a.action]: { mode: v } } } })));
+    }
+
+    const g3 = sgroup(box, 'Rules');
+    for (const [key, label, unit, help] of L.SETTINGS_RULES) {
+      const rr = srow(g3, key, label, help);
+      const rng = L.settingsRange(key, meta);
+      const i = el('input', 'ap-input');
+      i.type = 'number';
+      i.setAttribute('aria-label', label);
+      i.setAttribute('data-rule', key);
+      if (rng) { i.setAttribute('min', String(rng.min)); i.setAttribute('max', String(rng.max)); }
+      const cur = L.settingsValue(key, s);
+      i.value = cur == null ? '' : String(cur);
+      if (st.fieldErr[key]) i.classList.add('ap-invalid');
+      i.addEventListener('change', () => {
+        const p = L.settingsPatch(key, i.value, meta);
+        if (!p.ok) { rr.setErr(p.error); i.classList.add('ap-invalid'); return; }
+        i.classList.remove('ap-invalid');
+        rr.setErr('');
+        if (String(cur) !== String(parseInt(i.value, 10))) saveSetting(key, p.patch);
+      });
+      rr.ctl.appendChild(i);
+      rr.ctl.appendChild(el('span', 'ap-unit', unit + (rng ? ' (' + rng.min + '–' + rng.max + ')' : '')));
+    }
+    const bh = fu.businessHours || {};
+    const bhKey = 'followUp.businessHours';
+    const saveBh = (change, setErr) => {
+      const p = L.businessHoursPatch(bh, change);
+      if (!p.ok) { setErr(p.error); return; }
+      saveSetting(bhKey, p.patch);
+    };
+    const rb = srow(g3, bhKey, 'Business hours only', 'Stage dealer requests only inside these hours.');
+    rb.ctl.appendChild(sw(bhKey + '.enabled', bh.enabled === true, (v) => L.businessHoursPatch(bh, { enabled: v }).patch || {}));
+    const rh = srow(g3, bhKey + '.hours', 'Hours');
+    const hourSel = (which) => {
+      const sel = el('select', 'ap-input');
+      sel.setAttribute('aria-label', which === 'start' ? 'Business hours start' : 'Business hours end');
+      sel.setAttribute('data-bh', which);
+      for (let h = 0; h <= 23; h++) { const o = el('option', null, String(h).padStart(2, '0') + ':00'); o.value = String(h); sel.appendChild(o); }
+      sel.value = String(bh[which] == null ? '' : bh[which]);
+      sel.addEventListener('change', () => saveBh({ [which]: parseInt(sel.value, 10) }, rh.setErr));
+      return sel;
+    };
+    rh.ctl.appendChild(hourSel('start'));
+    rh.ctl.appendChild(el('span', 'ap-note', 'to'));
+    rh.ctl.appendChild(hourSel('end'));
+    const rd = srow(g3, bhKey + '.days', 'Days');
+    const days = el('div', 'ap-days');
+    const curDays = Array.isArray(bh.days) ? bh.days : [];
+    L.WEEKDAYS.forEach((name, d) => {
+      const b = el('button', 'ap-day', name);
+      b.type = 'button';
+      b.setAttribute('aria-pressed', curDays.includes(d) ? 'true' : 'false');
+      b.addEventListener('click', () => saveBh({ days: curDays.includes(d) ? curDays.filter((x) => x !== d) : curDays.concat([d]) }, rd.setErr));
+      days.appendChild(b);
+    });
+    rd.ctl.appendChild(days);
+
+    const g4 = sgroup(box, 'Message style');
+    r = srow(g4, 'followUp.linksBlock', 'Links block', 'End each message with the REF line (case / RO).');
+    r.ctl.appendChild(sw('followUp.linksBlock', fu.linksBlock !== false, (v) => ({ followUp: { linksBlock: v } })));
+    r = srow(g4, 'followUp.repeatRequestLine', '2nd-request line', 'Add "2ND REQUEST - LAST ASKED MM/DD" on a repeat ask.');
+    r.ctl.appendChild(sw('followUp.repeatRequestLine', fu.repeatRequestLine !== false, (v) => ({ followUp: { repeatRequestLine: v } })));
+
+    const g5 = sgroup(box, 'Scope');
+    r = srow(g5, 'followUp.scope', 'Follow up on', 'All down units also includes units the AI flagged for a vendor follow-up.');
+    r.ctl.appendChild(seg('followUp.scope', [{ value: 'offsite', label: 'Off-site units' }, { value: 'all', label: 'All down units' }],
+      fu.scope === 'all' ? 'all' : 'offsite', (v) => ({ followUp: { scope: v } })));
+
+    const g6 = sgroup(box, 'Just Me DM channel', 'Read-only. Detected from Slack; dealer questions are sent here.');
+    g6.appendChild(el('div', 'ap-readonly', L.justMeText(s)));
+  }
+
+  // ── Banners ─────────────────────────────────────────────────────────────
   function renderBanners() {
     const box = part('banners');
     clear(box);
@@ -339,6 +983,7 @@ export function init(mount, deps = {}) {
   // ── Vendor follow-up (shared by the case drawer and the unit panel) ─────
   function openUnitFollowUp(u) {
     st.drawer = { unitPanel: { unit: String(u.unit_id || ''), followUps: u.followUps || [], followUpGate: u.followUpGate || null } };
+    if (st.settings) openSettings(false);
     renderDrawer();
   }
 
@@ -352,6 +997,11 @@ export function init(mount, deps = {}) {
   function renderOpts(item) {
     return { asks: item.asks, confirmAsks: item.confirmAsks, repeat: item.repeat, commitment: item.commitment, escalate: item.escalate };
   }
+  // The one set of template options for both the card preview and the modal pre-fill (Part C invariant).
+  function sendOpts(m) {
+    const cfg = fuCfg();
+    return Object.assign({ refMode: m.preview }, renderOpts(m.item), { maxAsks: cfg.maxAsks, linksBlock: cfg.linksBlock, repeatRequestLine: cfg.repeatRequestLine });
+  }
 
   async function openFollowUp(m, ctx) {
     const row = fleetRowOf(m.unit || ctx.unit);
@@ -359,18 +1009,18 @@ export function init(mount, deps = {}) {
     const od = { modal, toast };
     try {
       if (m.action === 'updateRequest') {
-        const cfg = (st.status && st.status.config && st.status.config.followUp) || {};
-        const followUp = Object.assign({}, m.item, { maxAsks: cfg.maxAsks, linksBlock: cfg.linksBlock, repeatRequestLine: cfg.repeatRequestLine });
+        const o = sendOpts(m);
+        const followUp = Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine });
         await openDecisivReply(row, null, od, { followUp });
       } else if (m.action === 'offsiteUpdate') {
         await openComment(row, row.workRequestId, od, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: m.id } });
       } else if (m.action === 'updateRequestRelay') {
-        const initialText = renderFollowUpText(m.template, m.item.facts, {}, Object.assign({ refMode: 'relay' }, renderOpts(m.item)));
+        const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
         await openComment(row, row.workRequestId, od, { initialText });
       } else if (m.action === 'dtnaUpdateRequest') {
         const caseId = String((m.item.ref && m.item.ref.dtnaCaseId) || '');
         if (!DTNA_CASE_ID_RE.test(caseId)) { toast.show('warn', 'DTNA case id missing; pull DTNA for this unit'); return; }
-        const initialText = renderFollowUpText(m.template, m.item.facts, {}, Object.assign({ refMode: 'dtna' }, renderOpts(m.item)));
+        const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
         await openDtnaComment(row, { caseId }, od, { initialText });
       }
     } catch (e) { toast.show('error', 'Could not open: ' + ((e && e.message) || 'unknown')); }
@@ -382,16 +1032,17 @@ export function init(mount, deps = {}) {
     if (!res.ok) return;
     note('');
     if (ctx.caseId) { await openCase(ctx.caseId, 0); refreshCases(); }
-    else {
+    else if (st.drawer && st.drawer.unitPanel) {
       await refreshUnits();
       const u = (st.units.items || []).find((x) => String(x.unit_id || '') === ctx.unit);
       st.drawer = { unitPanel: { unit: ctx.unit, followUps: u ? u.followUps || [] : [], followUpGate: u ? u.followUpGate || null : ctx.followUpGate } };
       renderDrawer();
     }
+    refreshBoard();
     refreshStatus();
   }
 
-  // ctx: { unit, caseId|null, followUps, followUpGate }. Built node by node with textContent.
+  // ctx: { unit, caseId|null, followUps, followUpGate }. The items render with the board's card component.
   function renderFollowUpBlock(d, ctx) {
     d.appendChild(el('h4', null, L.FOLLOW_UP_BLOCK_TITLE));
     const gate = ctx.followUpGate || null;
@@ -402,40 +1053,12 @@ export function init(mount, deps = {}) {
     const wl = L.watchLine(gate, firstFacts);
     if (wl) d.appendChild(el('div', null, wl));
     if (!items.length) { d.appendChild(el('div', 'ap-note', 'No follow-up items.')); return; }
+    const list = d.appendChild(el('div', 'ap-panel'));
     for (const m of items) {
-      const box = el('div', 'ap-section');
-      box.setAttribute('data-followup', m.id);
-      const top = el('div', 'ap-row');
-      top.appendChild(el('strong', null, m.title));
-      top.appendChild(el('span', 'ap-badge ap-badge--' + (m.status === 'pending' ? 'action' : 'mute'), m.status));
-      if (m.label) top.appendChild(el('span', 'ap-approval', m.label));
-      box.appendChild(top);
-      if (m.action === 'completeFlag') box.appendChild(el('div', null, L.completeFlagText(m.item)));
-      if (m.why.length) {
-        box.appendChild(el('div', 'ap-note', 'Why this'));
-        const ul = el('ul', 'ap-list');
-        for (const w of m.why) ul.appendChild(el('li', null, w));
-        box.appendChild(ul);
-      }
-      if (m.ai) box.appendChild(el('div', 'ap-note', m.ai));
-      if (m.preview) {
-        let text = '';
-        try { text = renderFollowUpText(m.template, m.item.facts, {}, Object.assign({ refMode: m.preview }, renderOpts(m.item))); } catch (_) { text = ''; }
-        if (text) box.appendChild(el('pre', 'ap-note', text));
-      }
-      if (!m.shadow) {
-        const br = el('div', 'ap-row');
-        if (m.buttons.decisiv) br.appendChild(btn('Open Decisiv reply', () => openFollowUp(m, ctx)));
-        if (m.buttons.dtna) br.appendChild(btn('Open Post to DTNA', () => openFollowUp(m, ctx)));
-        if (m.buttons.relay) br.appendChild(btn('Open Relay comment', () => openFollowUp(m, ctx)));
-        if (m.buttons.dismiss) {
-          const ni = el('input', 'ap-input'); ni.setAttribute('placeholder', 'Note (optional)'); ni.setAttribute('maxlength', '500');
-          br.appendChild(ni);
-          br.appendChild(btn('Dismiss', () => dismissFollowUp(m, ctx, ni.value)));
-        }
-        if (br.children && br.children.length) box.appendChild(br);
-      }
-      d.appendChild(box);
+      const c = L.cardModel(m.item, gate ? Object.assign({ unit: ctx.unit }, gate) : null, { cfg: fuCfg(), fleetRow: fleetRowOf(ctx.unit), now: Date.now() });
+      // The case drawer is already open; no "Open case" button on its own cards.
+      if (ctx.caseId) c.buttons.openCase = false;
+      list.appendChild(renderCard(c, ctx));
     }
   }
 
@@ -544,6 +1167,7 @@ export function init(mount, deps = {}) {
     const r = await call(api.getCase(caseId, { eventsOffset }));
     if (!r || !r.ok || !r.case) return;
     st.drawer = { caseId, eventsOffset, data: r };
+    if (st.settings) openSettings(false);   // one drawer at a time
     renderDrawer();
   }
 
@@ -761,13 +1385,12 @@ export function init(mount, deps = {}) {
     if (!s || s.ok === false) { box.appendChild(el('div', 'ap-note', 'Status unavailable.')); return; }
     const cfg = s.config || {};
     const rb = L.runButtons(s);
-    box.appendChild(check('Autopilot on (observation only)', s.enabled, (v) => save({ enabled: v })));
+    // Autopilot on / Pause / Resume / Run now live in the header and the drawer's Autopilot group; Stop stays here.
     const row = el('div', 'ap-row');
     row.appendChild(el('span', 'ap-note', 'Run state: ' + String(s.runState || '')));
-    row.appendChild(btn('Pause', () => control('pause'), !s.enabled || s.runState === 'paused'));
-    row.appendChild(btn('Resume', () => control('resume'), !s.enabled || s.runState === 'running'));
+    row.appendChild(btn('Resume', () => control('resume'), !s.enabled || s.runState !== 'stopped'));
     row.appendChild(btn('Stop', () => control('stop'), s.runState === 'stopped'));
-    row.appendChild(btn('Run now', () => control('run-now'), rb.runNowDisabled, rb.harnessHint));
+    if (rb.harnessHint) row.appendChild(el('span', 'ap-note', rb.harnessHint));
     box.appendChild(row);
     const fuLine = L.followUpStatusLine(s);
     if (fuLine) box.appendChild(el('div', 'ap-note', fuLine));
@@ -828,7 +1451,6 @@ export function init(mount, deps = {}) {
     const nums = [
       [['oosDays'], 'Days down before a case opens', cfg.oosDays],
       [['maxCasesPerTick'], 'Cases per tick', cfg.maxCasesPerTick],
-      [['intervalMs'], 'Tick interval (ms)', cfg.intervalMs],
       [['ai', 'dailyCap'], 'AI calls per day (0–5000)', cfg.ai ? cfg.ai.dailyCap : cfg.dailyCap],
       [['queue', 'maxConcurrent'], 'Parallel investigations (1–4)', cfg.queue ? cfg.queue.maxConcurrent : null],
     ];
@@ -913,14 +1535,18 @@ export function init(mount, deps = {}) {
     const hadPass = !!(st.coverage && st.coverage.pass);
     st.coverage = cv && cv.ok ? cv : null;
     renderBanners();
+    renderHeader();
+    renderKpis();
     renderTiles();
     renderCoverage();
     if (hadPass !== !!(st.coverage && st.coverage.pass)) renderFilters();   // dropdown values come from the pass
     renderControls();
     renderDiag();
+    if (st.settings) renderSettings();
   }
   async function refresh() {
     await refreshStatus();
+    await refreshBoard();
     await refreshCases();
     await refreshUnits();
     if (st.drawer && st.drawer.unitPanel) {
@@ -936,8 +1562,9 @@ export function init(mount, deps = {}) {
     st.visible = true;
     renderFilters();
     renderUnitFilters();
+    renderTabs();
     refresh();
-    st.timer = setInterval(() => { if (st.visible) refreshStatus(); }, POLL_MS);
+    st.timer = setInterval(() => { if (st.visible) { refreshStatus(); refreshBoard(); } }, POLL_MS);
     try { st.unsub = api.onChanged(() => { if (st.visible) refresh(); }); } catch (_) { st.unsub = null; }
   }
   function hide() {
@@ -965,6 +1592,10 @@ export function init(mount, deps = {}) {
   }
   addTab({ key: 'autopilot', view: 'autopilot', label: 'Autopilot', icon: '🛰️' });
   renderBanners();
+  renderHeader();
+  renderKpis();
+  renderTabs();
+  renderLists();
 
   const handle = { root, show, hide, refresh, get visible() { return st.visible; } };
   _state = { handle };

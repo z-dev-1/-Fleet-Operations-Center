@@ -457,3 +457,33 @@ describe('facade (§B12.4)', () => {
     expect(env.ap.recordAiCommitment('missing', null)).toEqual({ ok: false });
   });
 });
+
+describe('Part C: the board read (followUpBoard, gate summary) and settings applied on the next pass', () => {
+  it('evaluate returns the dealer-facing summary; followUpGatesAll lists it; followUpBoard returns items, gates and sentToday', () => {
+    setup({ rows: [mkRow(), upRow('U200')] });
+    pass();
+    const ev = require('../src/autopilot/offsite-followup').evaluate({ row: mkRow(), now: NOW, cfg: {} });
+    expect(ev.summary).toMatchObject({ stage: 'repair', stageLabel: 'IN REPAIR', etr: '2026-11-26', etrMissed: true, dealerName: 'Example Truck Center',
+      component: 'Engine', refMode: 'dealer', refUrl: EST_URL, dtnaCaseId: null });
+    const gates = env.ctl.followUpGatesAll();
+    expect(gates.map((g) => g.unit)).toEqual(['U100']);
+    expect(gates[0]).toMatchObject({ unit: 'U100', decision: 'stage', summary: { stageLabel: 'IN REPAIR', etrMissed: true } });
+    const b = env.ap.followUpBoard();
+    expect(b).toMatchObject({ ok: true, enabled: true, sentToday: 0, recent: [] });
+    expect(b.items.map((r) => [r.unit_id, r.action, r.status])).toEqual([['U100', 'updateRequest', 'pending']]);
+    expect(b.gates[0].summary.dealerName).toBe('Example Truck Center');
+    setFu({ enabled: false });
+    expect(env.ap.followUpBoard()).toEqual({ ok: true, enabled: false, items: [], recent: [], gates: [], sentToday: 0 });
+  });
+  it('a staleHours change applies on the next pass with no restart (DEALER_FRESH watch at 168 h, staged at 24 h)', () => {
+    setup();
+    setFu({ staleHours: 168 });
+    pass();
+    expect(env.ctl.followUpGateFor('U100')).toMatchObject({ decision: 'watch', gate: 'DEALER_FRESH' });
+    expect(fus().filter((r) => r.status === 'pending')).toEqual([]);
+    setFu({ staleHours: 24 });
+    pass();
+    expect(env.ctl.followUpGateFor('U100')).toMatchObject({ decision: 'stage' });
+    expect(one().status).toBe('pending');
+  });
+});

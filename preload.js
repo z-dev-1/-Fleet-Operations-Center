@@ -556,6 +556,7 @@ expose('autopilot', {
   coverage:        ()        => ipcRenderer.invoke('autopilot:coverage'),
   units:           (filter)  => ipcRenderer.invoke('autopilot:units', filter || {}),
   deepInvestigate: (caseId)  => ipcRenderer.invoke('autopilot:deep-investigate', { caseId }),
+  followups:       ()        => ipcRenderer.invoke('autopilot:followups'),
   onChanged:  (cb)                      => on('autopilot:changed', cb),
 });
 

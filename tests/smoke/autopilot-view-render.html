@@ -1,0 +1,37 @@
+<!doctype html>
+<!-- tests/smoke/autopilot-view-render.html — screenshot harness page for the Part C Autopilot view.
+     Loads the app's theme CSS and the real view module with synthetic fixture data; every window.*
+     preload namespace is a no-op stub, so nothing reaches main, the network or the user's data. -->
+<html lang="en" data-theme="default">
+<head>
+<meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' file: data:; connect-src 'none'" />
+<link rel="stylesheet" href="../../renderer/src/css/nexus-theme.css" />
+<link rel="stylesheet" href="../../renderer/src/css/fleet.css" />
+<style>
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--txt); font-family: 'Segoe UI', Inter, sans-serif; }
+  #topbar { height: 48px; box-sizing: border-box; background: var(--panel); border-bottom: 1px solid var(--bdr); display: flex; align-items: center; gap: 18px; padding: 0 16px; font-size: 13px; color: var(--txt2); }
+  #topbar b { color: var(--txt); }
+  #views { position: fixed; top: 48px; left: 0; right: 0; bottom: 0; }
+</style>
+</head>
+<body>
+<div id="topbar"><b>Fleet Ops</b><span>Fleet</span><span>Repair</span><b>🛰️ Autopilot</b><span>Email</span></div>
+<div id="views"></div>
+<script>
+  // Any window.<preload> access returns a callable no-op (calls resolve to the same stub).
+  (function () {
+    const stub = new Proxy(function () {}, {
+      get: (t, k) => (k === 'then' ? undefined : (k === Symbol.toPrimitive ? () => '' : stub)),
+      apply: () => stub,
+    });
+    for (const k of ['fleet', 'ai', 'sp', 'auth', 'settings', 'aap', 'relay', 'dtna', 'slack', 'zoomMeet', 'aperia', 'autopilot']) window[k] = stub;
+    window.app = new Proxy({ platform: 'win32' }, { get: (t, k) => (k in t ? t[k] : stub) });
+    window.__apErrors = [];
+    window.addEventListener('error', (e) => window.__apErrors.push(String(e.message || e)));
+    window.addEventListener('unhandledrejection', (e) => window.__apErrors.push('unhandled: ' + String(e.reason && e.reason.message || e.reason)));
+  })();
+</script>
+<script type="module" src="./autopilot-view-render.mjs"></script>
+</body>
+</html>

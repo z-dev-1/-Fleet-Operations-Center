@@ -1774,6 +1774,19 @@ function openFollowUpFor(unitId, action) {
 function openFollowUpsAll() {
   return _all('SELECT * FROM ap_followup WHERE status IN ' + FU_OPEN_SQL + ' ORDER BY unit_id, staged_at').map(_parseFu);
 }
+/** recentFollowUps({ sinceMs, limit <= 500 }) -> closed rows with closed_at >= sinceMs, newest first (Part C Activity). */
+function recentFollowUps(opts) {
+  const o = opts || {};
+  const since = Number.isFinite(o.sinceMs) ? o.sinceMs : 0;
+  const limit = Math.max(1, Math.min(500, parseInt(o.limit, 10) || 100));
+  return _all('SELECT * FROM ap_followup WHERE status NOT IN ' + FU_OPEN_SQL + ' AND closed_at IS NOT NULL AND closed_at >= ? ORDER BY closed_at DESC, followup_id ASC LIMIT ?',
+    since, limit).map(_parseFu);
+}
+/** sentFollowUpCount(sinceMs) -> rows closed as sent_seen / sent_dm since sinceMs. */
+function sentFollowUpCount(sinceMs) {
+  const r = _get("SELECT COUNT(*) AS n FROM ap_followup WHERE status IN ('sent_seen', 'sent_dm') AND closed_at >= ?", Number.isFinite(sinceMs) ? sinceMs : 0);
+  return r ? Number(r.n) || 0 : 0;
+}
 function followUpByFp(unitId, fp) {
   return _parseFu(_get('SELECT * FROM ap_followup WHERE unit_id = ? AND fingerprint = ?', normUnit(unitId), String(fp)));
 }
@@ -2041,7 +2054,7 @@ module.exports = {
   claimJudgeable, applyJudgment, recordJudgeFailure, recordDmAttempt, markDelivered, upsertLedger,
   upsertCommitment, markCommitmentAiTried, reserveFuCounter, reserveDmSlot, metaSet,
   // off-site follow-up reads
-  listFollowUps, openFollowUpFor, openFollowUpsAll, followUpByFp, followUpById, pendingFollowUpUnits, pendingNoCaseUnits,
+  listFollowUps, openFollowUpFor, openFollowUpsAll, recentFollowUps, sentFollowUpCount, followUpByFp, followUpById, pendingFollowUpUnits, pendingNoCaseUnits,
   listJudgeable, listDmDue, ledgerFor, commitmentsFor, commitmentsNeedingAi, metaGet, openCasesWithVendorFollowUp,
   FU_OPEN,
   ISSUE_KEY,
