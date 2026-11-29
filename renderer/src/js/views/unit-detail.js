@@ -781,6 +781,15 @@ function _teardownVendorBus() {
   _vendorUnsubs = [];
 }
 
+// Off-fn for the live-timeline notes:updated IPC listener (renderRepairPane).
+// Kept so a re-render, unit switch or close removes the previous listener
+// instead of adding one more per render.
+let _notesUnsub = null;
+function _teardownNotesSub() {
+  if (typeof _notesUnsub === 'function') { try { _notesUnsub(); } catch (_) {} }
+  _notesUnsub = null;
+}
+
 // S24-2: complete banner -- caseUrl deep-link + SR copy
 function _renderCompleteBanner(el, p) {
   const sr    = p.caseNumber || "";
@@ -2399,8 +2408,9 @@ export function renderRepairPane(unit){
 
   
   // Live timeline update: when AI or user adds to timeline, refresh instantly
+  _teardownNotesSub();
   if (window.fleet && window.fleet.onNotesUpdated) {
-    window.fleet.onNotesUpdated(function(data) {
+    _notesUnsub = window.fleet.onNotesUpdated(function(data) {
       if (data && data.unitId === unit.equipmentId && data.timeline) {
         var tlEl = document.querySelector('.dp-orcha-timeline');
         if (tlEl) {
@@ -3695,6 +3705,7 @@ function close() {
       if (_panel) _panel.innerHTML = '';
       _unit = null;
       _teardownVendorBus();
+      _teardownNotesSub();
     }, 300);
   }
   bus.emit('ui:unit-deselect');
@@ -3879,6 +3890,7 @@ export function init(container) {
 
   bus.on('ui:unit-deselect', () => {
     if (_panel) _panel.classList.remove('detail-panel--open');
+    _teardownNotesSub();   // reopening always re-renders and re-subscribes
   });
 
   // Live WR refresh: the detail panel renders ONCE from the unit object captured

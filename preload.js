@@ -74,7 +74,7 @@ expose('fleet', {
   onWindowStateChanged: (cb) => on('win:state-changed', cb),
   onBriefing:   (cb) => on('orcha:morning-briefing', cb),
   onConnectionStatus: (cb) => on('app:connection-status', cb),
-  onMidwayStatus: (cb) => { on('app:midway-renewing', (d) => cb({...d, status:'renewing'})); on('app:midway-renewed', (d) => cb({...d, status:'renewed'})); on('app:midway-expired', (d) => cb({...d, status:'expired'})); },
+  onMidwayStatus: (cb) => { const offs = [on('app:midway-renewing', (d) => cb({...d, status:'renewing'})), on('app:midway-renewed', (d) => cb({...d, status:'renewed'})), on('app:midway-expired', (d) => cb({...d, status:'expired'}))]; return () => offs.forEach((off) => off()); },
   queueOffline: (uid, text) => ipcRenderer.invoke('offline:queue', uid, text),
   getOfflineCount: () => ipcRenderer.invoke('offline:count'),
   repairHistory: (uid) => ipcRenderer.invoke('fleet:repair-history', uid),
@@ -792,7 +792,7 @@ expose('bubble', {
   // handlers live in the main process regardless of which renderer calls.
   getOpacity:       ()       => ipcRenderer.invoke('bubble:get-opacity'),
   setOpacity:       (v)      => ipcRenderer.send('bubble:set-opacity', v),
-  onOpacityChanged: (cb)     => ipcRenderer.on('bubble:opacity-changed', (_e, v) => cb(v)),
+  onOpacityChanged: (cb)     => on('bubble:opacity-changed', cb),
   quit:           ()       => ipcRenderer.send('app:quit'),
 });
 
