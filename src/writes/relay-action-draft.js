@@ -391,7 +391,163 @@ function renderOffsiteUpdate(facts, slots) {
   ]);
 }
 
-function renderUpdateRequest(facts) {
+// ── off-site follow-up templates (renderUpdateRequest opts.followUp) ─────────
+// Twin of renderer relay-actions.js renderDecisivUpdateRequest's followUp branch: same
+// constants, same rules, pinned by tests/followup-template-parity.test.js.
+const TITLES = Object.freeze({
+  CONFIRMATION_NEEDED: 'CONFIRMATION NEEDED',
+  FOLLOW_UP: 'FOLLOW-UP',
+  UPDATE_REQUEST_REVISED: 'UPDATE REQUEST',
+  PARTS_UPDATE_REQUEST: 'PARTS UPDATE REQUEST',
+  ETR_CONFIRMATION: 'ETR CONFIRMATION',
+  STATUS_CHECK: 'STATUS CHECK',
+  UPDATE_REQUEST: 'UPDATE REQUEST',
+  OFFSITE_UPDATE: 'OFFSITE',
+  JUSTME_QUESTION: '\u2753',
+  COMPLETE_FLAG: '\u2705 REPAIR COMPLETE',
+});
+const FU_TEMPLATE_IDS = Object.freeze(['CONFIRMATION_NEEDED', 'FOLLOW_UP', 'UPDATE_REQUEST_REVISED', 'PARTS_UPDATE_REQUEST',
+  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST']);
+const FU_REF_MODES = Object.freeze(['dealer', 'relay', 'proposal']);
+const FU_REASON_TEMPLATES = Object.freeze(['UPDATE_REQUEST', 'UPDATE_REQUEST_REVISED', 'FOLLOW_UP', 'PARTS_UPDATE_REQUEST']);
+const FU_MAX_LINES = 10;
+const FU_ASK_KEY_RE = /^[A-Z_]{2,20}$/;
+const FU_ASK_TEXT_RE = /^[A-Z0-9 /#(),.:_+-]{1,120}$/;
+const FU_CONFIRM_TEXT_RE = /^[A-Z0-9 /,.()-]{1,160}$/;
+const FU_URL_RE = /https?:\/\/[^\s]+/gi;
+
+function _fuPlain(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const p = Object.getPrototypeOf(v);
+  return p === Object.prototype || p === null;
+}
+function _fuStr(v) { return typeof v === 'string' ? v.trim() : (typeof v === 'number' && Number.isFinite(v) ? String(v) : ''); }
+function _fuMd(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) {
+    const d = new Date(v);
+    return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0');
+  }
+  const m = /^\d{4}-(\d{2})-(\d{2})/.exec(_fuStr(v));
+  return m ? m[1] + '/' + m[2] : '';
+}
+// 1 -> '1 DAY', n -> 'N DAYS'; null for a non-number.
+function formatDays(n) {
+  const v = Number(n);
+  if (n == null || n === '' || !Number.isFinite(v) || v < 0) return null;
+  const d = Math.floor(v);
+  return d + (d === 1 ? ' DAY' : ' DAYS');
+}
+function _fuDecisivUrl(u) {
+  const s = _fuStr(u);
+  if (!s || /[\s"'<>]/.test(s)) return null;
+  try {
+    const x = new URL(s);
+    return x.protocol === 'https:' && x.hostname.toLowerCase().endsWith('.decisiv.net') ? s : null;
+  } catch (_) { return null; }
+}
+function _fuEscRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function _fuCleanSlot(text, contacts) {
+  let s = require('../orcha/redact_sharing').redactForSharing(String(text == null ? '' : text).replace(FU_URL_RE, ' '));
+  (Array.isArray(contacts) ? contacts : []).forEach((c) => {
+    const n = String((c && c.name) || '').trim().replace(/\s+/g, ' ');
+    if (n.length < 3) return;
+    const re = new RegExp('(^|[^A-Za-z0-9])' + _fuEscRe(n).replace(/ /g, '\\s+') + '(?=$|[^A-Za-z0-9])', 'gi');
+    s = s.replace(re, '$1');
+  });
+  return s.replace(/\s{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').replace(/^[\s,;:-]+/, '').trim();
+}
+function _fuOption(opts) {
+  const fu = _isObj(opts) ? opts.followUp : null;
+  return _fuPlain(fu) && FU_TEMPLATE_IDS.includes(fu.templateId) ? fu : null;
+}
+function _fuRef(f, refMode) {
+  const ro = _fuStr(f.ro);
+  const caseNo = /^\d{1,15}$/.test(_fuStr(f.caseNo)) ? _fuStr(f.caseNo) : '';
+  const url = _fuDecisivUrl(f.refUrl);
+  const dtna = /^\d{1,12}$/.test(_fuStr(f.dtnaCaseNo)) ? _fuStr(f.dtnaCaseNo) : '';
+  let id = '';
+  if (refMode === 'relay') id = url || (caseNo ? 'CASE ' + caseNo : '');
+  else if (refMode === 'proposal') id = dtna ? 'DTNA CASE ' + dtna : (caseNo ? 'CASE ' + caseNo : (url || ''));
+  else id = caseNo ? 'CASE ' + caseNo : (url || '');
+  const parts = [id, ro ? 'RO ' + ro : ''].filter(Boolean);
+  return parts.length ? 'REF: ' + parts.join(' \u00B7 ') : null;
+}
+function _fuLineSafe(line) {
+  const urls = String(line).match(FU_URL_RE) || [];
+  return urls.every((u) => _fuDecisivUrl(u.replace(/[.,;)]+$/, '')));
+}
+// The follow-up template text (ALL CAPS except URLs, <= DRAFT_MAX, <= 10 lines).
+function _renderFollowUp(facts, slots, fu, contacts) {
+  const f = _fuPlain(facts) ? facts : {};
+  const s = _fuPlain(slots) ? slots : {};
+  const id = fu.templateId;
+  const maxAsks = Number.isInteger(fu.maxAsks) && fu.maxAsks >= 1 && fu.maxAsks <= 5 ? fu.maxAsks : 3;
+  const linksBlock = typeof fu.linksBlock === 'boolean' ? fu.linksBlock : true;
+  const repeatOn = typeof fu.repeatRequestLine === 'boolean' ? fu.repeatRequestLine : true;
+  const refMode = FU_REF_MODES.includes(fu.refMode) ? fu.refMode : 'dealer';
+  const drop = Array.isArray(s.drop) ? s.drop.map(String) : [];
+  const asks = (Array.isArray(fu.asks) ? fu.asks : [])
+    .filter((a) => _fuPlain(a) && FU_ASK_KEY_RE.test(String(a.key)) && FU_ASK_TEXT_RE.test(_fuStr(a.text).toUpperCase()))
+    .filter((a) => !drop.includes(String(a.key)))
+    .slice(0, maxAsks)
+    .map((a) => _fuStr(a.text).toUpperCase());
+  const etr = _fuMd(f.etr);
+  const asOf = _fuMd(f.stageAsOf);
+  const status = id === 'CONFIRMATION_NEEDED' ? ''
+    : (_fuCleanSlot(s.lastStatus, contacts).slice(0, 80) || _fuCleanSlot(f.stageDetail, contacts) || _fuStr(f.stageLabel));
+  const head = [TITLES[id], _fuStr(f.dealerName), _fuStr(f.unit), _fuStr(f.component)].filter(Boolean).join(' - ');
+  const rep = _fuPlain(fu.repeat) ? fu.repeat : null;
+  const repeat = repeatOn && rep && Number(rep.n) >= 2 && _fuMd(rep.lastAskedAt)
+    ? (Number(rep.n) >= 4 ? '4TH+' : (Number(rep.n) === 3 ? '3RD' : '2ND')) + ' REQUEST - LAST ASKED ' + _fuMd(rep.lastAskedAt) : null;
+  const known = [];
+  const asOfTail = asOf ? ' AS OF ' + asOf : '';
+  if (id === 'UPDATE_REQUEST' || id === 'UPDATE_REQUEST_REVISED') {
+    if (status) known.push('LAST STATUS: ' + status + asOfTail);
+    if (id === 'UPDATE_REQUEST_REVISED' && etr) known.push('ETR ' + etr + ' MISSED.');
+  } else if (id === 'STATUS_CHECK' || id === 'ETR_CONFIRMATION') {
+    const st = [status, etr ? 'ETR ' + etr : ''].filter(Boolean).join(', ');
+    if (st) known.push('LAST STATUS: ' + st + asOfTail);
+  } else if (id === 'FOLLOW_UP') {
+    const c = _fuPlain(fu.commitment) ? fu.commitment : null;
+    if (c && _fuMd(c.at) && _fuMd(c.dueAt)) {
+      known.push((c.source === 'relay' ? 'PER THE ' + _fuMd(c.at) + ' UPDATE' : 'PER YOUR ' + _fuMd(c.at) + ' NOTE')
+        + ', UPDATE WAS EXPECTED ' + _fuMd(c.dueAt) + '.');
+    }
+  } else if (id === 'PARTS_UPDATE_REQUEST') {
+    const ps = f.partsStatus === 'backorder' ? 'PARTS ON BACKORDER' : (f.partsStatus === 'ordered' ? 'PARTS ORDERED' : '');
+    if (ps) known.push('LAST STATUS: ' + ps + asOfTail);
+  } else if (id === 'CONFIRMATION_NEEDED') {
+    for (const c of (Array.isArray(fu.confirmAsks) ? fu.confirmAsks : []).slice(0, 2)) {
+      const t = _fuStr(_fuPlain(c) ? c.text : c).toUpperCase();
+      if (FU_CONFIRM_TEXT_RE.test(t)) known.push(t.replace(/\.$/, '') + '.');
+    }
+  }
+  const calls = Number(f.callAttempts) || 0;
+  let note = null;
+  if (fu.escalate === true && calls > 0) note = 'NOTE: WE CALLED ' + calls + (calls === 1 ? ' TIME' : ' TIMES') + ' WITHOUT AN ANSWER.';
+  else {
+    const raw = typeof s.note === 'string' ? s.note : '';
+    const n = /https?:\/\//i.test(raw) ? '' : _fuCleanSlot(raw, contacts).slice(0, 160);
+    if (n && !asks.some((a) => n.toUpperCase().includes(a))) note = 'NOTE: ' + n;
+  }
+  const dt = formatDays(f.downtimeDays);
+  const reason = FU_REASON_TEMPLATES.includes(id) ? 'REASON: UNIT DOWN' + (dt ? ' \u00B7 DOWNTIME: ' + dt : '') : (dt ? 'DOWNTIME: ' + dt : null);
+  const ref = linksBlock ? _fuRef(f, refMode) : null;
+  const build = (withNote, withRepeat) => [head, withRepeat ? repeat : null].concat(known,
+    asks.length ? ['NEED:'].concat(asks.map((a, i) => ' ' + (i + 1) + '. ' + a)) : [],
+    [withNote ? note : null, reason, ref]).filter((l) => l != null && l !== '');
+  let lines = build(true, true);
+  if (lines.length > FU_MAX_LINES) lines = build(false, true);
+  if (lines.length > FU_MAX_LINES) lines = build(false, false);
+  lines = lines.slice(0, FU_MAX_LINES).filter(_fuLineSafe);
+  return toCaps(lines.join('\n')).slice(0, DRAFT_MAX);
+}
+
+// opts.followUp (a plain object with a known templateId) renders an off-site follow-up
+// template; without it the legacy UPDATE REQUEST below is unchanged.
+function renderUpdateRequest(facts, slots, opts) {
+  const fu = _fuOption(opts);
+  if (fu) return { text: _renderFollowUp(facts, slots, fu, opts.contacts), placeholders: [] };
   const f = facts || {};
   let tail = '';
   if (!f.etr) tail = ' NO ETR GIVEN';
@@ -633,4 +789,5 @@ module.exports = {
   collectFacts, freshnessOf, guardSlot,
   renderOffsiteUpdate, renderUpdateRequest, renderHveEstSubmitted, renderEscalationReason,
   buildActionPrompt, draftAction, _setDepsForTest,
+  TITLES, FU_TEMPLATE_IDS, formatDays,
 };

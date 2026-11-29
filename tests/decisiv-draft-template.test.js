@@ -135,3 +135,41 @@ describe('renderDecisivUpdateRequest', () => {
     expect(t.length).toBeLessThanOrEqual(ra.ESC_MAX);
   });
 });
+
+describe('followUp option (off-site follow-up §B8.5): legacy byte-identity first', () => {
+  // Expected strings produced by the 5138e3a renderDecisivUpdateRequest on the same inputs.
+  const PAT = [{ id: 'x1', name: 'Pat Example' }];
+  const SLOTS = { lastStatus: 'Pat Example says in repair $500', need: ['ETR'], note: 'call 555-123-4567' };
+  it('renderDecisivUpdateRequest(facts, slots, { contacts }) is byte-identical to 5138e3a', () => {
+    const f = ra.decisivDraftFacts(BASE, NOW);
+    expect(ra.renderDecisivUpdateRequest(f, {}, { contacts: PAT })).toBe('UPDATE REQUEST - EXAMPLE TRUCK CENTER - U100 - ENGINE\nLAST STATUS: REPAIR IN PROGRESS AS OF 11/18\nNO UPDATE IN 2 DAYS 2 HOURS.\nNEED: CURRENT STATUS / ETR / NEXT STEP\nREASON: UNIT DOWN\nDOWNTIME: 3 DAYS 5 HOURS\nVENDOR WO: RO-5555');
+    expect(ra.renderDecisivUpdateRequest(f, SLOTS, { contacts: PAT })).toBe('UPDATE REQUEST - EXAMPLE TRUCK CENTER - U100 - ENGINE\nLAST STATUS: SAYS IN REPAIR AS OF 11/18\nNO UPDATE IN 2 DAYS 2 HOURS.\nNEED: ETR\nREASON: UNIT DOWN\nDOWNTIME: 3 DAYS 5 HOURS\nVENDOR WO: RO-5555\nNOTE: CALL');
+    const f2 = ra.decisivDraftFacts({ equipmentId: 'U2', repairEtc: '2026-11-18', partsStatus: 'ordered', urgent: true }, NOW);
+    expect(ra.renderDecisivUpdateRequest(f2, {}, { contacts: PAT })).toBe('UPDATE REQUEST - UNKNOWN - U2 - UNKNOWN\nLAST STATUS: UNKNOWN\nETR MISSED.\nNEED: CURRENT STATUS / REVISED ETR / PARTS ETA / PART NUMBERS / NEXT STEP\nREASON: URGENT - UNIT DOWN');
+    expect(ra.renderDecisivUpdateRequest(ra.decisivDraftFacts({}, NOW), {})).toBe('UPDATE REQUEST - UNKNOWN - UNKNOWN - UNKNOWN\nLAST STATUS: UNKNOWN\nNEED: CURRENT STATUS / ETR / NEXT STEP\nREASON: UNIT DOWN');
+  });
+  it('an invalid followUp (not a plain object, unknown templateId) runs the legacy path', () => {
+    const f = ra.decisivDraftFacts(BASE, NOW);
+    const legacy = ra.renderDecisivUpdateRequest(f, {}, { contacts: PAT });
+    expect(ra.renderDecisivUpdateRequest(f, {}, { contacts: PAT, followUp: { templateId: 'NOPE' } })).toBe(legacy);
+    expect(ra.renderDecisivUpdateRequest(f, {}, { contacts: PAT, followUp: 'STATUS_CHECK' })).toBe(legacy);
+    expect(ra.renderDecisivUpdateRequest(f, {}, { contacts: PAT, followUp: null })).toBe(legacy);
+  });
+  it('renderFollowUpText(id, ...) equals renderDecisivUpdateRequest(..., { followUp: { templateId: id } })', () => {
+    const facts = { unit: 'U100', dealerName: 'Example Truck Center', etr: '2026-12-10', caseNo: '21500001', ro: '55', downtimeDays: 4 };
+    const asks = [{ key: 'ON_TRACK', text: 'CONFIRM REPAIR STILL ON TRACK FOR 12/10 ETR' }];
+    const a = ra.renderFollowUpText('STATUS_CHECK', facts, {}, { asks, contacts: PAT });
+    expect(a).toBe(ra.renderDecisivUpdateRequest(facts, {}, { contacts: PAT, followUp: { templateId: 'STATUS_CHECK', asks } }));
+    expect(a.split('\n')[0]).toBe('STATUS CHECK - EXAMPLE TRUCK CENTER - U100');
+  });
+  it('followUpComposerFacts: scalars only, internal keys dropped, parts ids validated (<= 3), live caseId replaces caseNo', () => {
+    const item = { facts: {
+      unit: 'U100', caseNo: '21500001', downtimeDays: 4, etrMissed: false, serviceUrl: 'https://aap.example/x', signals: ['url'], lifecycleState: 'Unavailable',
+      partNumbers: ['AB-1', 'CD_2+3', 'bad id', 'X'.repeat(41), 'EF-4', 'GH-5'], orderNumbers: 'not-an-array', nested: { a: 1 }, long: 'z'.repeat(121),
+    } };
+    const f = ra.followUpComposerFacts(item, { caseId: '21509999' });
+    expect(f).toEqual({ unit: 'U100', caseNo: '21509999', downtimeDays: 4, etrMissed: false, partNumbers: ['AB-1', 'CD_2+3', 'EF-4'] });
+    expect(ra.followUpComposerFacts(null)).toEqual({});
+    expect(ra.followUpComposerFacts(item).caseNo).toBe('21500001');
+  });
+});

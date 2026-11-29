@@ -1,0 +1,428 @@
+'use strict';
+/**
+ * autopilot/offsite-followup.js — the per-unit follow-up evaluation (off-site follow-up design
+ * §B5; mandatory fixes MF-3, MF-8, MF-9). Pure: no I/O, no clock reads, no AI.
+ *
+ * evaluate(input) decides, for one down unit, what (if anything) to stage: an Offsite Update
+ * Relay comment, a dealer template (or proposal text when the unit has no Decisiv reply ref),
+ * a dealer question for the user's private channel, or an internal repair-complete flag. Gates
+ * G1-G9 run in order. The input is exactly { row, canonicalUnit, decisivCase, ledger,
+ * commitments, partsEtas, caseReasons, aiVendorFollowUp, now, cfg }; follow-up item rows are
+ * never an input, so a staged item can never close itself.
+ */
+
+const OT = require('./offsite-truth');
+const L = require('./fu-ledger');
+const T = require('./fu-timing');
+const CM = require('./fu-commitments');
+const A = require('./fu-asks');
+
+const DAY = T.DAY;
+const HOUR = T.HOUR;
+
+const GATES = Object.freeze({
+  NOT_OFFSITE: 'NOT_OFFSITE', NO_EPISODE_EVIDENCE: 'NO_EPISODE_EVIDENCE', WE_OWE_REPLY: 'WE_OWE_REPLY',
+  WE_OWE_DECISION: 'WE_OWE_DECISION', WE_OWE_APPROVAL: 'WE_OWE_APPROVAL', REPAIR_COMPLETE: 'REPAIR_COMPLETE',
+  RECORD_READY_UNVERIFIED: 'RECORD_READY_UNVERIFIED', NO_REPLY_REF: 'NO_REPLY_REF', DEALER_FRESH: 'DEALER_FRESH',
+  FAR_ETR_QUIET: 'FAR_ETR_QUIET', COMMITMENT_PENDING: 'COMMITMENT_PENDING', DUPLICATE_PENDING: 'DUPLICATE_PENDING',
+  DISMISSED: 'DISMISSED', ANSWERED: 'ANSWERED', OUR_NOTE_COOLDOWN: 'OUR_NOTE_COOLDOWN', NOTHING_DUE: 'NOTHING_DUE',
+  NO_NEW_OFFSITE_FACTS: 'NO_NEW_OFFSITE_FACTS', RELAY_CURRENT: 'RELAY_CURRENT',
+});
+const INTERNAL_FACT_KEYS = Object.freeze([
+  'serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName', 'destinationCity', 'destinationState',
+  'towHint', 'signals', 'lifecycleState',
+]);
+const DEFAULTS = Object.freeze({
+  scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, preEtrBusinessDays: 1,
+  businessDays: true, commitmentGraceHours: 3, escalateNoUpdateDays: 3, escalateOnCallAttempts: true,
+  ourAskCooldownHours: 48, closeThresholdHours: 4, maxAsks: 3,
+});
+const PART_RE = /^[A-Z0-9][A-Z0-9_+./-]{0,39}$/i;
+
+function _s(v) { return typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : ''); }
+function _isObj(v) { return !!v && typeof v === 'object' && !Array.isArray(v); }
+function _ms(v) { if (typeof v === 'number') return Number.isFinite(v) ? v : null; const t = Date.parse(_s(v)); return Number.isFinite(t) ? t : null; }
+function _first(...vs) { for (const v of vs) { const s = _s(v).trim(); if (s) return s; } return null; }
+function _cfg(cfg) {
+  const src = _isObj(cfg) && _isObj(cfg.followUp) ? cfg.followUp : (_isObj(cfg) ? cfg : {});
+  const out = Object.assign({}, DEFAULTS);
+  for (const k of Object.keys(src)) if (src[k] !== undefined && src[k] !== null) out[k] = src[k];
+  return out;
+}
+
+// ── Predicate, reply ref, case number ──────────────────────────────────────
+function _towRefs(row) {
+  const t = row.towRefs;
+  return Array.isArray(t) ? t.length > 0 : !!_s(t).trim();
+}
+/** isOffsite(row, canonicalUnit) -> { offsite, signals, towHint } (FR-1). */
+function isOffsite(row, canonicalUnit) {
+  const r = _isObj(row) ? row : {};
+  const cu = _isObj(canonicalUnit) ? canonicalUnit : {};
+  const signals = [];
+  if (['offsiteShopEventUrl', 'savedOffsiteUrl', 'asistSrUrl'].some((k) => _s(r[k]).trim())) signals.push('url');
+  if (r.lifecycleReason === 'Offsite Shop Repair') signals.push('reason');
+  if (cu.location === 'offsite') signals.push('canonical_offsite');
+  const tow = _towRefs(r);
+  const dealerWr = !!_s(r.dealerName).trim() && (!r._offsiteWrId || r._offsiteWrId === r.workRequestId);
+  if (cu.location === 'in_transit' && tow && dealerWr) signals.push('tow_to_dealer');
+  const towHint = (cu.location === 'in_transit' || tow) && !signals.includes('tow_to_dealer');
+  return { offsite: /unavail/i.test(_s(r.lifecycleState)) && signals.length > 0, signals, towHint };
+}
+
+const REPLY_HOST_RE = /^(?:volvopg\.asist|pssmfleet|paccarpg)\.decisiv\.net$/i;
+/** replyRefOf(row) -> { estimateId, srUrl } for the current WR's Decisiv estimate URL, else null. */
+function replyRefOf(row) {
+  const r = _isObj(row) ? row : {};
+  for (const k of ['asistSrUrl', 'offsiteShopEventUrl', 'savedOffsiteUrl']) {
+    let u;
+    try { u = new URL(String(r[k] || '')); } catch (_) { continue; }
+    const m = /^\/fleet\/estimates\/(\d{1,15})(?:\/|$)/.exec(u.pathname);
+    if (u.protocol === 'https:' && REPLY_HOST_RE.test(u.host) && m && (!r._offsiteWrId || r._offsiteWrId === r.workRequestId)) {
+      return { estimateId: m[1], srUrl: 'https://' + u.host.toLowerCase() + '/fleet/estimates/' + m[1] };
+    }
+  }
+  return null;
+}
+
+/** caseNumberOf(row, { episode }) -> the Decisiv case number for the dealer REF, or null. */
+function caseNumberOf(row, opts) {
+  const r = _isObj(row) ? row : {};
+  const ref = replyRefOf(r);
+  const id = _s(r.decisivCaseId).trim();
+  if (/^\d{7,9}$/.test(id) && (!ref || id !== ref.estimateId)) return id;
+  const start = opts && opts.episode && Number.isFinite(opts.episode.startMs) ? opts.episode.startMs : null;
+  let best = null;
+  for (const n of L.parseNotes(r)) {
+    if (n.episode === 'prior' || (start != null && n.at < start - 3 * DAY)) continue;
+    const m = /Case #(\d{7,9})/.exec(n.text);
+    if (m && (!ref || m[1] !== ref.estimateId)) best = m[1];
+  }
+  return best;
+}
+
+// MF-9: local pure copy of the writes-layer DTNA ownership rule (relay-action-draft.js lines 180-195).
+function _ownedOffsiteUrls(r) {
+  if (r._offsiteWrId && r.workRequestId && String(r._offsiteWrId) !== String(r.workRequestId)) return [];
+  return [r.offsiteShopEventUrl, r.savedOffsiteUrl, r.asistSrUrl].map((v) => _s(v).trim()).filter(Boolean);
+}
+const _DTNA_CASE_URL_RE = /^https:\/\/dtna\.my\.site\.com\/Servicetracker\/s\/case\/500[A-Za-z0-9]{15}/;
+function _ownedDtnaCaseNumber(r) {
+  const no = _s(r.dtnaCaseNumber).trim();
+  if (!no) return null;
+  return _ownedOffsiteUrls(r).some((u) => _DTNA_CASE_URL_RE.test(u) && !/[\s"'<>]/.test(u)) ? no : null;
+}
+function _ownedDecisivUrl(r) {
+  for (const u of _ownedOffsiteUrls(r)) {
+    if (/[\s"'<>]/.test(u)) continue;
+    try {
+      const parsed = new URL(u);
+      if (parsed.protocol === 'https:' && parsed.hostname.toLowerCase().endsWith('.decisiv.net')) return u;
+    } catch (_) { /* not a URL */ }
+  }
+  return null;
+}
+
+// ── Episode (MF-8) ─────────────────────────────────────────────────────────
+function episodeOf(row) {
+  const r = _isObj(row) ? row : {};
+  const created = Date.parse(_s(r.created));
+  if (Number.isFinite(created)) return { startMs: created, from: 'created' };
+  const cands = [];
+  const since = _ms(r.offsiteStageSince);
+  if (since != null) cands.push(since);
+  const rf = _isObj(r.relayFacts) ? r.relayFacts : null;
+  if (rf && Array.isArray(rf.events) && (!r.relayFactsWr || !r.workRequestId || r.relayFactsWr === r.workRequestId)) {
+    for (const e of rf.events) { const t = _isObj(e) ? _ms(e.at) : null; if (t != null) cands.push(t); }
+  }
+  return cands.length ? { startMs: Math.min(...cands), from: 'evidence' } : { startMs: null, from: null };
+}
+function downtimeDaysOf(row, now) {
+  const created = Date.parse(_s(row.created));
+  if (Number.isFinite(created) && now >= created) return Math.floor((now - created) / DAY);
+  const m = /(\d+)\s*d/i.exec(_s(row.workDuration));
+  return m ? Number(m[1]) : null;
+}
+
+// ── Facts block (§B5.3) ────────────────────────────────────────────────────
+function _ids(row, kind, F) {
+  const out = [];
+  for (const f of OT.allFacts(row)) {
+    if (f.kind !== kind || !(F.offsiteF(f) || F.relayCommentF(f) || F.relayStructF(f))) continue;
+    const v = _s(f.value).trim().toUpperCase();
+    if (v && PART_RE.test(v) && !out.includes(v)) out.push(v);
+  }
+  return out.slice(0, 3);
+}
+function _newestAt(row, kind, F) {
+  let best = null;
+  for (const f of OT.allFacts(row)) {
+    if (f.kind !== kind || !(F.offsiteF(f) || F.relayCommentF(f) || F.relayStructF(f))) continue;
+    const t = _ms(f.at);
+    if (t != null && (best == null || t > best)) best = t;
+  }
+  return best;
+}
+function _ymd(v) { const m = /^(\d{4}-\d{2}-\d{2})/.exec(_s(v)); return m ? m[1] : null; }
+
+function buildFacts(ctx) {
+  const { row, dc, resolver, approval, ref, caseNo, now, partsEta, F } = ctx;
+  const fields = resolver.fields;
+  const stage = fields.stage.value;
+  const etr = fields.etr.value;
+  const lastDealerUpdateAt = Math.max(resolver.lastOffsiteAt || 0, resolver.lastRelayClaimAt || 0) || null;
+  const roRaw = _first(row.vendorWorkOrderId, row.dealerRo, row.decisivRoNumber, dc.roNumber);
+  const estimateId = ref ? ref.estimateId : null;
+  const facts = {
+    unit: _first(row.equipmentId),
+    component: _first(row.savedPrimaryComponent, row.level1, row.serviceCategory),
+    dealerName: _first(row.dealerName, dc.dealerShortName, row.vendor),
+    dealerCity: _first(row.dealerCity, dc.dealerCity),
+    dealerState: _first(row.dealerState, dc.dealerState),
+    estimateId,
+    caseNo,
+    ro: roRaw && roRaw !== caseNo && roRaw !== estimateId ? roRaw : null,
+    stage,
+    stageLabel: stage ? OT.STAGE_LABEL[stage] : null,
+    stageDetail: _first(row.offsiteStageDetail) ? _first(row.offsiteStageDetail).slice(0, 120) : null,
+    stageAsOf: fields.stage.at,
+    etr,
+    etrMissed: !!(etr && etr < T.localYmd(now)),
+    partsStatus: fields.parts.conflict ? 'unconfirmed' : fields.parts.value,
+    partNumbers: _ids(row, 'part', F),
+    orderNumbers: _ids(row, 'order', F),
+    partsEta: partsEta ? partsEta.ymd : null,
+    pmDue: _ymd(row.pmDue),
+    dotDue: _ymd(row.dotDue),
+    lastDealerUpdateAt,
+    callAttempts: Number(row.dealerCallAttempts) || 0,
+    etcSlipCount: Number(row.etcSlipCount) || 0,
+    refUrl: ref ? ref.srUrl : _ownedDecisivUrl(row),
+    dtnaCaseNo: _ownedDtnaCaseNumber(row),
+    hasEstimate: approval.state !== 'none' || OT.allFacts(row).some((f) => f.kind === 'estimate' && F.current(f)),
+    partsArrivedAt: fields.parts.value === 'arrived' && fields.parts.at != null ? T.localYmd(fields.parts.at) : null,
+    partsDelay: /parts\s*delay/i.test(_s(row.lifecycleReason)),
+    pmAddedToRo: row.pmAddedToRo === true,
+  };
+  const dd = downtimeDaysOf(row, now);
+  if (dd != null) facts.downtimeDays = dd;
+  if (facts.dtnaCaseNo && !/^\d{1,12}$/.test(facts.dtnaCaseNo)) facts.dtnaCaseNo = null;
+  return facts;
+}
+function internalFactsOf(row, pred) {
+  return {
+    serviceUrl: _first(row.serviceUrl), decisivUrl: _first(row.asistSrUrl, row.offsiteShopEventUrl, row.savedOffsiteUrl),
+    aapExpectedCompletedAt: _first(row.aapExpectedCompletedAt), destinationName: _first(row.destinationName),
+    destinationCity: _first(row.destinationCity), destinationState: _first(row.destinationState),
+    towHint: pred.towHint, signals: pred.signals.slice(), lifecycleState: _first(row.lifecycleState),
+  };
+}
+
+// ── Questions to us (§B5.6) and canonical triggers ─────────────────────────
+function _questionTrigger(row, cu, dc, episode, now) {
+  const start = Number.isFinite(episode.startMs) ? episode.startMs : null;
+  const notes = L.parseNotes(row).filter((n) => n.episode !== 'prior' && !(start != null && n.at < start - 3 * DAY) && n.at <= now + DAY);
+  const off = notes.filter((n) => n.side === 'dealer' || n.side === 'oem');
+  const ours = notes.filter((n) => n.side === 'amazon');
+  const newestOff = off.length ? off[off.length - 1] : null;
+  const newestOurs = ours.length ? ours[ours.length - 1].at : null;
+  if (newestOff && (newestOurs == null || newestOff.at > newestOurs)
+    && L.isQuestionToUs(newestOff, [row.dealerName, dc.dealerShortName])) {
+    return { trigger: null, noteAt: newestOff.at, noteSha: L.sha1(newestOff.text), side: newestOff.side };
+  }
+  let trigger = null;
+  const awaiting = cu.awaitingReply;
+  if (cu.decisionRequired === true) trigger = 'decision_required';
+  else if (cu.nextActionType === 'reply_to_vendor') trigger = 'reply_to_vendor';
+  else if ((Array.isArray(awaiting) && awaiting.length) || (typeof awaiting === 'string' && awaiting.trim())) trigger = 'awaiting_reply';
+  if (!trigger) return null;
+  return { trigger, noteAt: newestOff ? newestOff.at : 0, noteSha: L.sha1('canonical|' + trigger), side: newestOff ? newestOff.side : null };
+}
+
+function _hasEpisodeEvidence(row, resolver, F, episode, dc) {
+  const start = Number.isFinite(episode.startMs) ? episode.startMs : null;
+  for (const f of OT.allFacts(row)) if (F.offsiteF(f) && _ms(f.at) != null) return true;
+  const ev = _isObj(row.offsiteFacts) && Array.isArray(row.offsiteFacts.events) ? row.offsiteFacts.events : [];
+  if (ev.some((e) => _isObj(e) && (e.side === 'dealer' || e.side === 'oem') && _ms(e.at) != null && F.current(e))) return true;
+  const since = _ms(row.offsiteStageSince);
+  if (since != null && (start == null || since >= start - 3 * DAY)) return true;
+  const dcs = _ms(dc.stageSince);
+  if (dcs != null && (start == null || dcs >= start - 3 * DAY)) return true;
+  return resolver.lastRelayClaimAt != null;
+}
+function _recordReady(caseReasons) {
+  return (Array.isArray(caseReasons) ? caseReasons : []).some((r) => r === 'RECORD_READY_FOR_PICKUP'
+    || (_isObj(r) && (r.recordRepairPhase === 'ready_for_pickup' || r.repair_phase === 'ready_for_pickup')));
+}
+
+function _md(ms) { const d = new Date(ms); return String(d.getMonth() + 1).padStart(2, '0') + '/' + String(d.getDate()).padStart(2, '0'); }
+function _commitmentsOf(list) {
+  return (Array.isArray(list) ? list : []).filter(_isObj).map((c) => ({
+    side: c.side, source: c.source, at: _ms(c.at), dueAt: _ms(c.dueAt != null ? c.dueAt : c.due_at), kind: c.kind,
+    via: c.via, msgKey: c.msgKey || c.msg_key || null,
+  })).filter((c) => c.at != null);
+}
+
+/** evaluate(input) -> Evaluation (§B5). */
+function evaluate(input) {
+  const x = _isObj(input) ? input : {};
+  const row = _isObj(x.row) ? x.row : {};
+  const cu = _isObj(x.canonicalUnit) ? x.canonicalUnit : {};
+  const dc = _isObj(x.decisivCase) && x.decisivCase.ok !== false ? x.decisivCase : {};
+  const now = Number.isFinite(x.now) ? x.now : Date.now();
+  const cfg = _cfg(x.cfg);
+  const pred = isOffsite(row, cu);
+  const ref = replyRefOf(row);
+  const episodeKey = _s(row.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+  const base = {
+    decision: 'none', items: [], gate: null, gateDetail: null, relayGate: null, watch: null,
+    resolver: null, approval: null, last: null, episodeKey, predicate: pred,
+  };
+  const done = (o) => Object.assign(base, o);
+
+  // G1
+  const viaScopeAll = !pred.offsite && cfg.scope === 'all' && x.aiVendorFollowUp === true;
+  if (!pred.offsite && !viaScopeAll) return done({ gate: GATES.NOT_OFFSITE });
+
+  // MF-8: episode start; G2
+  const ep = episodeOf(row);
+  if (ep.startMs == null) return done({ gate: GATES.NO_EPISODE_EVIDENCE });
+  const episode = { startMs: ep.startMs };
+  const F = OT.filters(episode, now);
+  const resolver = OT.resolveOffsiteTruth({ row, decisivCase: dc, now, episode, cfg });
+  const approval = OT.resolveApproval({ row, decisivCase: dc, resolver, now, episode });
+  base.resolver = resolver;
+  base.approval = approval;
+  if (!_hasEpisodeEvidence(row, resolver, F, episode, dc)) return done({ gate: GATES.NO_EPISODE_EVIDENCE });
+
+  const ledger = Array.isArray(x.ledger) ? x.ledger : [];
+  const last = L.lastMessages({ row, ledger, now, episode, resolver, decisivCase: dc, episodeKey });
+  base.last = last;
+  const caseNo = caseNumberOf(row, { episode });
+  const partsEtas = Array.isArray(x.partsEtas) ? x.partsEtas : [];
+  const partsEta = A.partsEtaOf({ row, partsEtas, episode, now });
+  const facts = buildFacts({ row, dc, resolver, approval, ref, caseNo, now, partsEta, F });
+  const internal = internalFactsOf(row, pred);
+  const proposal = !pred.offsite || !ref;
+  const refMode = proposal ? 'proposal' : 'dealer';
+  const refOf = () => ({ refMode, caseNo, refUrl: facts.refUrl, ro: facts.ro, dtnaCaseNo: facts.dtnaCaseNo, estimateId: facts.estimateId });
+  const lastOursAt = last.decisiv.ours ? last.decisiv.ours.at : 0;
+  const cycleAt = Math.max(resolver.lastOffsiteAt || 0, lastOursAt || 0);
+  const newEvidenceAt = Math.max(resolver.lastOffsiteAt || 0, resolver.lastRelayClaimAt || 0) || null;
+  base.newEvidenceAt = newEvidenceAt;
+
+  // Offsite Update (§B9): off-site units only, not after G3b.
+  const offsiteUpdate = () => {
+    if (!pred.offsite) return [];
+    const norm = L.normalizeFacts(resolver, facts);
+    const g = L.offsiteUpdateGate({ resolver, norm, last, ledger, episodeKey });
+    if (!g.stage) { base.relayGate = g.relayGate; return []; }
+    const spec = {
+      action: 'offsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts, internal, norm, ref: refOf(),
+      repeat: null, commitment: null, escalate: false, escalateReason: null, why: g.fields.map((k) => 'new off-site ' + k),
+    };
+    spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+    return [spec];
+  };
+
+  // G3b (off-site only)
+  if (pred.offsite) {
+    const q = _questionTrigger(row, cu, dc, episode, now);
+    if (q) {
+      const gate = approval.state === 'pending' ? GATES.WE_OWE_APPROVAL
+        : (q.trigger === 'decision_required' ? GATES.WE_OWE_DECISION : GATES.WE_OWE_REPLY);
+      const spec = {
+        action: 'dealerQuestion', template: 'JUSTME_QUESTION', asks: [], confirmAsks: [], facts, internal, ref: refOf(),
+        repeat: null, commitment: null, escalate: false, escalateReason: null, noteAt: q.noteAt, noteSha: q.noteSha,
+        side: q.side, trigger: q.trigger, gate, why: [q.trigger ? 'canonical ' + q.trigger : 'dealer note asks us'],
+        fingerprint: L.sha1(episodeKey + '|dealerQuestion|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
+      };
+      return done({ decision: 'stage', items: [spec], gate });
+    }
+  }
+
+  // G3
+  if (approval.state === 'pending') return done({ gate: GATES.WE_OWE_APPROVAL, items: offsiteUpdate() });
+
+  // G4 / G4b (off-site only)
+  if (pred.offsite) {
+    const readyStage = resolver.fields.stage.value === 'ready';
+    if (readyStage || (cu.status === 'ready_for_pickup' && cu.aiReconciled !== true)) {
+      const rf = resolver.fields.stage;
+      const readyFacts = Object.assign({}, facts, {
+        readyAt: rf.at != null ? T.localYmd(rf.at) : null, readySource: readyStage && rf.source === 'relay' ? 'aap' : 'dealer',
+      });
+      const spec = {
+        action: 'completeFlag', template: 'COMPLETE_FLAG', asks: [], confirmAsks: [], facts: readyFacts, internal, ref: refOf(),
+        repeat: null, commitment: null, escalate: false, escalateReason: null, why: ['repair complete'],
+      };
+      spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+      return done({ decision: 'flag', items: [spec].concat(offsiteUpdate()), gate: GATES.REPAIR_COMPLETE });
+    }
+    if (_recordReady(x.caseReasons)) return done({ gate: GATES.RECORD_READY_UNVERIFIED, items: offsiteUpdate() });
+  }
+
+  const relayItems = offsiteUpdate();
+  let gate = null;
+  let gateDetail = null;
+  if (!pred.offsite) gate = GATES.NOT_OFFSITE;
+  else if (!ref) {
+    gate = GATES.NO_REPLY_REF;
+    const urls = [row.offsiteShopEventUrl, row.savedOffsiteUrl, row.asistSrUrl].map((v) => _s(v));
+    gateDetail = facts.dtnaCaseNo || urls.some((u) => /dtna/i.test(u)) ? 'dtna'
+      : (urls.some((u) => /decisiv\.net/i.test(u)) ? 'service_request' : 'other');
+  }
+
+  // G6 timing
+  const commitments = _commitmentsOf(x.commitments);
+  const active = CM.activeCommitment(commitments, facts.lastDealerUpdateAt, now, cfg);
+  const lastAskAt = last.openAsk ? last.openAsk.at : (last.decisiv.ours ? last.decisiv.ours.at : null);
+  const pick = A.chooseTemplate({
+    facts, confirmAsks: resolver.confirmAsks, commitment: active, lastDealerAt: facts.lastDealerUpdateAt,
+    lastAskAt, now, cfg, stageAsOf: resolver.fields.stage.at,
+  });
+  if (pick.watch) return done({ decision: 'watch', gate: gate || pick.watch.reason, gateDetail, watch: pick.watch, items: relayItems });
+  const template = pick.template;
+
+  // G7
+  const staleMs = cfg.staleHours * HOUR;
+  if (template !== 'FOLLOW_UP' && resolver.lastOffsiteAt != null && now - resolver.lastOffsiteAt < staleMs) {
+    const watch = { reason: GATES.DEALER_FRESH, revisitAt: resolver.lastOffsiteAt + staleMs };
+    return done({ decision: 'watch', gate: gate || GATES.DEALER_FRESH, gateDetail, watch, items: relayItems });
+  }
+
+  // G9 / G8
+  const asks = A.buildAsks(template, { facts, confirmAsks: resolver.confirmAsks, approval, now }, cfg);
+  if (!asks.length) return done({ gate: gate || GATES.NOTHING_DUE, gateDetail, items: relayItems });
+  const dd = L.dedupeAsks({
+    keys: asks.map((a) => a.key), template, ledger, last, resolver, now, cfg, episodeKey, etrYmd: facts.etr,
+    partsEtaFacts: A.partsEtaFacts({ row, partsEtas, episode, now }),
+    partFactAt: _newestAt(row, 'part', F), orderFactAt: _newestAt(row, 'order', F),
+  });
+  if (dd.gate) return done({ gate: gate || dd.gate, gateDetail: gate ? dd.gate : gateDetail, items: relayItems });
+  const kept = asks.filter((a) => dd.keys.includes(a.key));
+
+  // Escalation (§B5.4)
+  const nDays = (Number(cfg.escalateNoUpdateDays) || 3) * DAY;
+  const callEsc = cfg.escalateOnCallAttempts !== false && facts.callAttempts > 0;
+  const noUpd = facts.lastDealerUpdateAt == null ? (facts.downtimeDays != null && facts.downtimeDays * DAY > nDays)
+    : now - facts.lastDealerUpdateAt > nDays;
+  const escalate = !proposal && (callEsc || noUpd);
+  const why = ['template rule ' + pick.rule];
+  if (facts.etrMissed) why.push('ETR ' + facts.etr + ' passed');
+  if (facts.lastDealerUpdateAt) why.push('last dealer update ' + _md(facts.lastDealerUpdateAt));
+  if (active) why.push('commitment due ' + _md(active.dueAt));
+  const spec = {
+    action: proposal ? 'proposalText' : 'updateRequest', template, asks: kept, confirmAsks: resolver.confirmAsks.slice(0, 2),
+    facts, internal, ref: refOf(), repeat: dd.repeat, commitment: template === 'FOLLOW_UP' && active ? active : null,
+    escalate, escalateReason: escalate ? (facts.callAttempts > 0 ? 'call_attempts' : 'no_update_3d') : null, why,
+  };
+  spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+  return done({ decision: proposal ? 'proposal' : 'stage', items: [spec].concat(relayItems), gate, gateDetail });
+}
+
+module.exports = {
+  GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, caseNumberOf, episodeOf, downtimeDaysOf, evaluate,
+  parseNotes: L.parseNotes, LINE_RE: L.LINE_RE,
+  _ownedDtnaCaseNumber, _ownedOffsiteUrls, _DTNA_CASE_URL_RE,
+};

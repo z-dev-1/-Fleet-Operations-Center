@@ -1,0 +1,371 @@
+// tests/offsite-followup.test.js — the per-unit follow-up evaluation (design §B5): predicate,
+// reply ref, case number, every gate, ground-truth shapes, LINE_RE over real formatActivityLogs
+// output, question rules, facts hygiene, MF-3 (inputs), MF-8 (episode start / downtime),
+// MF-9 (DTNA ownership) and the MF-1 SQL self-check. Synthetic units and people only.
+process.env.TZ = 'America/New_York';
+import { describe, it, expect } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
+const OF = require('../src/autopilot/offsite-followup');
+const L = require('../src/autopilot/fu-ledger');
+const RAD = require('../src/writes/relay-action-draft');
+const api = require('../src/scrapers/decisiv_api');
+const F = require('./helpers/autopilot-fakes.cjs');
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const H = 3600e3;
+const at = (d, h = 10, m = 0) => new Date(2026, 10, d, h, m).getTime();
+const iso = (ms) => new Date(ms).toISOString();
+const utcLine = (ms, who, text) => iso(ms).slice(0, 16).replace('T', ' ') + ' ' + who + ': ' + text;
+const NOW = at(28, 12);   // Sat 11/28/2026
+const EST_URL = 'https://volvopg.asist.decisiv.net/fleet/estimates/900100';
+const DTNA_URL = 'https://dtna.my.site.com/Servicetracker/s/case/500AbCdEfGhIjKlMnO';
+const DEALER = 'Pat Advisor (Example Truck Center)';
+const OEM = 'Agent Uptime (Originator: Uptime Center)';
+const US = 'Sam Coordinator (Amazon Logistics)';
+const dfact = (o) => Object.assign({ source: 'decisiv', side: 'dealer', via: 'note' }, o);
+const etrFact = (ymd, t) => dfact({ kind: 'etcMention', etcKind: 'repairCompletion', value: ymd, at: iso(t) });
+function mkRow(extra) {
+  return Object.assign({
+    equipmentId: 'U100', workRequestId: 'wr-1', created: iso(at(10, 8)), lifecycleState: 'Unavailable', lifecycleReason: 'Offsite Shop Repair',
+    dealerName: 'Example Truck Center', savedPrimaryComponent: 'Engine', asistSrUrl: EST_URL, vendorWorkOrderId: '55',
+    offsiteStage: 'repair', offsiteStageSince: iso(at(24, 9)), offsiteFacts: { facts: [], events: [] }, relayFacts: { facts: [], events: [] },
+  }, extra || {});
+}
+const input = (row, o) => Object.assign({ row, canonicalUnit: {}, decisivCase: null, ledger: [], commitments: [], partsEtas: [],
+  caseReasons: [], aiVendorFollowUp: false, now: NOW, cfg: {} }, o || {});
+const ev = (row, o) => OF.evaluate(input(row, o));
+const dealerItem = (e) => e.items.find((i) => i.action === 'updateRequest' || i.action === 'proposalText');
+const render = (spec, refMode) => RAD.renderUpdateRequest(spec.facts, {}, {
+  followUp: { templateId: spec.template, asks: spec.asks, confirmAsks: spec.confirmAsks, repeat: spec.repeat, commitment: spec.commitment, escalate: spec.escalate, refMode },
+}).text;
+
+describe('isOffsite (FR-1 truth table)', () => {
+  const p = (row, cu) => OF.isOffsite(Object.assign({ lifecycleState: 'Unavailable', workRequestId: 'wr-1' }, row), cu);
+  it('URL, reason, canonical offsite -> off-site; not down -> never', () => {
+    expect(p({ asistSrUrl: EST_URL }).offsite).toBe(true);
+    expect(p({ lifecycleReason: 'Offsite Shop Repair' }).offsite).toBe(true);
+    expect(p({}, { location: 'offsite' }).offsite).toBe(true);
+    expect(p({ asistSrUrl: EST_URL, lifecycleState: 'Active' }).offsite).toBe(false);
+  });
+  it('at_vendor alone is not off-site', () => {
+    expect(p({ vendor: 'Rental Co' }, { location: 'at_vendor' })).toMatchObject({ offsite: false, towHint: false });
+  });
+  it('in_transit + towRefs + current-WR dealer -> off-site; alone or without a dealer -> towHint only', () => {
+    expect(p({ towRefs: ['amz-abc'], dealerName: 'Example Truck Center' }, { location: 'in_transit' }).offsite).toBe(true);
+    expect(p({}, { location: 'in_transit' })).toMatchObject({ offsite: false, towHint: true });
+    expect(p({ towRefs: ['amz-abc'] }, { location: 'in_transit' })).toMatchObject({ offsite: false, towHint: true });
+    expect(p({ towRefs: ['amz-abc'], dealerName: 'X', _offsiteWrId: 'wr-0' }, { location: 'in_transit' }).offsite).toBe(false);
+    expect(p({ towRefs: ['amz-abc'] }, {})).toMatchObject({ offsite: false, towHint: true });
+  });
+});
+
+describe('replyRefOf / caseNumberOf', () => {
+  it('https reply hosts with /fleet/estimates/<id>; _offsiteWrId mismatch, volvo.asist and http: rejected', () => {
+    expect(OF.replyRefOf({ asistSrUrl: EST_URL + '/notes' })).toEqual({ estimateId: '900100', srUrl: EST_URL });
+    expect(OF.replyRefOf({ savedOffsiteUrl: 'https://PSSMFLEET.decisiv.net/fleet/estimates/77' }).srUrl).toBe('https://pssmfleet.decisiv.net/fleet/estimates/77');
+    expect(OF.replyRefOf({ asistSrUrl: EST_URL, workRequestId: 'wr-2', _offsiteWrId: 'wr-1' })).toBe(null);
+    expect(OF.replyRefOf({ asistSrUrl: 'https://volvo.asist.decisiv.net/fleet/estimates/900100' })).toBe(null);
+    expect(OF.replyRefOf({ asistSrUrl: 'http://volvopg.asist.decisiv.net/fleet/estimates/900100' })).toBe(null);
+  });
+  it('decisivCaseId (7-9 digits, not the estimate id), else the newest current-episode "Case #" subject', () => {
+    expect(OF.caseNumberOf(mkRow({ decisivCaseId: '21500001' }))).toBe('21500001');
+    expect(OF.caseNumberOf(mkRow({ decisivCaseId: '900100' }))).toBe(null);
+    const notes = utcLine(at(20), DEALER, 'Case #21500002 opened — checked in');
+    expect(OF.caseNumberOf(mkRow({ asistNotes: notes }), { episode: { startMs: at(10) } })).toBe('21500002');
+  });
+});
+
+describe('LINE_RE over real decisiv_api.formatActivityLogs output', () => {
+  const json = { notes: [
+    { created_at: '2026-11-25T15:04:00Z', from: { name: 'Agent Uptime', location: 'Originator: Uptime Center' }, subject: 'DEALER UPDATE', body: 'Parts ordered\nETR 12/04' },
+    { created_at: '2026-11-25T16:10:00Z', from: { name: 'No Location Person' }, body: 'Checking in' },
+    { created_at: '2026-11-26T13:00:00Z', from: { name: 'Sam Coordinator', location: 'Amazon Logistics' }, body: 'Please provide an ETR' },
+  ] };
+  const text = api.formatActivityLogs(json).text;
+  const notes = L.parseNotes({ asistNotes: text });
+  it('three author forms: author, side, time and content', () => {
+    expect(notes).toHaveLength(3);
+    expect(notes[0]).toMatchObject({ author: 'Agent Uptime', location: 'Originator: Uptime Center', side: 'oem', at: Date.parse('2026-11-25T15:04:00Z') });
+    expect(notes[0].text).toBe('DEALER UPDATE — Parts ordered\nETR 12/04');
+    expect(notes[1]).toMatchObject({ author: 'No Location Person', location: '', side: 'unknown', text: 'Checking in' });
+    expect(notes[2]).toMatchObject({ side: 'amazon', text: 'Please provide an ETR' });
+  });
+  it('a no-location note does not merge into the previous entry; side unknown is not evidence', () => {
+    expect(notes[0].text).not.toMatch(/Checking in/);
+    const row = mkRow({ created: iso(at(20)), offsiteStageSince: '', offsiteStage: '', asistNotes: utcLine(at(25), 'Someone', 'random text') });
+    expect(ev(row).gate).toBe('NO_EPISODE_EVIDENCE');
+  });
+});
+
+describe('gates', () => {
+  it('G1: down but not off-site -> none NOT_OFFSITE', () => {
+    expect(ev(mkRow({ asistSrUrl: '', lifecycleReason: 'Damaged-Moderate' }))).toMatchObject({ decision: 'none', gate: 'NOT_OFFSITE', items: [] });
+  });
+  it('G2: F.baseRow() shape (only undated claims, no created) -> NO_EPISODE_EVIDENCE', () => {
+    expect(ev(F.baseRow())).toMatchObject({ decision: 'none', gate: 'NO_EPISODE_EVIDENCE', items: [] });
+    expect(ev(mkRow({ offsiteStageSince: '', repairEtc: '2026-11-15', repairEtcSource: 'decisiv' })).gate).toBe('NO_EPISODE_EVIDENCE');
+  });
+  it('FLD260900 new WR: old link not owned, prior-episode ready evidence -> NO_EPISODE_EVIDENCE, no complete flag', () => {
+    const row = mkRow({ workRequestId: 'wr-new', _offsiteWrId: 'wr-old', created: iso(at(26)), offsiteStageSince: iso(at(5)), offsiteStage: 'ready',
+      offsiteFacts: { facts: [dfact({ kind: 'etcMention', marker: 'met', chain: 'repairCompletion', value: null, at: iso(at(6)), episode: 'prior' })], events: [] } });
+    expect(ev(row)).toMatchObject({ gate: 'NO_EPISODE_EVIDENCE', items: [] });
+  });
+  it('AC1: approved, ETR passed, no recent ask -> UPDATE_REQUEST_REVISED with ETR <MM/DD> MISSED. and 1. REVISED ETR', () => {
+    const row = mkRow({ offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] }, estimateStatus: 'approved' });
+    const e = ev(row);
+    expect(e.decision).toBe('stage');
+    const it0 = dealerItem(e);
+    expect(it0).toMatchObject({ action: 'updateRequest', template: 'UPDATE_REQUEST_REVISED' });
+    const text = render(it0);
+    expect(text).toContain('ETR 11/26 MISSED.');
+    expect(text).toContain(' 1. REVISED ETR');
+    expect(text).toContain('REF: ' + EST_URL + ' \u00B7 RO 55');
+  });
+  it('G3b before G3: approval pending + OEM "STILL WAITING ON APPROVAL PLEASE ADVISE" -> [dealerQuestion], gate WE_OWE_APPROVAL', () => {
+    const row = mkRow({ estimatePendingCost: '$1,200.00', asistNotes: utcLine(at(27), OEM, 'DEALERSHIP IS STILL WAITING ON APPROVAL PLEASE ADVISE') });
+    const e = ev(row);
+    expect(e.gate).toBe('WE_OWE_APPROVAL');
+    expect(e.items.map((i) => i.action)).toEqual(['dealerQuestion']);
+    expect(e.items[0]).toMatchObject({ side: 'oem', noteAt: Date.parse(iso(at(27)).slice(0, 16) + ':00Z') });
+  });
+  it('G3: estimatePendingCost $1,200.00 -> none / WE_OWE_APPROVAL (AC4)', () => {
+    expect(ev(mkRow({ estimatePendingCost: '$1,200.00' }))).toMatchObject({ decision: 'none', gate: 'WE_OWE_APPROVAL' });
+  });
+  it('question rules: dealer approval request -> DM; OEM "Is there an ETR?" -> not; contractor "?" -> not; dealer-location "?" -> yes', () => {
+    const q = (who, text) => ev(mkRow({ asistNotes: utcLine(at(27), who, text) }));
+    expect(q(DEALER, 'Please approve the estimate so we can proceed').gate).toBe('WE_OWE_REPLY');
+    expect(q(OEM, 'Good morning, is there an ETR?').items.some((i) => i.action === 'dealerQuestion')).toBe(false);
+    expect(q('Joe Contractor (Fleet Repair Partners)', 'Do you have the part number?').items.some((i) => i.action === 'dealerQuestion')).toBe(false);
+    expect(q(DEALER, 'Do you want us to also do the PM?').gate).toBe('WE_OWE_REPLY');
+  });
+  it('canonical-only question: one fingerprint across two decisionQuestion wordings; a new note changes it', () => {
+    const row = mkRow({ asistNotes: utcLine(at(26), DEALER, 'Unit is in the bay') });
+    const a = ev(row, { canonicalUnit: { decisionRequired: true, decisionQuestion: 'Approve the extra work?' } });
+    const b = ev(row, { canonicalUnit: { decisionRequired: true, decisionQuestion: 'Should we OK the supplement?' } });
+    expect(a.gate).toBe('WE_OWE_DECISION');
+    expect(a.items[0].fingerprint).toBe(b.items[0].fingerprint);
+    const row2 = mkRow({ asistNotes: [utcLine(at(26), DEALER, 'Unit is in the bay'), utcLine(at(27), DEALER, 'Tech started')].join('\n') });
+    expect(ev(row2, { canonicalUnit: { decisionRequired: true } }).items[0].fingerprint).not.toBe(a.items[0].fingerprint);
+  });
+  it('G4: off-site repair complete (211022 type) -> completeFlag only, no dealer item, no DM', () => {
+    const row = mkRow({ offsiteFacts: { facts: [dfact({ kind: 'etcMention', marker: 'met', chain: 'repairCompletion', value: null, at: iso(at(27, 9)) })], events: [] } });
+    const e = ev(row);
+    expect(e).toMatchObject({ decision: 'flag', gate: 'REPAIR_COMPLETE' });
+    expect(e.items.map((i) => i.action)).toEqual(['completeFlag', 'offsiteUpdate']);
+    expect(e.items[0].facts).toMatchObject({ readyAt: '2026-11-27', readySource: 'dealer' });
+  });
+  it('G4b: only the fresh record says ready -> RECORD_READY_UNVERIFIED, no dealer item', () => {
+    const row = mkRow({ offsiteFacts: { facts: [etrFact('2026-12-10', at(27, 9))], events: [] } });
+    const e = ev(row, { caseReasons: [{ recordRepairPhase: 'ready_for_pickup' }] });
+    expect(e.gate).toBe('RECORD_READY_UNVERIFIED');
+    expect(e.items.filter((i) => i.action !== 'offsiteUpdate')).toEqual([]);
+  });
+  it('G5: a DTNA-only off-site unit without a case -> one proposalText spec, REF DTNA CASE <#>', () => {
+    const row = mkRow({ asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '',
+      offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
+    const e = ev(row);
+    expect(e).toMatchObject({ decision: 'proposal', gate: 'NO_REPLY_REF', gateDetail: 'dtna' });
+    const p = dealerItem(e);
+    expect(p).toMatchObject({ action: 'proposalText', template: 'UPDATE_REQUEST_REVISED' });
+    expect(render(p, 'proposal')).toMatch(/^REF: DTNA CASE 1234567$/m);
+  });
+  it('G5 with a fresh dealer note -> watch, no spec', () => {
+    const row = mkRow({ asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567',
+      offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [{ at: iso(NOW - 2 * H), side: 'dealer', via: 'note', author: 'Pat' }] } });
+    const e = ev(row);
+    expect(e).toMatchObject({ decision: 'watch', gate: 'NO_REPLY_REF' });
+    expect(e.watch.reason).toBe('DEALER_FRESH');
+    expect(dealerItem(e)).toBeUndefined();
+  });
+  it('G1 with scope all + aiVendorFollowUp -> proposalText, gate NOT_OFFSITE, no DM even with a dealer question; scope offsite -> nothing', () => {
+    const row = mkRow({ asistSrUrl: '', lifecycleReason: 'Damaged-Moderate', asistNotes: utcLine(at(27, 9), DEALER, 'Please approve the estimate'),
+      offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
+    const e = ev(row, { aiVendorFollowUp: true, cfg: { followUp: { scope: 'all' } } });
+    expect(e.gate).toBe('NOT_OFFSITE');
+    expect(e.items.map((i) => i.action)).toEqual(['proposalText']);
+    expect(ev(row, { aiVendorFollowUp: true }).items).toEqual([]);
+  });
+  it('G6: far ETR, last dealer update yesterday -> watch FAR_ETR_QUIET', () => {
+    const row = mkRow({ offsiteStageSince: iso(at(27, 9)), offsiteFacts: { facts: [etrFact('2026-12-10', at(27, 9))], events: [] } });
+    expect(ev(row)).toMatchObject({ decision: 'watch', gate: 'FAR_ETR_QUIET' });
+  });
+  it('G7 holds UPDATE_REQUEST_REVISED and CONFIRMATION_NEEDED (dealer note 2 h ago) but not FOLLOW_UP', () => {
+    const note = utcLine(NOW - 2 * H, DEALER, 'Still working on it');
+    const r1 = mkRow({ asistNotes: note, offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
+    const e1 = ev(r1);
+    expect(e1).toMatchObject({ decision: 'watch', gate: 'DEALER_FRESH' });
+    expect(e1.watch.revisitAt).toBe(Date.parse(iso(NOW - 2 * H).slice(0, 16) + ':00Z') + 24 * H);
+    const r2 = mkRow({ asistNotes: note, offsiteFacts: { facts: [dfact({ kind: 'partStatus', value: 'ordered', at: iso(at(27, 9)) })], events: [] },
+      relayFacts: { facts: [{ kind: 'partStatus', value: 'arrived', at: iso(at(27, 10)), source: 'relaygarage/vendor', side: 'vendor', via: 'comment' }], events: [] } });
+    expect(ev(r2).gate).toBe('DEALER_FRESH');
+    const commit = [{ at: at(24, 10), due_at: at(26, 17), side: 'dealer', source: 'decisiv', kind: 'update' }];
+    const r3 = mkRow({ offsiteStageSince: iso(at(24, 10)), asistNotes: utcLine(at(24, 10), DEALER, 'will update Thursday') });
+    expect(dealerItem(ev(r3, { commitments: commit }))).toMatchObject({ template: 'FOLLOW_UP' });
+  });
+  it('G8: an overlapping ask of ours < 48 h old -> OUR_NOTE_COOLDOWN; a pending write-gate row with the same asks -> DUPLICATE_PENDING', () => {
+    const row = mkRow({ asistNotes: utcLine(at(27, 9), US, 'NEED: REVISED ETR'), offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
+    expect(ev(row).gate).toBe('OUR_NOTE_COOLDOWN');
+    const row2 = mkRow({ offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
+    const keys = dealerItem(ev(row2)).asks.map((a) => a.key);
+    const led = [{ channel: 'decisiv', what: 'asks', fp: L.asksFp(keys), keys_json: JSON.stringify(keys), status: 'pending', source: 'write_gate', source_ref: 'w1', at: at(26), episode_key: 'wr-1:900100' }];
+    expect(ev(row2, { ledger: led }).gate).toBe('DUPLICATE_PENDING');
+  });
+  it('relayGate: NO_NEW_OFFSITE_FACTS / RELAY_CURRENT / null', () => {
+    const base = { offsiteFacts: { facts: [etrFact('2026-12-10', at(26, 9))], events: [] }, offsiteStage: '', offsiteStageSince: iso(at(26, 9)) };
+    const withComment = (t, etr) => mkRow(Object.assign({}, base, {
+      fullConversation: (new Date(t).getMonth() + 1) + '/' + new Date(t).getDate() + ' - fasuser1: OFFSITE - X - U100 | ETR: ' + etr,
+      relayFacts: { facts: [], events: [{ at: iso(t), author: 'fasuser1', side: 'amazon', via: 'comment' }] } }));
+    expect(ev(withComment(at(27, 9), '12/10')).relayGate).toBe('NO_NEW_OFFSITE_FACTS');
+    expect(ev(withComment(at(25, 9), '12/10')).relayGate).toBe('RELAY_CURRENT');
+    const fresh = ev(withComment(at(25, 9), '12/01'));
+    expect(fresh.relayGate).toBe(null);
+    expect(fresh.items.some((i) => i.action === 'offsiteUpdate')).toBe(true);
+  });
+});
+
+describe('ground-truth shapes', () => {
+  it('9010424: AUTH_HOLD stage + fleetStatus Approved + AAP approved, parts arrived, no ETR -> chase REPAIR_START / ETR', () => {
+    const row = mkRow({ offsiteStage: 'approval', offsiteStageDetail: 'Hold (Auth)', offsiteStageSince: iso(at(26, 9)), estimateStatus: 'approved',
+      offsiteFacts: { facts: [dfact({ kind: 'partStatus', value: 'arrived', at: iso(at(24, 9)) })], events: [] } });
+    const e = ev(row, { decisivCase: { fleetStatus: 'Approved', stage: 'approval', stageSince: iso(at(26, 9)) } });
+    expect(e.approval.state).toBe('approved');
+    const it0 = dealerItem(e);
+    expect(it0.template).toBe('UPDATE_REQUEST');
+    expect(it0.asks.map((a) => a.key)).toEqual(['REPAIR_START', 'ETR']);
+    expect(it0.asks[0].text).toBe('REPAIR START DATE (PARTS ARRIVED 11/24)');
+  });
+  it('39351: fleetStatus Approved, ETR 11/26 passed -> UPDATE_REQUEST_REVISED', () => {
+    const row = mkRow({ offsiteFacts: { facts: [etrFact('2026-11-26', at(23, 9))], events: [] } });
+    expect(dealerItem(ev(row, { decisivCase: { fleetStatus: 'Approved' } })).template).toBe('UPDATE_REQUEST_REVISED');
+  });
+  it('212163 rental and B13014 DSP-owned off-site units are evaluated (no skip rule)', () => {
+    const facts = { facts: [etrFact('2026-11-26', at(23, 9))], events: [] };
+    expect(dealerItem(ev(mkRow({ vendor: 'Rental Fleet Co', offsiteFacts: facts })))).toBeTruthy();
+    expect(dealerItem(ev(mkRow({ offsiteFacts: facts }), { canonicalUnit: { responsible_party: 'dsp_carrier' } }))).toBeTruthy();
+  });
+  it('321946 / B62060 / 321838 shape: a fresh dealer update and a far ETR -> nothing staged', () => {
+    const row = mkRow({ offsiteStageSince: iso(NOW - 3 * H), offsiteFacts: { facts: [etrFact('2026-12-15', NOW - 3 * H)], events: [] } });
+    expect(dealerItem(ev(row))).toBeUndefined();
+  });
+  it('caseReasons [] (no case) evaluates normally', () => {
+    const row = mkRow({ offsiteFacts: { facts: [etrFact('2026-11-26', at(23, 9))], events: [] } });
+    expect(dealerItem(ev(row, { caseReasons: [] }))).toBeTruthy();
+  });
+});
+
+describe('facts block and escalation', () => {
+  const row = mkRow({ dealerCallAttempts: 2, etcSlipCount: 1, serviceUrl: 'https://aap.example/wr-1', issueSummary: 'Call Pat at 555-123-4567, $900',
+    asistNotes: utcLine(at(20), DEALER, 'Contact pat@example.com or 555-123-4567'),
+    offsiteFacts: { facts: [etrFact('2026-11-26', at(23, 9))], events: [] } });
+  const it0 = dealerItem(ev(row));
+  it('facts have no @, $, phone, note text or internal keys; callAttempts and etcSlipCount present', () => {
+    const s = JSON.stringify(it0.facts);
+    expect(s).not.toMatch(/@|\$|555-123|Contact pat/);
+    for (const k of OF.INTERNAL_FACT_KEYS) expect(Object.prototype.hasOwnProperty.call(it0.facts, k), k).toBe(false);
+    expect(it0.facts).toMatchObject({ callAttempts: 2, etcSlipCount: 1 });
+    expect(it0.internal.serviceUrl).toBe('https://aap.example/wr-1');
+  });
+  it('dealerCallAttempts 2 -> escalate (call_attempts) and the NOTE line', () => {
+    expect(it0).toMatchObject({ escalate: true, escalateReason: 'call_attempts' });
+    expect(render(it0)).toContain('NOTE: WE CALLED 2 TIMES WITHOUT AN ANSWER.');
+  });
+});
+
+describe('MF-3: evaluate inputs', () => {
+  it('follow-up item rows are not an input: an extra followUps key changes nothing and two calls agree', () => {
+    const row = mkRow({ offsiteFacts: { facts: [etrFact('2026-11-26', at(23, 9))], events: [] } });
+    const a = ev(row);
+    const b = ev(row, { followUps: [{ fingerprint: dealerItem(a).fingerprint, status: 'pending', action: 'updateRequest' }] });
+    expect(JSON.stringify(b)).toBe(JSON.stringify(a));
+    expect(dealerItem(b).fingerprint).toBe(dealerItem(a).fingerprint);
+  });
+  it('the source names exactly the ten documented input keys', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'src/autopilot/offsite-followup.js'), 'utf8');
+    const used = new Set([...src.matchAll(/\bx\.([a-zA-Z]+)\b/g)].map((m) => m[1]));
+    expect([...used].sort()).toEqual(['aiVendorFollowUp', 'canonicalUnit', 'caseReasons', 'cfg', 'commitments', 'decisivCase', 'ledger', 'now', 'partsEtas', 'row']);
+  });
+});
+
+describe('MF-8: episode start and downtime', () => {
+  it('created empty with offsiteStageSince -> the episode starts there and the unit is evaluated', () => {
+    const row = mkRow({ created: '', offsiteStageSince: iso(at(20, 9)), offsiteFacts: { facts: [etrFact('2026-11-26', at(21, 9))], events: [] } });
+    expect(OF.episodeOf(row)).toEqual({ startMs: at(20, 9), from: 'evidence' });
+    expect(ev(row).gate).not.toBe('NO_EPISODE_EVIDENCE');
+  });
+  it('the first relayFacts event of the WR counts; none -> NO_EPISODE_EVIDENCE', () => {
+    const row = mkRow({ created: '', offsiteStageSince: '', relayFactsWr: 'wr-1', relayFacts: { facts: [], events: [{ at: iso(at(19)), via: 'comment' }, { at: iso(at(22)), via: 'comment' }] } });
+    expect(OF.episodeOf(row).startMs).toBe(at(19));
+    expect(OF.episodeOf(Object.assign({}, row, { relayFactsWr: 'wr-0' })).startMs).toBe(null);
+    expect(ev(mkRow({ created: '', offsiteStageSince: '' })).gate).toBe('NO_EPISODE_EVIDENCE');
+  });
+  it('downtimeDays from created, else workDuration "5d 2h 0m" -> 5, else omitted', () => {
+    expect(OF.downtimeDaysOf({ created: iso(at(18, 12)) }, NOW)).toBe(10);
+    expect(OF.downtimeDaysOf({ workDuration: '5d 2h 0m' }, NOW)).toBe(5);
+    expect(OF.downtimeDaysOf({}, NOW)).toBe(null);
+    const row = mkRow({ created: '', workDuration: '5d 2h 0m', offsiteStageSince: iso(at(20, 9)), offsiteFacts: { facts: [etrFact('2026-11-26', at(21, 9))], events: [] } });
+    expect(dealerItem(ev(row)).facts.downtimeDays).toBe(5);
+    const row2 = mkRow({ created: '', workDuration: '', offsiteStageSince: iso(at(20, 9)), offsiteFacts: { facts: [etrFact('2026-11-26', at(21, 9))], events: [] } });
+    const f2 = dealerItem(ev(row2)).facts;
+    expect('downtimeDays' in f2).toBe(false);
+    expect(render(dealerItem(ev(row2)))).toMatch(/^REASON: UNIT DOWN$/m);
+  });
+});
+
+describe('MF-9: DTNA case number ownership', () => {
+  const dtna = (extra) => mkRow(Object.assign({ asistSrUrl: '', vendorWorkOrderId: '', dtnaCaseNumber: '1234567',
+    offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } }, extra));
+  it('a DTNA number without an owned DTNA URL -> no DTNA CASE in the proposal REF', () => {
+    const p = dealerItem(ev(dtna({ offsiteShopEventUrl: 'https://example.com/case/1' })));
+    expect(p.facts.dtnaCaseNo).toBe(null);
+    expect(render(p, 'proposal')).not.toMatch(/DTNA CASE/);
+  });
+  it('a WR mismatch -> no DTNA CASE', () => {
+    const p = dealerItem(ev(dtna({ offsiteShopEventUrl: DTNA_URL, workRequestId: 'wr-2', _offsiteWrId: 'wr-1' })));
+    expect(p.facts.dtnaCaseNo).toBe(null);
+  });
+  it('parity with the writes-layer rule on shared fixtures (collectFacts vendorWo uses _ownedDtnaCaseNumber)', () => {
+    const fixtures = [
+      { offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567' },
+      { offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', workRequestId: 'wr-2', _offsiteWrId: 'wr-1' },
+      { savedOffsiteUrl: 'https://example.com/x', dtnaCaseNumber: '1234567' },
+      { asistSrUrl: DTNA_URL + ' "x"', dtnaCaseNumber: '1234567' },
+      { offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '' },
+      { offsiteShopEventUrl: 'https://dtna.my.site.com/Servicetracker/s/case/400AbCdEfGhIjKlMnO', dtnaCaseNumber: '99' },
+    ];
+    for (const f of fixtures) {
+      const r = Object.assign({ workRequestId: 'wr-1' }, f);
+      expect(OF._ownedDtnaCaseNumber(r), JSON.stringify(f)).toBe(RAD.collectFacts(r, { now: NOW }).vendorWo);
+    }
+  });
+});
+
+describe('MF-1: no SQL-looking text in the new autopilot modules', () => {
+  // Copied verbatim from tests/autopilot-no-write.test.js item 4.
+  const SQL_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+  const FILES = ['offsite-truth', 'offsite-followup', 'fu-timing', 'fu-commitments', 'fu-ledger', 'fu-asks'];
+  it('every captured table name starts with ap_ (there are none in the pure modules)', () => {
+    for (const f of FILES) {
+      const src = fs.readFileSync(path.join(ROOT, 'src/autopilot', f + '.js'), 'utf8');
+      const names = [...src.matchAll(SQL_RE)].map((m) => m[1]).filter((t) => !/^(OR|SET)$/.test(t));
+      expect(names.filter((t) => !t.startsWith('ap_')), f).toEqual([]);
+      expect(names, f).toEqual([]);
+    }
+  });
+  it('the title regex still recognizes our titles', () => {
+    for (const t of ['UPDATE REQUEST - X', 'X — PARTS UPDATE REQUEST - Y', 'STATUS CHECK - U1', 'FOLLOW-UP - U1', 'CONFIRMATION NEEDED - U1', 'ETR CONFIRMATION - U1']) {
+      expect(L.OUR_TITLE_RE.test(t), t).toBe(true);
+    }
+    expect(L.OUR_TITLE_RE.test('Please send an update request')).toBe(false);
+  });
+  it('the new modules require only ./* and crypto', () => {
+    for (const f of FILES) {
+      const src = fs.readFileSync(path.join(ROOT, 'src/autopilot', f + '.js'), 'utf8');
+      const reqs = [...src.matchAll(/require\(\s*(['"])([^'"]+)\1\s*\)/g)].map((m) => m[2]);
+      expect(reqs.filter((r) => !r.startsWith('./') && r !== 'crypto'), f).toEqual([]);
+    }
+  });
+});
