@@ -53,6 +53,9 @@ const { classifyEquipment, CLASSES: EQ, EXCLUDED_CLASSES } = require('./equipmen
 const coverageMod = require('./coverage');
 const slices = require('./slices');
 const { nextStart, promotionCount, runBudgetMs } = require('./queue');
+const followUp = require('./offsite-followup');
+const fuLedger = require('./fu-ledger');
+const fuCommitments = require('./fu-commitments');
 
 let logger;
 try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = { debug() {}, info() {}, warn() {}, error() {} }; }
@@ -64,6 +67,26 @@ const AUTH_NOTICE_SPACING_MS = 2 * HOUR;
 const DETECT_KEYS = Object.freeze(['fleetData', 'canonicalState', 'longDwellStore', 'longDwellCsv']);
 const EQUIPMENT_PAUSES = new Set(['not_power_unit', 'type_unverified']);
 const DTNA_USABLE = new Set(['connected', 'pulling']);
+// Off-site follow-up pass (design §B12.3).
+const FU_DOC_KEYS = Object.freeze(['fleetData', 'canonicalState', 'decisivCaseCache']);
+const FU_DEALER_ACTIONS = new Set(['updateRequest', 'proposalText', 'dealerQuestion']);
+const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay']);
+const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'proposalText']);
+// Outside business hours no new pending row is created for these (shadow rows still are).
+const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'proposalText']);
+
+function _fuStr(v) { return typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : ''); }
+// Same key as offsite-followup.evaluate: workRequestId + ':' + the reply-ref estimate id (or 'none').
+function _fuEpisodeKey(row) {
+  const ref = followUp.replyRefOf(row);
+  return _fuStr(row && row.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+}
+function _fuInHours(bh, now) {
+  if (!bh || bh.enabled !== true) return true;
+  const d = new Date(now);
+  const days = Array.isArray(bh.days) ? bh.days : [];
+  return days.includes(d.getDay()) && d.getHours() >= bh.start && d.getHours() < bh.end;
+}
 
 function _aiCap(cfg) {
   const c = cfg || {};
@@ -110,6 +133,8 @@ function createController(deps) {
   const _pendingTrigger = new Map();
   const _pendingSlices = new Map();   // caseId -> changed slice names of the trigger that requeued it
   const _authEpisode = { midway: false, aperia: false };
+  const _fuGates = new Map();   // unitId -> last follow-up evaluation summary (in memory, §B13)
+  let _fuLastPass = null;
 
   function _loadCfg() { return configMod.loadAutopilotConfig(cfgDeps); }
   function _portsObj() {
@@ -245,6 +270,188 @@ function createController(deps) {
       if (_ctx && typeof _ctx.sendToWindow === 'function') _ctx.sendToWindow('autopilot:changed', { at: now, counts: cs.counts() });
     } catch (_) { /* push is best effort */ }
   }
+
+  // ── off-site follow-up pass (§B12.3) ────────────────────────────────────
+  // Writes only ap_followup / ap_fu_ledger / ap_fu_commitment / ap_meta fu_* rows; never an ap_case.
+  // -> { changed }
+  function _followUpPass(x) {
+    const cfg = x.cfg || {};
+    const fu = cfg.followUp || {};
+    const now = x.now;
+    if (fu.enabled === false) {
+      if (cs.metaGet('fu_disabled_closed') != null) return { changed: false };
+      return { changed: cs.closeAllOpenFollowUps('disabled', { now, markKey: 'fu_disabled_closed' }) > 0 };
+    }
+    if (cs.metaGet('fu_disabled_closed') != null) cs.metaSet('fu_disabled_closed', null);
+    if (x.rows.length === 0 || (x.ff && x.ff.level === 'red')) {
+      _fuLastPass = { at: now, skipped: 'FLEET_STALE' };
+      try { log.debug('follow-up pass skipped: FLEET_STALE'); } catch (_) {}
+      return { changed: false };
+    }
+    let changed = false;
+
+    // step 0: eligible = every down unit with a valid row (any equipment class).
+    const eligible = [];
+    const upUnits = new Set();
+    for (const [u, row] of x.rowsByUnit) {
+      const eq = x.eqByUnit.get(u);
+      if (eq && eq.cls === EQ.INVALID_ROW) continue;
+      if (x.isDown(row)) eligible.push(u); else upUnits.add(u);
+    }
+    eligible.sort();
+    const downEpisodes = new Map(eligible.map((u) => [u, _fuEpisodeKey(x.rowsByUnit.get(u))]));
+    if (cs.closeFollowUpsNotIn({ downEpisodes, upUnits }, { now }) > 0) changed = true;
+    const openCaseByUnit = new Map();
+    for (const c of cs.listOpen()) openCaseByUnit.set(c.unit_id, c);
+    const aiVendor = fu.scope === 'all' ? cs.openCasesWithVendorFollowUp() : new Set();
+    const openByUnit = new Map();
+    for (const r of cs.openFollowUpsAll()) (openByUnit.get(r.unit_id) || openByUnit.set(r.unit_id, []).get(r.unit_id)).push(r);
+    const canon = x.docs.canonicalState && typeof x.docs.canonicalState === 'object' && x.docs.canonicalState.units
+      && typeof x.docs.canonicalState.units === 'object' ? x.docs.canonicalState.units : {};
+    const decisivCache = x.docs.decisivCaseCache && typeof x.docs.decisivCaseCache === 'object' ? x.docs.decisivCaseCache : {};
+    const modeOf = (action) => {
+      const a = fu.actions && fu.actions[action];
+      const m = a && a.mode ? a.mode : 'off';
+      if (m === 'off') return 'off';
+      return fu.shadow === true ? 'shadow' : m;
+    };
+    const inHours = _fuInHours(fu.businessHours, now);
+    const expiryMs = (Number.isFinite(fu.pendingExpiryHours) ? fu.pendingExpiryHours : 72) * HOUR;
+    const gapMs = (Number.isFinite(fu.restageGapHours) ? fu.restageGapHours : 24) * HOUR;
+
+    let evaluated = 0;
+    for (const u of eligible) {
+      if (x.signal && x.signal.aborted) break;
+      const row = x.rowsByUnit.get(u);
+      const episodeKey = downEpisodes.get(u);
+      const c = openCaseByUnit.get(u) || null;
+      let ev;
+      try {
+        // step 2: thread ledger rows and parser commitments before evaluate.
+        const ep = followUp.episodeOf(row);
+        let partsEtas = [];
+        if (ep.startMs != null) {
+          const episode = { startMs: ep.startMs };
+          const thread = fuLedger.threadLedgerRows(row, { unit: u, episodeKey, episode, now });
+          if (thread.length) cs.upsertLedger(thread, { now });
+          const from = ep.startMs - 3 * 24 * HOUR;
+          const msgs = fuLedger.parseNotes(row)
+            .filter((n) => (n.side === 'dealer' || n.side === 'oem') && n.episode !== 'prior' && n.at >= from && n.at <= now + 24 * HOUR)
+            .map((n) => ({ at: n.at, side: n.side, source: 'decisiv', text: n.text }))
+            .concat(fuLedger.relayMessages(row, { now, episode }).filter((m) => m.side === 'vendor')
+              .map((m) => ({ at: m.at, side: 'vendor', source: 'relay', text: m.text })));
+          const pc = fuCommitments.parseCommitments(msgs, { unit: u, businessDays: fu.businessDays !== false });
+          partsEtas = pc.partsEtas;
+          const crow = pc.commitments.map((m) => Object.assign({}, m, { unitId: u, episodeKey }))
+            .concat(pc.pendingAi.map((p) => Object.assign({}, p, { unitId: u, episodeKey, dueAt: null, kind: null, via: 'pending_ai' })));
+          if (crow.length) cs.upsertCommitment(crow, { now });
+        }
+        // step 3
+        const ref = followUp.replyRefOf(row);
+        const caseReasons = c ? (Array.isArray(c.reasons) ? c.reasons.slice() : []).concat(c.repair_phase ? [{ repair_phase: c.repair_phase }] : []) : [];
+        const ledger = cs.ledgerFor(u, episodeKey);
+        ev = followUp.evaluate({
+          row, canonicalUnit: canon[u] || canon[row.equipmentId] || null, decisivCase: ref ? decisivCache[ref.estimateId] || null : null,
+          ledger, commitments: cs.commitmentsFor(u, episodeKey), partsEtas, caseReasons, aiVendorFollowUp: aiVendor.has(u), now, cfg,
+        });
+        // step 4: close open rows that no longer apply.
+        const items = Array.isArray(ev.items) ? ev.items : [];
+        const byAction = new Map(items.map((it) => [it.action, it]));
+        let oursD = null;
+        let oursR = null;
+        for (const l of ledger) {
+          if (l.source !== 'thread') continue;
+          if (l.channel === 'decisiv') oursD = Math.max(oursD || 0, l.at);
+          else if (l.channel === 'relay') oursR = Math.max(oursR || 0, l.at);
+        }
+        const lastOffsiteAt = ev.resolver && Number.isFinite(ev.resolver.lastOffsiteAt) ? ev.resolver.lastOffsiteAt : null;
+        const toClose = [];
+        for (const r of openByUnit.get(u) || []) {
+          if (r.episode_key !== episodeKey) continue;
+          const oursAt = FU_DEALER_ACTIONS.has(r.action) ? oursD : (FU_RELAY_ACTIONS.has(r.action) ? oursR : null);
+          const it = byAction.get(r.action);
+          let close = null;
+          if (oursAt != null && oursAt > r.staged_at) close = ['sent_seen', 'our_note'];
+          else if (FU_SUPERSEDE_ACTIONS.has(r.action) && lastOffsiteAt != null && lastOffsiteAt > r.staged_at) close = ['superseded', 'offsite_update'];
+          else if (now - r.staged_at > expiryMs) close = ['expired', 'pending_expiry'];
+          else if (!it) close = ['closed', ev.gate || 'NOTHING_DUE'];
+          else if (it.fingerprint !== r.fingerprint) close = ['closed', r.action === 'dealerQuestion' ? 'superseded_by_newer_question' : 'changed'];
+          if (close) toClose.push({ id: r.followup_id, status: close[0], reason: close[1] });
+        }
+        if (toClose.length && cs.closeFollowUps(toClose, { now }) > 0) changed = true;
+        // steps 5-6: upsert every item by its action mode.
+        for (const it of items) {
+          const mode = modeOf(it.action);
+          if (mode === 'off') continue;
+          if (!inHours && mode !== 'shadow' && FU_HOURS_GATED.has(it.action)) {
+            const ex = cs.followUpByFp(u, it.fingerprint);
+            if (!ex || !cs.FU_OPEN.includes(ex.status)) continue;
+          }
+          const spec = Object.assign({}, it, { episodeKey, gate: it.gate || ev.gate || null });
+          const r = cs.upsertFollowUp(spec, {
+            unitId: u, caseId: c ? c.case_id : null, mode, newEvidenceAt: ev.newEvidenceAt, now, restageGapMs: gapMs,
+            resolver: { lastOffsiteAt, lastRelayClaimAt: ev.resolver ? ev.resolver.lastRelayClaimAt : null, norm: it.norm || null },
+          });
+          if (r.created || r.reopened || r.statusChanged) changed = true;
+        }
+      } catch (e) {
+        try { log.warn('follow-up eval failed: ' + ((e && e.code) || 'INTERNAL')); } catch (_) {}
+        evaluated++;
+        continue;
+      }
+      // step 7
+      _fuGates.set(u, {
+        decision: ev.decision, gate: ev.gate, gateDetail: ev.gateDetail, relayGate: ev.relayGate, watch: ev.watch,
+        at: now, episodeKey: ev.episodeKey, caseId: c ? c.case_id : null,
+      });
+      evaluated++;
+    }
+    for (const u of upUnits) _fuGates.delete(u);
+    let pendingNoCase = 0;
+    try { pendingNoCase = cs.pendingNoCaseUnits({ limit: 500 }).length; } catch (_) { pendingNoCase = 0; }
+    _fuLastPass = { at: now, skipped: null, downEvaluated: evaluated, pendingNoCase };
+    return { changed };
+  }
+
+  function _fuDocs(ports) {
+    const docs = {};
+    for (const k of FU_DOC_KEYS) { try { docs[k] = ports.readStore(k); } catch (_) { docs[k] = null; } }
+    return docs;
+  }
+
+  /**
+   * followUpPassOnce({ now, signal }) (MF-10) -> { ok, changed, lastPass } | { ok:false, code }
+   * Loads the docs through ports.readStore and runs only the follow-up pass: no detection,
+   * investigation, live port call or AI.
+   */
+  function followUpPassOnce(opts) {
+    const o = opts || {};
+    const cfg = _loadCfg();
+    _cfg = cfg;
+    if (!_ensureSchema()) return { ok: false, code: 'STORAGE_UNAVAILABLE' };
+    const ports = _portsObj();
+    const now = Number.isFinite(o.now) ? o.now : clock();
+    try {
+      const docs = _fuDocs(ports);
+      const fleet = docs.fleetData && typeof docs.fleetData === 'object' ? docs.fleetData : {};
+      const rows = Array.isArray(fleet.rows) ? fleet.rows : [];
+      const rowsByUnit = new Map();
+      for (const r of rows) if (r && typeof r.equipmentId === 'string' && normUnit(r.equipmentId)) rowsByUnit.set(normUnit(r.equipmentId), r);
+      const eqByUnit = new Map();
+      for (const [u, r] of rowsByUnit) eqByUnit.set(u, classifyEquipment(r));
+      const isDown = (r) => { try { return !!ports.isDown(r); } catch (_) { return false; } };
+      const ff = ports.fleetFreshness(now);
+      const r = _followUpPass({ cfg, docs, rows, rowsByUnit, isDown, eqByUnit, ff, now, signal: o.signal });
+      if (r.changed) _push(clock(), false);
+      return { ok: true, changed: r.changed, lastPass: _fuLastPass };
+    } catch (e) {
+      try { log.warn('follow-up pass failed: ' + ((e && e.code) || 'INTERNAL')); } catch (_) {}
+      return { ok: false, code: (e && e.code) || 'INTERNAL' };
+    }
+  }
+
+  function followUpGateFor(unitId) { return _fuGates.get(normUnit(unitId)) || null; }
+  function followUpLastPass() { return _fuLastPass; }
 
   // ── the tick pipeline ───────────────────────────────────────────────────
   async function _pipeline(sctx, opts) {
@@ -384,6 +591,11 @@ function createController(deps) {
         _lastDetectAt = now0;
       }
       _prevGens = gens;
+
+      // Off-site follow-up pass (§B12.3): every running tick, outside the detection block; own try.
+      try {
+        if (_followUpPass({ cfg, docs, rows, rowsByUnit, isDown, eqByUnit, ff, now: now0, signal: ac.signal }).changed) changed = true;
+      } catch (e) { try { log.warn('follow-up pass failed: ' + ((e && e.code) || 'INTERNAL')); } catch (_) {} }
 
       // Scope + feature sweep (every running tick, R8).
       const open = cs.listOpen();
@@ -537,7 +749,7 @@ function createController(deps) {
       await Promise.all(running);
 
       // step 8: prune at most every 6 h.
-      try { cs.prune({ now: clock(), localHistory: cfg.features.localHistory !== false }); } catch (_) {}
+      try { cs.prune({ now: clock(), localHistory: cfg.features.localHistory !== false, followUpPruneDays: cfg.followUp ? cfg.followUp.pruneDays : undefined }); } catch (_) {}
       return out;
     } finally {
       clearTimeout(budget);
@@ -667,6 +879,7 @@ function createController(deps) {
     ensureRegistered, spec, tick, runOnce, withMutex, isRunning, whenIdle, abortInFlight, beginExternalRun, control,
     onConfigChanged, scheduleRunOnce: _scheduleRunOnce, setPendingTrigger, setCtx, status,
     ensureSchema: _ensureSchema, ports: _portsObj, limiter, owner, runInvestigation,
+    followUpPassOnce, followUpGateFor, followUpLastPass,
   };
 }
 

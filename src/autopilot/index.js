@@ -23,6 +23,31 @@ const configMod = require('./config');
 const { STATES, localDate, normUnit, HOUR } = require('./constants');
 const { buildScope, unitsNotInFleet } = require('./scope');
 const { createController } = require('./controller');
+const fuLedger = require('./fu-ledger');
+const followUpEval = require('./offsite-followup');
+
+let logger;
+try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = { debug() {}, info() {}, warn() {}, error() {} }; }
+
+// Off-site follow-up facade (design §B12.4, §B13, §B19).
+const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
+const FU_DISMISS_PREFIX = 'dismiss-followup:';
+const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText']);
+const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay']);
+const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
+const FU_JUDGE_SPACING_MS = 10 * 60000;
+const FU_DM_MAX_ATTEMPTS = 5;
+const FU_LEDGER_MAX = 500;
+const FU_DISABLED = Object.freeze({ ok: false, code: 'DISABLED' });
+function _fuBad() { return { ok: false, code: 'INVALID_INPUT' }; }
+function _fuLimit(o, max, dflt) {
+  const n = o && o.limit !== undefined ? o.limit : dflt;
+  return Number.isInteger(n) && n >= 1 && n <= max ? n : null;
+}
+function _hourKey(now) {
+  const d = new Date(now);
+  return 'fu_dm_hour:' + localDate(now) + 'T' + String(d.getHours()).padStart(2, '0');
+}
 
 // §10.1: the only ap_step columns autopilot:case returns.
 const STEP_COLUMNS = Object.freeze(['step_id', 'run_id', 'seq', 'turn', 'kind', 'tool', 'args_json', 'status', 'code', 'why',
@@ -79,6 +104,16 @@ function createAutopilot(deps) {
     const ctl = controller.status();
     out.lastTick = ctl.lastTick;
     if (ctl.degraded) out.degraded = ctl.degraded;
+    // §B13: the follow-up block; ap_meta values are filled only on the SQL path below.
+    let lastPass = null;
+    try { lastPass = typeof controller.followUpLastPass === 'function' ? controller.followUpLastPass() : null; } catch (_) { lastPass = null; }
+    out.followUp = {
+      enabled: !!(cfg.followUp && cfg.followUp.enabled),
+      downEvaluated: lastPass && Number.isFinite(lastPass.downEvaluated) ? lastPass.downEvaluated : null,
+      pendingNoCase: lastPass && Number.isFinite(lastPass.pendingNoCase) ? lastPass.pendingNoCase : null,
+      lastPass, justMeChannel: null, aiToday: null,
+      aiDailyMax: cfg.followUp ? cfg.followUp.aiDailyMax : null,
+    };
 
     let ports = null;
     try { ports = controller.ports(); } catch (_) { ports = null; }
@@ -110,6 +145,13 @@ function createAutopilot(deps) {
     try { out.queue = cs.queueStats(now); } catch (_) { out.queue = null; }
     try { out.aiBacklog = Object.assign({}, cs.aiBacklog(now, { cap }), cs.aiMetrics(now, { cap })); } catch (_) { out.aiBacklog = null; }
     try { out.sourceMetrics = cs.sourceMetrics(now); } catch (_) { out.sourceMetrics = null; }
+    try {
+      let ch = null;
+      try { ch = JSON.parse(cs.metaGet('fu_justme_channel')); } catch (_) { ch = null; }
+      out.followUp.justMeChannel = ch && typeof ch === 'object' ? { id: ch.id == null ? null : ch.id, name: ch.name == null ? null : ch.name, at: ch.at == null ? null : ch.at } : null;
+      out.followUp.aiToday = parseInt(cs.metaGet('fu_ai_calls:' + localDate(now)) || '0', 10) || 0;
+      out.followUp.pendingNoCase = cs.pendingNoCaseUnits({ limit: 500 }).length;
+    } catch (_) { /* a store without the follow-up reads keeps the in-memory values */ }
     out.harnessRanToday = !!cs.getMeta('harness:' + localDate(now));
     const runs = cs.aiRunStats(now - 24 * HOUR);
     const outcomes = {};
@@ -175,7 +217,10 @@ function createAutopilot(deps) {
     if (!cfg.enabled) return _offList();
     if (!controller.ensureSchema()) return { ok: false, code: 'STORAGE_UNAVAILABLE' };
     const r = cs.listCases(filter || {});
-    return { ok: true, total: r.total, items: r.items };
+    let pending = new Map();
+    try { const m = cs.pendingFollowUpUnits(); if (m instanceof Map) pending = m; } catch (_) { pending = new Map(); }
+    const items = r.items.map((c) => Object.assign({}, c, { followUpPending: pending.get(c.unit_id) || null }));
+    return { ok: true, total: r.total, items };
   }
 
   function getCase(caseId, opts) {
@@ -191,11 +236,27 @@ function createAutopilot(deps) {
       return o;
     });
     const rec = cs.getRecord(caseId);
+    // §B13: follow-up items of the unit (also those staged while it had no case) and the last gate.
+    let followUps = [];
+    let followUpGate = null;
+    try {
+      const unit = r.case ? r.case.unit_id : null;
+      if (unit) {
+        followUps = cs.listFollowUps({ unitId: unit, limit: 20 });
+        followUpGate = controller.followUpGateFor(unit);
+      }
+    } catch (e) {
+      followUps = [];
+      followUpGate = null;
+      try { logger.warn('getCase follow-up fields failed: ' + ((e && e.code) || 'INTERNAL')); } catch (_) {}
+    }
     return Object.assign({ ok: true }, r, {
       steps,
       proposals: cs.listProposals(caseId),
       record: rec ? rec.record : null,
       memory: r.case && r.case.memory !== undefined ? r.case.memory : null,
+      followUps,
+      followUpGate,
     });
   }
 
@@ -221,7 +282,16 @@ function createAutopilot(deps) {
     if (!controller.ensureSchema()) return { ok: false, code: 'STORAGE_UNAVAILABLE' };
     const r = cs.listUnits(filter || {});
     // FR-1.6: tracked-only units carry a plain reason.
-    const items = r.items.map((u) => Object.assign({}, u, { reason: UNIT_REASONS[u.eligibility] || null }));
+    let items = r.items.map((u) => Object.assign({}, u, { reason: UNIT_REASONS[u.eligibility] || null }));
+    // §B13: open follow-up rows (<= 3) and the last gate per unit.
+    try {
+      items = items.map((u) => Object.assign({}, u, {
+        followUps: cs.listFollowUps({ unitId: u.unit_id, limit: 3, openOnly: true }),
+        followUpGate: controller.followUpGateFor(u.unit_id),
+      }));
+    } catch (e) {
+      try { logger.warn('listUnits follow-up fields failed: ' + ((e && e.code) || 'INTERNAL')); } catch (_) {}
+    }
     return { ok: true, total: r.total, items };
   }
 
@@ -239,10 +309,36 @@ function createAutopilot(deps) {
     return { ok: true, state: STATES.QUEUED };
   }
 
+  // §B13 dismiss: target 'unit:<UNIT>' or a case id; closes the open row and writes a ledger dismissed row in one transaction.
+  function _dismissFollowUp(target, decision, note) {
+    const action = decision.slice(FU_DISMISS_PREFIX.length);
+    if (!FU_DISMISS_ACTIONS.has(action)) return _fuBad();
+    let unit = null;
+    if (typeof target === 'string' && target.startsWith('unit:')) unit = normUnit(target.slice(5));
+    else {
+      const cur = cs.getCase(target);
+      unit = cur && cur.case ? cur.case.unit_id : null;
+    }
+    if (!unit) return { ok: false, code: 'NOT_FOUND' };
+    const row = cs.openFollowUpFor(unit, action);
+    if (!row) return { ok: false, code: 'NOT_FOUND' };
+    const now = clock();
+    const relay = FU_RELAY_ACTIONS.has(action);
+    const keys = (Array.isArray(row.asks) ? row.asks : []).map((a) => (a && typeof a === 'object' ? a.key : a)).filter(Boolean);
+    const norm = row.resolver && row.resolver.norm ? row.resolver.norm : null;
+    const ledgerRow = {
+      unit_id: unit, episode_key: row.episode_key, channel: relay ? 'relay' : 'decisiv', what: relay ? 'facts' : 'asks',
+      fp: relay ? fuLedger.factsFp(norm || {}) : fuLedger.asksFp(keys),
+      keys_json: relay ? null : JSON.stringify(keys), facts_json: relay && norm ? JSON.stringify(norm) : null, at: now,
+    };
+    return cs.dismissFollowUp(row.followup_id, { note: note == null ? null : String(note).slice(0, 500), now, ledgerRow });
+  }
+
   function review(caseId, decision, note) {
     const cfg = loadCfg();
     if (!cfg.enabled) return { ok: false, code: 'DISABLED' };
     if (!controller.ensureSchema()) return { ok: false, code: 'STORAGE_UNAVAILABLE' };
+    if (typeof decision === 'string' && decision.startsWith(FU_DISMISS_PREFIX)) return _dismissFollowUp(caseId, decision, note);
     const cur = cs.getCase(caseId);
     if (!cur) return { ok: false, code: 'NOT_FOUND' };
     if (decision === 'rerun' && (cur.case.state === STATES.INVESTIGATING || cur.case.state === STATES.ANALYZING)) return { ok: false, code: 'INVALID_STATE' };
@@ -270,7 +366,132 @@ function createAutopilot(deps) {
     }));
   }
 
-  return { boot, status, runOnce, control, setConfig, listCases, getCase, review, harnessRun, coverage, listUnits, deepInvestigate, controller };
+  // ── follow-up facade for the assist module (§B12.4) ──────────────────────
+  // Every function: DISABLED guard first (settings JSON only, no SQL before it), then ensureSchema;
+  // inputs validated; { ok:false, code } instead of a throw. None makes a network call.
+  function _fu(fn) {
+    const cfg = loadCfg();
+    if (!cfg.enabled || !cfg.followUp || !cfg.followUp.enabled) return FU_DISABLED;   // no SQL before this line
+    if (!controller.ensureSchema()) return { ok: false, code: 'STORAGE_UNAVAILABLE' };
+    try { return fn(cfg.followUp, clock()); } catch (e) {
+      const code = (e && typeof e.code === 'string' && e.code) || 'INTERNAL';
+      try { logger.debug('follow-up facade failed: ' + code); } catch (_) {}
+      return { ok: false, code };
+    }
+  }
+  const _fuId = (id) => typeof id === 'string' && FU_ID_RE.test(id);
+
+  function reserveFollowUpAi() {
+    return _fu((fc, now) => (cs.reserveFuCounter('fu_ai_calls:' + localDate(now), fc.aiDailyMax) ? { ok: true } : { ok: false, code: 'AI_CAP' }));
+  }
+  function followUpJudgeable(opts) {
+    return _fu((fc, now) => {
+      const limit = _fuLimit(opts, 10, 10);
+      if (limit == null) return _fuBad();
+      return { ok: true, items: cs.claimJudgeable({ limit, now, spacingMs: FU_JUDGE_SPACING_MS, key: 'fu_judge_last_at' }) };
+    });
+  }
+  function applyFollowUpJudgment(id, verdict) {
+    return _fu((fc, now) => {
+      if (!_fuId(id) || !verdict || typeof verdict !== 'object') return _fuBad();
+      return cs.applyJudgment(id, verdict, { now });
+    });
+  }
+  function recordJudgeFailure(id) {
+    return _fu((fc, now) => (_fuId(id) ? cs.recordJudgeFailure(id, { now }) : _fuBad()));
+  }
+  function followUpDmDue(opts) {
+    return _fu(() => {
+      const limit = _fuLimit(opts, 50, 10);
+      if (limit == null) return _fuBad();
+      return { ok: true, items: cs.listDmDue({ limit }) };
+    });
+  }
+  function reserveFollowUpDm() {
+    return _fu((fc, now) => (cs.reserveDmSlot(_hourKey(now), fc.dmHourlyMax) ? { ok: true } : { ok: false, code: 'DM_CAP' }));
+  }
+  function recordDmAttempt(id) {
+    return _fu((fc, now) => (_fuId(id) ? cs.recordDmAttempt(id, { now, max: FU_DM_MAX_ATTEMPTS }) : _fuBad()));
+  }
+  function markFollowUpDelivered(id, info) {
+    return _fu((fc, now) => {
+      const i = info == null ? {} : info;
+      if (!_fuId(id) || typeof i !== 'object') return _fuBad();
+      if (i.at !== undefined && !(Number.isFinite(i.at) && i.at > 0)) return _fuBad();
+      if (i.channel !== undefined && !(typeof i.channel === 'string' && /^[a-z_]{1,40}$/.test(i.channel))) return _fuBad();
+      const done = cs.markDelivered(id, { at: Number.isFinite(i.at) ? i.at : now, channel: i.channel || 'justme' });
+      return done ? { ok: true, status: 'sent_dm' } : { ok: false, code: 'NOT_FOUND' };
+    });
+  }
+  function recordWriteLedger(rows) {
+    return _fu((fc, now) => {
+      if (!Array.isArray(rows) || rows.length > FU_LEDGER_MAX) return _fuBad();
+      const clean = rows.filter((r) => r && typeof r === 'object' && r.source === 'write_gate');
+      return { ok: true, changed: cs.upsertLedger(clean, { now }) };
+    });
+  }
+  function _rowOf(unit) {
+    const fleet = controller.ports().readStore('fleetData');
+    const rows = fleet && Array.isArray(fleet.rows) ? fleet.rows : [];
+    return rows.find((r) => r && typeof r.equipmentId === 'string' && normUnit(r.equipmentId) === unit) || null;
+  }
+  function commitmentsNeedingAi(opts) {
+    return _fu(() => {
+      const limit = _fuLimit(opts, 20, 5);
+      if (limit == null) return _fuBad();
+      // Current episode only: the row's episode key must equal the commitment's.
+      const items = cs.commitmentsNeedingAi({ limit: limit * 4 }).filter((c) => {
+        const row = _rowOf(c.unit_id);
+        if (!row) return false;
+        const ref = followUpEval.replyRefOf(row);
+        const wr = typeof row.workRequestId === 'string' || typeof row.workRequestId === 'number' ? String(row.workRequestId) : '';
+        return c.episode_key === wr + ':' + (ref ? ref.estimateId : 'none');
+      }).slice(0, limit);
+      return { ok: true, items };
+    });
+  }
+  function recordAiCommitment(msgKey, c) {
+    return _fu(() => {
+      if (typeof msgKey !== 'string' || !msgKey || msgKey.length > 300) return _fuBad();
+      if (c != null && (typeof c !== 'object' || !Number.isFinite(c.dueAt))) return _fuBad();
+      return { ok: cs.markCommitmentAiTried(msgKey, c || null) };
+    });
+  }
+  function recordJustMeChannel(ch) {
+    return _fu((fc, now) => {
+      let v;
+      if (ch === null) v = { id: null, name: null, at: now };
+      else {
+        if (!ch || typeof ch !== 'object' || typeof ch.id !== 'string' || !JUSTME_ID_RE.test(ch.id)
+          || typeof ch.name !== 'string' || ch.name.length > 80) return _fuBad();
+        v = { id: ch.id, name: ch.name, at: now };
+      }
+      cs.metaSet('fu_justme_channel', JSON.stringify(v));
+      return { ok: true };
+    });
+  }
+  function followUpConfig() {
+    return _fu((fc) => ({ ok: true, config: fc }));
+  }
+  function unitRow(unitId) {
+    return _fu(() => {
+      if (typeof unitId !== 'string' && typeof unitId !== 'number') return _fuBad();
+      const u = normUnit(unitId);
+      if (!u || u.length > 40) return _fuBad();
+      const row = _rowOf(u);
+      return row ? { ok: true, row } : { ok: false, code: 'NOT_FOUND' };
+    });
+  }
+  function followUpPassOnce(opts) {
+    return _fu(() => controller.followUpPassOnce(opts || {}));
+  }
+
+  return {
+    boot, status, runOnce, control, setConfig, listCases, getCase, review, harnessRun, coverage, listUnits, deepInvestigate, controller,
+    reserveFollowUpAi, followUpJudgeable, applyFollowUpJudgment, recordJudgeFailure, followUpDmDue, reserveFollowUpDm,
+    recordDmAttempt, markFollowUpDelivered, recordWriteLedger, commitmentsNeedingAi, recordAiCommitment, recordJustMeChannel,
+    followUpConfig, unitRow, followUpPassOnce,
+  };
 }
 
 let _default = null;
@@ -290,4 +511,20 @@ module.exports = {
   coverage: () => _inst().coverage(),
   listUnits: (filter) => _inst().listUnits(filter),
   deepInvestigate: (caseId) => _inst().deepInvestigate(caseId),
+  // Off-site follow-up facade (MF-7).
+  reserveFollowUpAi: (...a) => _inst().reserveFollowUpAi(...a),
+  followUpJudgeable: (...a) => _inst().followUpJudgeable(...a),
+  applyFollowUpJudgment: (...a) => _inst().applyFollowUpJudgment(...a),
+  recordJudgeFailure: (...a) => _inst().recordJudgeFailure(...a),
+  followUpDmDue: (...a) => _inst().followUpDmDue(...a),
+  reserveFollowUpDm: (...a) => _inst().reserveFollowUpDm(...a),
+  recordDmAttempt: (...a) => _inst().recordDmAttempt(...a),
+  markFollowUpDelivered: (...a) => _inst().markFollowUpDelivered(...a),
+  recordWriteLedger: (...a) => _inst().recordWriteLedger(...a),
+  commitmentsNeedingAi: (...a) => _inst().commitmentsNeedingAi(...a),
+  recordAiCommitment: (...a) => _inst().recordAiCommitment(...a),
+  recordJustMeChannel: (...a) => _inst().recordJustMeChannel(...a),
+  followUpConfig: (...a) => _inst().followUpConfig(...a),
+  unitRow: (...a) => _inst().unitRow(...a),
+  followUpPassOnce: (...a) => _inst().followUpPassOnce(...a),
 };

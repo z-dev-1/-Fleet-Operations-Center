@@ -802,8 +802,9 @@ function prune(opts) {
     const proposals = _run(`DELETE FROM ap_timeline_proposal WHERE proposal_id IN (SELECT p.proposal_id FROM ap_timeline_proposal p
         JOIN ap_case c ON c.case_id = p.case_id WHERE c.state = 'RESOLVED' AND p.created_at < ? LIMIT ?)`,
     now - PROPOSAL_MAX_AGE_MS, RETENTION.eventBatch).changes;
+    const followUps = _pruneFollowUpsInTx(now, o.followUpPruneDays);
     _setMetaInTx('last_prune_at', now);
-    return { skipped: false, runs: old.length, findings, steps, events, proposals, moreEvents: events >= RETENTION.eventBatch };
+    return { skipped: false, runs: old.length, findings, steps, events, proposals, followUps, moreEvents: events >= RETENTION.eventBatch };
   });
 }
 
@@ -1373,6 +1374,7 @@ function listUnits(filter) {
     const q = normUnit(f.q);
     if (q) { where.push('substr(unit_id, 1, length(?)) = ?'); args.push(q, q); }
   }
+  if (f.followUp === true) where.push('unit_id IN (SELECT unit_id FROM ap_followup WHERE status IN ' + FU_OPEN_SQL + ')');
   const w = where.length ? ' WHERE ' + where.join(' AND ') : '';
   const limit = Math.max(1, Math.min(200, parseInt(f.limit, 10) || 50));
   const offset = Math.max(0, Math.min(100000, parseInt(f.offset, 10) || 0));
@@ -1529,6 +1531,496 @@ function aiBacklog(now, opts) {
   };
 }
 
+// ── Off-site follow-up (design §B12.1, §B12.2, §B6.3, §B7.3) ───────────────
+// ap_followup rows are keyed by unit + fingerprint (ux_ap_followup_fp) with one open row per unit,
+// episode and action (ux_ap_followup_open). Every write goes through _tx; reads use none.
+
+const FU_OPEN = Object.freeze(['pending', 'shadow', 'watching']);
+const FU_OPEN_SET = new Set(FU_OPEN);
+const FU_OPEN_SQL = "('pending', 'shadow', 'watching')";
+const FU_CLOSE_STATUSES = new Set(['sent_seen', 'superseded', 'expired', 'dismissed', 'closed', 'skipped']);
+// A close caused by the data or the switch, not by the item: re-staged without restageGapHours (§B12.2).
+const FU_REOPEN_NOW = new Set(['not_down', 'episode_changed', 'disabled']);
+const FU_GAP_STATUSES = new Set(['expired', 'superseded', 'closed']);
+const FU_JSON = ['asks_json', 'confirm_json', 'facts_json', 'ref_json', 'resolver_json', 'why_json', 'commitment_json'];
+const FU_MODES = new Set(['shadow', 'approval', 'auto']);
+const FU_VERDICTS = new Set(['send', 'wait', 'skip']);
+const FU_WAITS_MAX = 3;
+const FU_DEFAULT_GAP_MS = 24 * HOUR;
+const FU_DEFAULT_PRUNE_DAYS = 30;
+const FU_META_DAYS_KEPT = 2;
+
+function _parseFu(r) {
+  if (!r) return null;
+  const out = Object.assign({}, r);
+  for (const c of FU_JSON) out[c.replace(/_json$/, '')] = _parse(r[c]);
+  out.confirmAsks = out.confirm || [];
+  out.asks = out.asks || [];
+  out.why = out.why || [];
+  out.repeat = r.repeat_n == null ? null : { n: r.repeat_n, lastAskedAt: r.last_asked_at };
+  out.escalate = r.escalate === 1;
+  return out;
+}
+function _fuStr(v, max) { const s = v == null ? '' : String(v); return s ? s.slice(0, max || 200) : null; }
+function _fuNum(v) { return typeof v === 'number' && Number.isFinite(v) ? v : null; }
+function _fuMetaKey(key) {
+  if (typeof key !== 'string' || !key.startsWith('fu_') || key.length > 80) throw new ApError('INVALID_INPUT', 'meta key');
+  return key;
+}
+
+/** The column values an upsert writes from an evaluation spec. */
+function _fuSpecCols(spec, o) {
+  const s = spec || {};
+  const ref = s.ref && typeof s.ref === 'object' ? s.ref : {};
+  const facts = s.facts && typeof s.facts === 'object' ? s.facts : {};
+  return {
+    case_id: o.caseId == null ? null : String(o.caseId),
+    gate: _fuStr(s.gate, 60),
+    estimate_id: _fuStr(ref.estimateId || facts.estimateId, 20),
+    sr_url: _fuStr(ref.refUrl, 300),
+    case_no: _fuStr(ref.caseNo, 20),
+    asks_json: _json(Array.isArray(s.asks) ? s.asks : []),
+    confirm_json: _json(Array.isArray(s.confirmAsks) ? s.confirmAsks : []),
+    facts_json: _json(facts),
+    ref_json: _json(ref),
+    resolver_json: o.resolver == null ? null : _json(o.resolver),
+    why_json: _json(Array.isArray(s.why) ? s.why : []),
+    repeat_n: s.repeat && Number.isInteger(s.repeat.n) ? s.repeat.n : null,
+    last_asked_at: s.repeat ? _fuNum(s.repeat.lastAskedAt) : null,
+    commitment_json: s.commitment == null ? null : _json(s.commitment),
+    escalate: s.escalate === true ? 1 : 0,
+    escalate_reason: _fuStr(s.escalateReason, 40),
+    note_at: _fuNum(s.noteAt),
+    note_sha: _fuStr(s.noteSha, 64),
+  };
+}
+// Fields refreshed on every upsert of an existing row (never fingerprint, action, template or asks).
+const FU_REFRESH = ['case_id', 'gate', 'facts_json', 'ref_json', 'resolver_json', 'why_json', 'escalate', 'escalate_reason', 'commitment_json'];
+
+function _fuSetInTx(id, fields, now) {
+  const keys = Object.keys(fields);
+  const sets = keys.map((k) => k + ' = ?');
+  sets.push('updated_at = ?');
+  return _run('UPDATE ap_followup SET ' + sets.join(', ') + ' WHERE followup_id = ?', ...keys.map((k) => fields[k]), now, id).changes;
+}
+
+/**
+ * upsertFollowUp(spec, { unitId, caseId, mode, newEvidenceAt, now, episodeKey, restageGapMs, resolver })
+ *   -> { created, reopened, updated, statusChanged, followupId, status }
+ * A new fingerprint inserts a pending (shadow) row; an existing one follows the §B12.2 transition table.
+ */
+function upsertFollowUp(spec, opts) {
+  const s = spec || {};
+  const o = opts || {};
+  const now = _now(o);
+  const unit = normUnit(o.unitId);
+  const fp = _fuStr(s.fingerprint, 64);
+  const episodeKey = _fuStr(s.episodeKey || o.episodeKey, 200);
+  if (!unit || !fp || !episodeKey || !s.action || !s.template || !FU_MODES.has(o.mode)) throw new ApError('INVALID_INPUT', 'follow-up spec');
+  const shadow = o.mode === 'shadow';
+  const gap = Number.isFinite(o.restageGapMs) ? o.restageGapMs : FU_DEFAULT_GAP_MS;
+  const newEv = _fuNum(o.newEvidenceAt);
+  const cols = _fuSpecCols(s, o);
+  const none = (r) => ({ created: false, reopened: false, updated: false, statusChanged: false, followupId: r ? r.followup_id : null, status: r ? r.status : null });
+  return _tx(() => {
+    const cur = _get('SELECT * FROM ap_followup WHERE unit_id = ? AND fingerprint = ?', unit, fp);
+    if (!cur) {
+      const id = _newId('fu_', [unit, fp]);
+      const status = shadow ? 'shadow' : 'pending';
+      const names = ['followup_id', 'unit_id', 'episode_key', 'action', 'template', 'status', 'fingerprint', 'staged_at', 'updated_at'].concat(Object.keys(cols));
+      const vals = [id, unit, episodeKey, String(s.action), String(s.template), status, fp, now, now].concat(Object.values(cols));
+      try {
+        _run('INSERT INTO ap_followup (' + names.join(', ') + ') VALUES (' + names.map(() => '?').join(', ') + ')', ...vals);
+      } catch (e) {
+        if (_isUniqueViolation(e)) return none(null);   // another open row of this action (closed by the pass first)
+        throw e;
+      }
+      return { created: true, reopened: false, updated: false, statusChanged: true, followupId: id, status };
+    }
+    const refresh = {};
+    for (const k of FU_REFRESH) refresh[k] = cols[k];
+    const st = cur.status;
+    let next = null;
+    let restage = false;
+    if (st === 'pending') {
+      if (shadow) next = 'shadow';
+    } else if (st === 'watching') {
+      if (!shadow && Number.isFinite(cur.revisit_at) && cur.revisit_at <= now) next = 'pending';
+    } else if (st === 'shadow') {
+      if (!shadow) { next = 'pending'; restage = true; }
+    } else if (st === 'sent_dm' || st === 'sent_seen') {
+      return none(cur);
+    } else if (st === 'skipped' || st === 'dismissed') {
+      const since = Math.max(cur.closed_at || 0, cur.judged_at || 0);
+      if (newEv == null || !(newEv > since)) return none(cur);
+      next = shadow ? 'shadow' : 'pending'; restage = true;
+    } else if (FU_GAP_STATUSES.has(st)) {
+      const immediate = st === 'closed' && FU_REOPEN_NOW.has(cur.close_reason);
+      if (!immediate && !(now - (cur.closed_at || 0) >= gap)) return none(cur);
+      next = shadow ? 'shadow' : 'pending'; restage = true;
+    } else {
+      return none(cur);
+    }
+    const fields = Object.assign({}, refresh, { episode_key: episodeKey });
+    if (next) {
+      fields.status = next;
+      if (next === 'pending' && st === 'watching') { fields.judged_at = null; fields.revisit_at = null; }
+      if (restage) {
+        Object.assign(fields, { staged_at: now, closed_at: null, close_reason: null, judged_at: null, judge_decision: null, judge_reason: null, revisit_at: null });
+        fields.repeat_n = cols.repeat_n;
+        fields.last_asked_at = cols.last_asked_at;
+      }
+    }
+    // Writes only on change: an unchanged refresh touches nothing.
+    for (const k of Object.keys(fields)) if (cur[k] === fields[k]) delete fields[k];
+    if (!Object.keys(fields).length) return none(cur);
+    try {
+      _fuSetInTx(cur.followup_id, fields, now);
+    } catch (e) {
+      if (_isUniqueViolation(e)) return none(cur);
+      throw e;
+    }
+    const reopened = !!next && !FU_OPEN_SET.has(st);
+    return { created: false, reopened, updated: true, statusChanged: !!next, followupId: cur.followup_id, status: next || st };
+  });
+}
+
+/** closeFollowUp(id, status, reason, { now }) -> true when an open row was closed. */
+function closeFollowUp(id, status, reason, opts) {
+  if (!FU_CLOSE_STATUSES.has(status)) throw new ApError('INVALID_INPUT', 'status');
+  const now = _now(opts);
+  return _tx(() => _run('UPDATE ap_followup SET status = ?, close_reason = ?, closed_at = ?, updated_at = ? WHERE followup_id = ? AND status IN ' + FU_OPEN_SQL,
+    status, _fuStr(reason, 80), now, now, id).changes > 0);
+}
+
+/** closeFollowUps([{ id, status, reason }], { now }) -> number closed (one transaction for the pass). */
+function closeFollowUps(list, opts) {
+  const items = (Array.isArray(list) ? list : []).filter((x) => x && x.id);
+  for (const x of items) if (!FU_CLOSE_STATUSES.has(x.status)) throw new ApError('INVALID_INPUT', 'status');
+  if (!items.length) return 0;
+  const now = _now(opts);
+  return _tx(() => {
+    let n = 0;
+    for (const x of items) {
+      n += _run('UPDATE ap_followup SET status = ?, close_reason = ?, closed_at = ?, updated_at = ? WHERE followup_id = ? AND status IN ' + FU_OPEN_SQL,
+        x.status, _fuStr(x.reason, 80), now, now, x.id).changes;
+    }
+    return n;
+  });
+}
+
+/**
+ * closeFollowUpsNotIn({ downEpisodes: Map(unit -> episodeKey), upUnits: Set(unit) }, { now }) -> number closed.
+ * Units in neither set (missing from this load) keep their rows.
+ */
+function closeFollowUpsNotIn(sets, opts) {
+  const x = sets || {};
+  const down = x.downEpisodes instanceof Map ? x.downEpisodes : new Map();
+  const up = x.upUnits instanceof Set ? x.upUnits : new Set();
+  const now = _now(opts);
+  return _tx(() => {
+    let n = 0;
+    for (const r of _all('SELECT followup_id, unit_id, episode_key FROM ap_followup WHERE status IN ' + FU_OPEN_SQL)) {
+      let reason = null;
+      if (up.has(r.unit_id)) reason = 'not_down';
+      else if (down.has(r.unit_id) && down.get(r.unit_id) !== r.episode_key) reason = 'episode_changed';
+      if (!reason) continue;
+      n += _run("UPDATE ap_followup SET status = 'closed', close_reason = ?, closed_at = ?, updated_at = ? WHERE followup_id = ?", reason, now, now, r.followup_id).changes;
+    }
+    return n;
+  });
+}
+
+/** closeAllOpenFollowUps(reason, { now, markKey }) -> number closed; markKey (fu_*) is set to now in the same transaction. */
+function closeAllOpenFollowUps(reason, opts) {
+  const o = opts || {};
+  const now = _now(o);
+  const mark = o.markKey == null ? null : _fuMetaKey(o.markKey);
+  return _tx(() => {
+    const n = _run("UPDATE ap_followup SET status = 'closed', close_reason = ?, closed_at = ?, updated_at = ? WHERE status IN " + FU_OPEN_SQL,
+      _fuStr(reason, 80), now, now).changes;
+    if (mark) _setMetaInTx(mark, now);
+    return n;
+  });
+}
+
+/** dismissFollowUp(id, { note, now, ledgerRow }) -> { ok, followupId, status } | { ok:false, code:'NOT_FOUND' }. */
+function dismissFollowUp(id, opts) {
+  const o = opts || {};
+  const now = _now(o);
+  return _tx(() => {
+    const ch = _run("UPDATE ap_followup SET status = 'dismissed', close_reason = ?, closed_at = ?, updated_at = ? WHERE followup_id = ? AND status IN " + FU_OPEN_SQL,
+      o.note == null ? 'user' : _fuStr(o.note, 500), now, now, id).changes;
+    if (!ch) return { ok: false, code: 'NOT_FOUND' };
+    if (o.ledgerRow) _upsertLedgerRowInTx(Object.assign({}, o.ledgerRow, { status: 'dismissed', source: 'autopilot', source_ref: id }), now);
+    return { ok: true, followupId: id, status: 'dismissed' };
+  });
+}
+
+/** listFollowUps({ unitId, limit = 20, openOnly }) -> parsed rows, open first, newest first. */
+function listFollowUps(filter) {
+  const f = filter || {};
+  const limit = Math.max(1, Math.min(200, parseInt(f.limit, 10) || 20));
+  const where = ['unit_id = ?'];
+  if (f.openOnly) where.push('status IN ' + FU_OPEN_SQL);
+  return _all(`SELECT * FROM ap_followup WHERE ${where.join(' AND ')}
+      ORDER BY CASE WHEN status IN ${FU_OPEN_SQL} THEN 0 ELSE 1 END, staged_at DESC, followup_id ASC LIMIT ?`, normUnit(f.unitId), limit).map(_parseFu);
+}
+/** openFollowUpFor(unitId, action) -> the open row or null. */
+function openFollowUpFor(unitId, action) {
+  return _parseFu(_get('SELECT * FROM ap_followup WHERE unit_id = ? AND action = ? AND status IN ' + FU_OPEN_SQL + ' ORDER BY staged_at DESC LIMIT 1',
+    normUnit(unitId), String(action)));
+}
+function openFollowUpsAll() {
+  return _all('SELECT * FROM ap_followup WHERE status IN ' + FU_OPEN_SQL + ' ORDER BY unit_id, staged_at').map(_parseFu);
+}
+function followUpByFp(unitId, fp) {
+  return _parseFu(_get('SELECT * FROM ap_followup WHERE unit_id = ? AND fingerprint = ?', normUnit(unitId), String(fp)));
+}
+function followUpById(id) { return _parseFu(_get('SELECT * FROM ap_followup WHERE followup_id = ?', String(id))); }
+/** pendingFollowUpUnits() -> Map(unitId -> action) of pending rows. */
+function pendingFollowUpUnits() {
+  const out = new Map();
+  for (const r of _all("SELECT unit_id, action FROM ap_followup WHERE status = 'pending' ORDER BY staged_at")) if (!out.has(r.unit_id)) out.set(r.unit_id, r.action);
+  return out;
+}
+/** pendingNoCaseUnits({ limit = 50 }) -> [unitId] with a pending row and case_id NULL. */
+function pendingNoCaseUnits(opts) {
+  const limit = Math.max(1, Math.min(500, parseInt(opts && opts.limit, 10) || 50));
+  return _all("SELECT DISTINCT unit_id FROM ap_followup WHERE status = 'pending' AND case_id IS NULL ORDER BY unit_id LIMIT ?", limit).map((r) => r.unit_id);
+}
+const _JUDGEABLE_SQL = `SELECT * FROM ap_followup WHERE status = 'pending' AND action = 'updateRequest' AND judged_at IS NULL
+    AND (judge_status IS NULL OR judge_status <> 'unavailable') ORDER BY staged_at ASC LIMIT ?`;
+/** listJudgeable({ limit }) -> pending, unjudged updateRequest rows. */
+function listJudgeable(opts) {
+  const limit = Math.max(1, Math.min(50, parseInt(opts && opts.limit, 10) || 10));
+  return _all(_JUDGEABLE_SQL, limit).map(_parseFu);
+}
+/** claimJudgeable({ limit, now, spacingMs, key }) -> [] inside the spacing, else the rows (key set to now in the same transaction). */
+function claimJudgeable(opts) {
+  const o = opts || {};
+  const now = _now(o);
+  const key = _fuMetaKey(o.key || 'fu_judge_last_at');
+  const limit = Math.max(1, Math.min(50, parseInt(o.limit, 10) || 10));
+  const spacing = Number.isFinite(o.spacingMs) ? o.spacingMs : 10 * 60000;
+  return _tx(() => {
+    const last = parseInt(_getMetaInTx(key) || '0', 10) || 0;
+    if (now - last < spacing) return [];
+    _setMetaInTx(key, now);
+    return _all(_JUDGEABLE_SQL, limit).map(_parseFu);
+  });
+}
+
+function _revisitAt(ymd, now) {
+  let t = null;
+  const m = typeof ymd === 'string' ? /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd) : null;
+  if (m) t = new Date(+m[1], +m[2] - 1, +m[3], 8, 0, 0, 0).getTime();
+  if (!Number.isFinite(t)) t = now + DAY;
+  return Math.min(now + 7 * DAY, Math.max(now + HOUR, t));
+}
+/**
+ * applyJudgment(id, { decision, revisitDate, reason }, { now }) -> { ok, status } | { ok:false, code }
+ * send: judged, stays pending; wait: watching until the clamped revisit (at most 3 per row); skip: skipped.
+ */
+function applyJudgment(id, verdict, opts) {
+  const v = verdict || {};
+  if (!FU_VERDICTS.has(v.decision)) return { ok: false, code: 'INVALID_INPUT' };
+  if (v.revisitDate != null && !(typeof v.revisitDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.revisitDate))) return { ok: false, code: 'INVALID_INPUT' };
+  if (v.reason != null && !(typeof v.reason === 'string' && v.reason.length <= 200)) return { ok: false, code: 'INVALID_INPUT' };
+  const now = _now(opts);
+  const reason = v.reason == null ? null : v.reason;
+  return _tx(() => {
+    const cur = _get("SELECT followup_id, judge_waits FROM ap_followup WHERE followup_id = ? AND status = 'pending'", String(id));
+    if (!cur) return { ok: false, code: 'NOT_FOUND' };
+    const base = { judged_at: now, judge_decision: v.decision, judge_reason: reason };
+    if (v.decision === 'wait' && (cur.judge_waits || 0) < FU_WAITS_MAX) {
+      _fuSetInTx(id, Object.assign(base, { status: 'watching', revisit_at: _revisitAt(v.revisitDate, now), judge_waits: (cur.judge_waits || 0) + 1 }), now);
+      return { ok: true, status: 'watching' };
+    }
+    if (v.decision === 'skip') {
+      _fuSetInTx(id, Object.assign(base, { status: 'skipped', closed_at: now, close_reason: 'ai_skip' }), now);
+      return { ok: true, status: 'skipped' };
+    }
+    _fuSetInTx(id, base, now);
+    return { ok: true, status: 'pending' };
+  });
+}
+/** recordJudgeFailure(id, { now }) -> { ok, failures, status } ; 2 failures -> judge_status 'unavailable'. */
+function recordJudgeFailure(id, opts) {
+  const now = _now(opts);
+  return _tx(() => {
+    const cur = _get('SELECT judge_failures FROM ap_followup WHERE followup_id = ?', String(id));
+    if (!cur) return { ok: false, code: 'NOT_FOUND' };
+    const n = (cur.judge_failures || 0) + 1;
+    const f = { judge_failures: n };
+    if (n >= 2) f.judge_status = 'unavailable';
+    _fuSetInTx(id, f, now);
+    return { ok: true, failures: n, judgeStatus: f.judge_status || null };
+  });
+}
+/** listDmDue({ limit }) -> pending dealerQuestion rows, oldest first. */
+function listDmDue(opts) {
+  const limit = Math.max(1, Math.min(50, parseInt(opts && opts.limit, 10) || 10));
+  return _all("SELECT * FROM ap_followup WHERE status = 'pending' AND action = 'dealerQuestion' ORDER BY staged_at ASC LIMIT ?", limit).map(_parseFu);
+}
+/** recordDmAttempt(id, { now, max = 5 }) -> { ok, attempts, closed }; at max the row closes as closed / dm_failed. */
+function recordDmAttempt(id, opts) {
+  const o = opts || {};
+  const now = _now(o);
+  const max = Number.isInteger(o.max) && o.max > 0 ? o.max : 5;
+  return _tx(() => {
+    const cur = _get("SELECT dm_attempts FROM ap_followup WHERE followup_id = ? AND status = 'pending'", String(id));
+    if (!cur) return { ok: false, code: 'NOT_FOUND' };
+    const n = (cur.dm_attempts || 0) + 1;
+    if (n >= max) {
+      _fuSetInTx(id, { dm_attempts: n, status: 'closed', close_reason: 'dm_failed', closed_at: now }, now);
+      return { ok: true, attempts: n, closed: true };
+    }
+    _fuSetInTx(id, { dm_attempts: n }, now);
+    return { ok: true, attempts: n, closed: false };
+  });
+}
+/** markDelivered(id, { at, channel }) -> true when a pending row became sent_dm. */
+function markDelivered(id, opts) {
+  const o = opts || {};
+  const at = Number.isFinite(o.at) ? o.at : Date.now();
+  return _tx(() => _run("UPDATE ap_followup SET status = 'sent_dm', closed_at = ?, close_reason = ?, updated_at = ? WHERE followup_id = ? AND status = 'pending'",
+    at, _fuStr(o.channel || 'justme', 40), at, String(id)).changes > 0);
+}
+
+const LEDGER_CHANNELS = new Set(['decisiv', 'relay']);
+const LEDGER_STATUSES = new Set(['pending', 'sent', 'dismissed', 'failed']);
+const LEDGER_SOURCES = new Set(['thread', 'write_gate', 'autopilot']);
+function _upsertLedgerRowInTx(r, now) {
+  const unit = normUnit(r.unit_id);
+  if (!unit || !r.episode_key || !LEDGER_CHANNELS.has(r.channel) || !LEDGER_STATUSES.has(r.status) || !LEDGER_SOURCES.has(r.source)
+    || !r.source_ref || !r.fp || !Number.isFinite(r.at)) return 0;
+  const what = r.what === 'facts' ? 'facts' : 'asks';
+  const id = 'fl_' + _sha1(r.source + '|' + r.source_ref).slice(0, 16);
+  return _run(`INSERT INTO ap_fu_ledger (ledger_id, unit_id, episode_key, channel, what, fp, keys_json, facts_json, status, source, source_ref, at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(source, source_ref) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at
+      WHERE ap_fu_ledger.status <> excluded.status`,
+  id, unit, String(r.episode_key), r.channel, what, String(r.fp), _json(r.keys_json), _json(r.facts_json), r.status, r.source,
+  String(r.source_ref).slice(0, 200), r.at, now).changes;
+}
+/** upsertLedger(rows, { now }) -> number of rows inserted or whose status changed (by (source, source_ref)). */
+function upsertLedger(rows, opts) {
+  const list = Array.isArray(rows) ? rows : [];
+  if (!list.length) return 0;
+  const now = _now(opts);
+  return _tx(() => list.reduce((n, r) => n + (r && typeof r === 'object' ? _upsertLedgerRowInTx(r, now) : 0), 0));
+}
+/** ledgerFor(unitId, episodeKey) -> ledger rows of the episode, oldest first. */
+function ledgerFor(unitId, episodeKey) {
+  return _all('SELECT * FROM ap_fu_ledger WHERE unit_id = ? AND episode_key = ? ORDER BY at ASC, ledger_id ASC', normUnit(unitId), String(episodeKey || ''));
+}
+
+function _upsertCommitmentInTx(c, now) {
+  const msgKey = _fuStr(c.msgKey || c.msg_key, 300);
+  const unit = normUnit(c.unitId || c.unit_id);
+  const at = _fuNum(c.at);
+  const episodeKey = c.episodeKey || c.episode_key;
+  if (!msgKey || !unit || !episodeKey || at == null || !c.side || !c.source) return 0;
+  const due = _fuNum(c.dueAt != null ? c.dueAt : c.due_at);
+  return _run(`INSERT INTO ap_fu_commitment (msg_key, unit_id, episode_key, side, source, at, due_at, kind, text, via, confidence, ai_tried, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+      ON CONFLICT(msg_key) DO UPDATE SET due_at = excluded.due_at, kind = excluded.kind, text = excluded.text, via = excluded.via, confidence = excluded.confidence
+      WHERE ap_fu_commitment.due_at IS NULL AND excluded.due_at IS NOT NULL`,
+  msgKey, unit, String(episodeKey), String(c.side), String(c.source), at, due, _fuStr(c.kind, 40), _fuStr(c.text, 160),
+  _fuStr(c.via || 'parser', 20), _fuNum(c.confidence), now).changes;
+}
+/** upsertCommitment(c | [c], { now }) -> rows inserted or given a due date. */
+function upsertCommitment(c, opts) {
+  const list = (Array.isArray(c) ? c : [c]).filter((x) => x && typeof x === 'object');
+  if (!list.length) return 0;
+  const now = _now(opts);
+  return _tx(() => list.reduce((n, x) => n + _upsertCommitmentInTx(x, now), 0));
+}
+function commitmentsFor(unitId, episodeKey) {
+  return _all('SELECT * FROM ap_fu_commitment WHERE unit_id = ? AND episode_key = ? ORDER BY at ASC', normUnit(unitId), String(episodeKey || ''));
+}
+/** commitmentsNeedingAi({ limit }) -> rows without a due date that were never sent to the AI, newest first. */
+function commitmentsNeedingAi(opts) {
+  const limit = Math.max(1, Math.min(50, parseInt(opts && opts.limit, 10) || 5));
+  return _all('SELECT * FROM ap_fu_commitment WHERE due_at IS NULL AND ai_tried = 0 ORDER BY at DESC LIMIT ?', limit);
+}
+/** markCommitmentAiTried(msgKey, accepted?) -> true; an accepted AI result also stores due_at with via 'ai'. */
+function markCommitmentAiTried(msgKey, accepted) {
+  const a = accepted && typeof accepted === 'object' ? accepted : null;
+  return _tx(() => {
+    if (a && _fuNum(a.dueAt) != null) {
+      return _run("UPDATE ap_fu_commitment SET ai_tried = 1, due_at = ?, kind = ?, text = ?, via = 'ai', confidence = ? WHERE msg_key = ?",
+        a.dueAt, _fuStr(a.kind || 'update', 40), _fuStr(a.text, 160), _fuNum(a.confidence), String(msgKey)).changes > 0;
+    }
+    return _run('UPDATE ap_fu_commitment SET ai_tried = 1 WHERE msg_key = ?', String(msgKey)).changes > 0;
+  });
+}
+
+function _reserveFuCounterInTx(k, max) {
+  const cap = Number.isFinite(max) ? max : 0;
+  const used = parseInt(_getMetaInTx(k) || '0', 10) || 0;
+  if (!(used < cap)) return false;
+  _setMetaInTx(k, used + 1);
+  return true;
+}
+/** reserveFuCounter(key, max) -> true and +1 when the fu_* counter is below max, else false. */
+function reserveFuCounter(key, max) {
+  const k = _fuMetaKey(key);
+  return _tx(() => _reserveFuCounterInTx(k, max));
+}
+/** reserveDmSlot(hourKey, max) -> the same for a fu_dm_hour:* key. */
+function reserveDmSlot(hourKey, max) {
+  if (typeof hourKey !== 'string' || !hourKey.startsWith('fu_dm_hour:')) throw new ApError('INVALID_INPUT', 'hour key');
+  const k = _fuMetaKey(hourKey);
+  return _tx(() => _reserveFuCounterInTx(k, max));
+}
+/** metaGet / metaSet for fu_* keys only; metaSet(key, null) deletes the key. */
+function metaGet(key) {
+  const r = _get('SELECT value FROM ap_meta WHERE key = ?', _fuMetaKey(key));
+  return r ? r.value : null;
+}
+function metaSet(key, value) {
+  const k = _fuMetaKey(key);
+  return _tx(() => {
+    if (value == null) return _run('DELETE FROM ap_meta WHERE key = ?', k).changes > 0;
+    _setMetaInTx(k, value);
+    return true;
+  });
+}
+
+function _hasVendorFollowUp(rec) {
+  for (const list of [rec && rec.actionsRequiringApproval, rec && rec.recommendedActions]) {
+    if (Array.isArray(list) && list.some((a) => a && a.actionClass === 'vendor_follow_up')) return true;
+  }
+  return false;
+}
+/** openCasesWithVendorFollowUp() -> Set(unitId) of open cases whose recommendation has a vendor_follow_up action. */
+function openCasesWithVendorFollowUp() {
+  const out = new Set();
+  for (const r of _all("SELECT unit_id, recommendation_json FROM ap_case WHERE state <> 'RESOLVED' AND recommendation_json IS NOT NULL")) {
+    let rec = null;
+    try { rec = JSON.parse(r.recommendation_json); } catch (_) { rec = null; }
+    if (_hasVendorFollowUp(rec)) out.add(r.unit_id);
+  }
+  return out;
+}
+
+// prune: closed follow-up rows, ledger and commitment rows older than pruneDays (one batch each),
+// fu_ai_calls:* / fu_dm_hour:* keys older than 2 days.
+function _pruneFollowUpsInTx(now, pruneDays) {
+  const days = Number.isInteger(pruneDays) && pruneDays > 0 ? pruneDays : FU_DEFAULT_PRUNE_DAYS;
+  const cut = now - days * DAY;
+  const b = RETENTION.eventBatch;
+  const rows = _run('DELETE FROM ap_followup WHERE followup_id IN (SELECT followup_id FROM ap_followup WHERE status NOT IN ' + FU_OPEN_SQL + ' AND updated_at < ? LIMIT ?)', cut, b).changes;
+  const ledger = _run('DELETE FROM ap_fu_ledger WHERE ledger_id IN (SELECT ledger_id FROM ap_fu_ledger WHERE at < ? LIMIT ?)', cut, b).changes;
+  const commitments = _run('DELETE FROM ap_fu_commitment WHERE msg_key IN (SELECT msg_key FROM ap_fu_commitment WHERE at < ? LIMIT ?)', cut, b).changes;
+  const keep = localDate(now - FU_META_DAYS_KEPT * DAY);
+  const meta = _run("DELETE FROM ap_meta WHERE (substr(key, 1, 12) = 'fu_ai_calls:' AND substr(key, 13) < ?) OR (substr(key, 1, 11) = 'fu_dm_hour:' AND substr(key, 12) < ?)",
+    keep, keep).changes;
+  return { rows, ledger, commitments, meta };
+}
+
 module.exports = {
   // writes (one transaction each)
   upsertDetected, transition, persistRun, reserveAiCallAndMarkPending, sweepResolution,
@@ -1544,5 +2036,13 @@ module.exports = {
   heldReviewCode,
   queuedCount, listSteps, stepsForRun, findReusableStep, findingsForStep, coverage, listUnits, getRecord, listProposals,
   queueStats, aiMetrics, sourceMetrics, aiBacklog,
+  // off-site follow-up writes
+  upsertFollowUp, closeFollowUp, closeFollowUps, closeFollowUpsNotIn, closeAllOpenFollowUps, dismissFollowUp,
+  claimJudgeable, applyJudgment, recordJudgeFailure, recordDmAttempt, markDelivered, upsertLedger,
+  upsertCommitment, markCommitmentAiTried, reserveFuCounter, reserveDmSlot, metaSet,
+  // off-site follow-up reads
+  listFollowUps, openFollowUpFor, openFollowUpsAll, followUpByFp, followUpById, pendingFollowUpUnits, pendingNoCaseUnits,
+  listJudgeable, listDmDue, ledgerFor, commitmentsFor, commitmentsNeedingAi, metaGet, openCasesWithVendorFollowUp,
+  FU_OPEN,
   ISSUE_KEY,
 };

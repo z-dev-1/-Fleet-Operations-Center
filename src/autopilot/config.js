@@ -110,6 +110,67 @@ const DEFAULTS = Object.freeze({
   protections: FROZEN_ALWAYS_ON,
 });
 
+// Off-site follow-up loop (off-site follow-up design §B15). Not part of cfgFp.
+const FU_ACTIONS = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'completeFlag', 'proposalText']);
+const FU_MODES = Object.freeze(['off', 'shadow', 'approval', 'auto']);
+// `auto` is refused for these actions in main (patch -> LOCKED_V2; stored -> approval + warning).
+const AUTO_LOCKED = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText']);
+const FU_SCOPES = Object.freeze(['offsite', 'all']);
+const FU_INT_FIELDS = Object.freeze({
+  staleHours: { min: 1, max: 168 },
+  farEtrCheckInDays: { min: 1, max: 10 },
+  stageStallBusinessDays: { min: 2, max: 15 },
+  aiDailyMax: { min: 0, max: 300 },
+  preEtrBusinessDays: { min: 0, max: 3 },
+  commitmentGraceHours: { min: 0, max: 24 },
+  escalateNoUpdateDays: { min: 1, max: 14 },
+  ourAskCooldownHours: { min: 4, max: 168 },
+  restageGapHours: { min: 1, max: 168 },
+  pendingExpiryHours: { min: 12, max: 336 },
+  closeThresholdHours: { min: 1, max: 24 },
+  maxAsks: { min: 1, max: 5 },
+  dmHourlyMax: { min: 1, max: 30 },
+  pruneDays: { min: 7, max: 90 },
+});
+const FU_BOOL_FIELDS = Object.freeze(['enabled', 'shadow', 'businessDays', 'aiCommitmentFallback', 'aiJudgment', 'escalateOnCallAttempts', 'linksBlock', 'repeatRequestLine']);
+const FU_CONFIDENCE = Object.freeze({ min: 0.5, max: 1 });
+const FU_HOUR = Object.freeze({ min: 0, max: 23 });
+const FU_DEFAULTS = Object.freeze({
+  enabled: true,
+  shadow: false,
+  actions: Object.freeze({
+    offsiteUpdate: Object.freeze({ mode: 'approval' }),
+    updateRequest: Object.freeze({ mode: 'approval' }),
+    updateRequestRelay: Object.freeze({ mode: 'off' }),
+    dealerQuestion: Object.freeze({ mode: 'auto' }),
+    completeFlag: Object.freeze({ mode: 'approval' }),
+    proposalText: Object.freeze({ mode: 'approval' }),
+  }),
+  scope: 'offsite',
+  staleHours: 24,
+  farEtrCheckInDays: 2,
+  stageStallBusinessDays: 5,
+  aiDailyMax: 60,
+  preEtrBusinessDays: 1,
+  businessDays: true,
+  commitmentGraceHours: 3,
+  aiCommitmentFallback: true,
+  aiCommitmentMinConfidence: 0.7,
+  aiJudgment: true,
+  escalateNoUpdateDays: 3,
+  escalateOnCallAttempts: true,
+  ourAskCooldownHours: 48,
+  restageGapHours: 24,
+  pendingExpiryHours: 72,
+  closeThresholdHours: 4,
+  maxAsks: 3,
+  linksBlock: true,
+  repeatRequestLine: true,
+  dmHourlyMax: 6,
+  businessHours: Object.freeze({ enabled: false, start: 7, end: 18, days: Object.freeze([1, 2, 3, 4, 5]) }),
+  pruneDays: 30,
+});
+
 const DOMICILE_RE = /^[A-Z0-9]{2,10}$/;
 const UNIT_RE = /^[A-Z0-9_-]{1,32}$/;
 const MAX_UNITS = 500;
@@ -183,6 +244,114 @@ function _authorizedTokens(settings) {
     if (out.length >= MAX_TOKENS) break;
   }
   return out;
+}
+
+function _fuDays(v) {
+  if (!Array.isArray(v) || !v.length || v.length > 7) return null;
+  if (!v.every((d) => Number.isInteger(d) && d >= 0 && d <= 6)) return null;
+  return [...new Set(v)].sort((a, b) => a - b);
+}
+function _okConfidence(v) { return typeof v === 'number' && Number.isFinite(v) && v >= FU_CONFIDENCE.min && v <= FU_CONFIDENCE.max; }
+
+/** settings.autopilot.followUp -> effective block (every field re-validated; locked auto -> approval + warning). */
+function _resolveFollowUp(src, warnings) {
+  const s = _isObj(src) ? src : {};
+  const D = FU_DEFAULTS;
+  const out = {};
+  for (const k of FU_BOOL_FIELDS) out[k] = typeof s[k] === 'boolean' ? s[k] : D[k];
+  const as = _isObj(s.actions) ? s.actions : {};
+  out.actions = {};
+  for (const a of FU_ACTIONS) {
+    const m = _isObj(as[a]) ? as[a].mode : undefined;
+    let mode = FU_MODES.includes(m) ? m : D.actions[a].mode;
+    if (mode === 'auto' && AUTO_LOCKED.includes(a)) { mode = 'approval'; warnings.push('followup-auto-locked:' + a); }
+    out.actions[a] = { mode };
+  }
+  out.scope = FU_SCOPES.includes(s.scope) ? s.scope : D.scope;
+  for (const k of Object.keys(FU_INT_FIELDS)) out[k] = _inRange(FU_INT_FIELDS[k], s[k]) ? s[k] : D[k];
+  out.aiCommitmentMinConfidence = _okConfidence(s.aiCommitmentMinConfidence) ? s.aiCommitmentMinConfidence : D.aiCommitmentMinConfidence;
+  const bh = _isObj(s.businessHours) ? s.businessHours : {};
+  const bd = D.businessHours;
+  let start = _inRange(FU_HOUR, bh.start) ? bh.start : bd.start;
+  let end = _inRange(FU_HOUR, bh.end) ? bh.end : bd.end;
+  if (!(start < end)) { start = bd.start; end = bd.end; }
+  out.businessHours = {
+    enabled: typeof bh.enabled === 'boolean' ? bh.enabled : bd.enabled,
+    start, end, days: _fuDays(bh.days) || bd.days.slice(),
+  };
+  // Key order of §B15.
+  return {
+    enabled: out.enabled, shadow: out.shadow, actions: out.actions, scope: out.scope,
+    staleHours: out.staleHours, farEtrCheckInDays: out.farEtrCheckInDays, stageStallBusinessDays: out.stageStallBusinessDays,
+    aiDailyMax: out.aiDailyMax, preEtrBusinessDays: out.preEtrBusinessDays, businessDays: out.businessDays,
+    commitmentGraceHours: out.commitmentGraceHours, aiCommitmentFallback: out.aiCommitmentFallback,
+    aiCommitmentMinConfidence: out.aiCommitmentMinConfidence, aiJudgment: out.aiJudgment,
+    escalateNoUpdateDays: out.escalateNoUpdateDays, escalateOnCallAttempts: out.escalateOnCallAttempts,
+    ourAskCooldownHours: out.ourAskCooldownHours, restageGapHours: out.restageGapHours, pendingExpiryHours: out.pendingExpiryHours,
+    closeThresholdHours: out.closeThresholdHours, maxAsks: out.maxAsks, linksBlock: out.linksBlock,
+    repeatRequestLine: out.repeatRequestLine, dmHourlyMax: out.dmHourlyMax, businessHours: out.businessHours, pruneDays: out.pruneDays,
+  };
+}
+
+/** A followUp patch -> { ok:true, clean } | { ok:false, code, key } (§B15, §B19). */
+function _validateFollowUpPatch(v) {
+  const bad = (code, key) => ({ ok: false, code, key });
+  if (!_isObj(v)) return bad('INVALID_INPUT', 'followUp');
+  const clean = {};
+  for (const k of Object.keys(v)) {
+    const x = v[k];
+    const key = 'followUp.' + k;
+    if (FU_BOOL_FIELDS.includes(k)) {
+      if (typeof x !== 'boolean') return bad('INVALID_INPUT', key);
+      clean[k] = x;
+    } else if (FU_INT_FIELDS[k]) {
+      if (!_inRange(FU_INT_FIELDS[k], x)) return bad('INVALID_INPUT', key);
+      clean[k] = x;
+    } else if (k === 'aiCommitmentMinConfidence') {
+      if (!_okConfidence(x)) return bad('INVALID_INPUT', key);
+      clean[k] = x;
+    } else if (k === 'scope') {
+      if (!FU_SCOPES.includes(x)) return bad('INVALID_INPUT', key);
+      clean[k] = x;
+    } else if (k === 'actions') {
+      if (!_isObj(x)) return bad('INVALID_INPUT', key);
+      const a = {};
+      for (const ak of Object.keys(x)) {
+        const akey = key + '.' + ak;
+        if (!FU_ACTIONS.includes(ak) || !_isObj(x[ak])) return bad('INVALID_INPUT', akey);
+        for (const mk of Object.keys(x[ak])) if (mk !== 'mode') return bad('INVALID_INPUT', akey + '.' + mk);
+        const mode = x[ak].mode;
+        if (!FU_MODES.includes(mode)) return bad('INVALID_INPUT', akey + '.mode');
+        if (mode === 'auto' && AUTO_LOCKED.includes(ak)) return bad('LOCKED_V2', akey + '.mode');
+        a[ak] = { mode };
+      }
+      clean.actions = a;
+    } else if (k === 'businessHours') {
+      if (!_isObj(x)) return bad('INVALID_INPUT', key);
+      const b = {};
+      for (const bk of Object.keys(x)) {
+        const bkey = key + '.' + bk;
+        if (bk === 'enabled') {
+          if (typeof x[bk] !== 'boolean') return bad('INVALID_INPUT', bkey);
+          b.enabled = x[bk];
+        } else if (bk === 'start' || bk === 'end') {
+          if (!_inRange(FU_HOUR, x[bk])) return bad('INVALID_INPUT', bkey);
+          b[bk] = x[bk];
+        } else if (bk === 'days') {
+          const d = _fuDays(x[bk]);
+          if (!d) return bad('INVALID_INPUT', bkey);
+          b.days = d;
+        } else {
+          return bad('INVALID_INPUT', bkey);
+        }
+      }
+      if (b.start !== undefined && b.end !== undefined && !(b.start < b.end)) return bad('INVALID_INPUT', key + '.end');
+      clean.businessHours = b;
+    } else {
+      return bad('INVALID_INPUT', key);
+    }
+  }
+  return { ok: true, clean };
 }
 
 function _intGroup(src, fields, defaults) {
@@ -286,6 +455,7 @@ function resolveAutopilotConfig(settings, env) {
     queue,
     writes: LOCKED_WRITES,
     protections: FROZEN_ALWAYS_ON,
+    followUp: _resolveFollowUp(ap.followUp, warnings),
     warnings,
   };
 }
@@ -404,6 +574,10 @@ function _validatePatch(patch) {
       const r = _patchInts(v, k === 'tools' ? TOOLS_FIELDS : QUEUE_FIELDS, k);
       if (!r.ok) return bad('INVALID_INPUT', r.key);
       clean[k] = r.clean;
+    } else if (k === 'followUp') {
+      const r = _validateFollowUpPatch(v);
+      if (!r.ok) return r;
+      clean.followUp = r.clean;
     } else {
       return bad('INVALID_INPUT', k);
     }
@@ -445,6 +619,18 @@ function saveAutopilotPatch(patch, deps) {
           const t = Object.assign({}, prev);
           for (const tk of Object.keys(pv)) t[tk] = Object.assign({}, _isObj(prev[tk]) ? prev[tk] : {}, pv[tk]);
           ap.complexityTiers = t;
+        } else if (k === 'followUp') {
+          // One level deep, plus actions.<a> and businessHours one more level.
+          const prev = _isObj(ap.followUp) ? ap.followUp : {};
+          const f = Object.assign({}, prev, pv);
+          if (pv.actions) {
+            const pa = _isObj(prev.actions) ? prev.actions : {};
+            const a = Object.assign({}, pa);
+            for (const ak of Object.keys(pv.actions)) a[ak] = Object.assign({}, _isObj(pa[ak]) ? pa[ak] : {}, pv.actions[ak]);
+            f.actions = a;
+          }
+          if (pv.businessHours) f.businessHours = Object.assign({}, _isObj(prev.businessHours) ? prev.businessHours : {}, pv.businessHours);
+          ap.followUp = f;
         } else if (MERGE_ONE_LEVEL.has(k)) {
           ap[k] = Object.assign({}, _isObj(ap[k]) ? ap[k] : {}, pv);
         } else {
@@ -490,5 +676,6 @@ function cfgFp(cfg) {
 
 module.exports = {
   DEFAULTS, DEFAULT_UNITS, FEATURE_KEYS, WRITE_KEYS, LOCKED_WRITES, FROZEN_ALWAYS_ON, EQUIPMENT, FILTER_KEYS,
+  FU_DEFAULTS, FU_ACTIONS, FU_MODES, AUTO_LOCKED,
   resolveAutopilotConfig, loadAutopilotConfig, saveAutopilotPatch, enableSupervisorSetting, cfgFp,
 };

@@ -1,0 +1,459 @@
+// tests/autopilot-followup-pass.test.js — the every-tick follow-up pass and its facade (off-site
+// follow-up design §B12.3, §B12.4, §B13): staging, closes (sent_seen / superseded / expired /
+// not_down / episode_changed / disabled), FLEET_STALE, modes, business hours, restart, judge wait,
+// dismiss, the read paths, the AI reservation, and the mandatory fixes MF-2 (2ND REQUEST after
+// sent_seen), MF-3 (same followup_id pending over ticks), MF-7 (facade exports) and MF-10 (the
+// pass driven through controller.followUpPassOnce). Fake ports, fake reason, temp SQLite.
+process.env.TZ = 'America/New_York';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { createRequire } from 'module';
+const require = createRequire(import.meta.url);
+vi.setConfig({ testTimeout: 30000 });
+const F = require('./helpers/autopilot-fakes.cjs');
+const RAD = require('../src/writes/relay-action-draft');
+
+const MIN = 60000;
+const H = 60 * MIN;
+const DAY = 24 * H;
+const at = (d, h = 10, m = 0) => new Date(2026, 10, d, h, m).getTime();
+const iso = (ms) => new Date(ms).toISOString();
+const utcLine = (ms, who, text) => iso(ms).slice(0, 16).replace('T', ' ') + ' ' + who + ': ' + text;
+const NOW = at(28, 12);   // Sat 11/28/2026 12:00 local
+const EST_URL = 'https://volvopg.asist.decisiv.net/fleet/estimates/900100';
+const DTNA_URL = 'https://dtna.my.site.com/Servicetracker/s/case/500AbCdEfGhIjKlMnO';
+const US = 'Sam Coordinator (Amazon Logistics)';
+const EP = 'wr-1:900100';
+const dfact = (o) => Object.assign({ source: 'decisiv', side: 'dealer', via: 'note' }, o);
+const etrFact = (ymd, t) => dfact({ kind: 'etcMention', etcKind: 'repairCompletion', value: ymd, at: iso(t) });
+
+// An approved off-site unit whose dealer ETR 11/26 has passed: stages UPDATE_REQUEST_REVISED.
+function mkRow(unit, extra) {
+  return Object.assign({
+    equipmentId: unit || 'U100', assetType: 'tractor', workRequestId: 'wr-1', created: iso(at(10, 8)), lifecycleState: 'Unavailable',
+    lifecycleReason: 'Offsite Shop Repair', dealerName: 'Example Truck Center', savedPrimaryComponent: 'Engine', asistSrUrl: EST_URL,
+    vendorWorkOrderId: '55', offsiteStage: 'repair', offsiteStageSince: iso(at(24, 9)), estimateStatus: 'approved',
+    offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] }, relayFacts: { facts: [], events: [] },
+  }, extra || {});
+}
+const upRow = (unit) => mkRow(unit, { lifecycleState: 'Available', lifecycleReason: '' });
+
+let env;
+function setup(o) {
+  const x = o || {};
+  if (!x.keepDb) F.freshDb('fupass');
+  const clock = x.clock || F.clock(NOW);
+  const world = x.world || F.mkWorld({ rows: x.rows || [mkRow()], lastOkAt: NOW - H });
+  // The Relay Offsite Update action is off by default here so each unit has one dealer item; one test turns it on.
+  const autopilot = Object.assign({ followUp: { actions: { offsiteUpdate: { mode: 'off' } } } }, x.autopilot || {});
+  env = F.mkEnv(Object.assign({ clock, world, autopilot }, x.mkEnv || {}));
+  F.schema.ensureSchema();
+  return env;
+}
+const pass = (e) => (e || env).ctl.followUpPassOnce({ now: (e || env).clock.now() });
+const fus = (u) => F.cs.listFollowUps({ unitId: u || 'U100', limit: 50 });
+const one = (u) => { const l = fus(u); expect(l.length).toBe(1); return l[0]; };
+const renderRow = (r) => RAD.renderUpdateRequest(r.facts, {}, {
+  followUp: { templateId: r.template, asks: r.asks, confirmAsks: r.confirmAsks, repeat: r.repeat, commitment: r.commitment, escalate: r.escalate, refMode: r.ref && r.ref.refMode },
+}).text;
+const apCase = () => F.engine.prepare('SELECT * FROM ap_case ORDER BY case_id').all();
+const setFu = (patch) => { const r = env.ap.setConfig({ followUp: patch }); expect(r.ok).toBe(true); };
+
+beforeEach(() => { vi.restoreAllMocks(); });
+
+describe('MF-10: controller.followUpPassOnce drives the pass', () => {
+  it('stages one pending updateRequest row; no detection, no case, no port live call and no reason() call', () => {
+    setup();
+    const r = pass();
+    expect(r).toMatchObject({ ok: true, changed: true, lastPass: { at: NOW, skipped: null, downEvaluated: 1, pendingNoCase: 1 } });
+    const row = one();
+    expect(row).toMatchObject({ status: 'pending', action: 'updateRequest', template: 'UPDATE_REQUEST_REVISED', case_id: null, episode_key: EP, staged_at: NOW });
+    expect(renderRow(row)).toContain('ETR 11/26 MISSED.');
+    expect(apCase()).toEqual([]);
+    expect(env.world.calls).toEqual({ aapLive: 0, decisivStatus: 0, decisivActivity: 0, slack: 0, aperia: 0 });
+    expect(env.reason.calls.length).toBe(0);
+    expect(env.ctl.followUpGateFor('u100')).toMatchObject({ decision: 'stage', episodeKey: EP, caseId: null, at: NOW });
+  });
+
+  it('with the Offsite Update action on, the new off-site facts also stage an offsiteUpdate row (Relay)', () => {
+    setup({ autopilot: { followUp: {} } });
+    pass();
+    expect(fus().map((r) => [r.action, r.status]).sort()).toEqual([['offsiteUpdate', 'pending'], ['updateRequest', 'pending']]);
+    const ou = fus().find((r) => r.action === 'offsiteUpdate');
+    expect(ou.resolver.norm).toMatchObject({ etr: '2026-11-26' });
+    expect(env.ap.review('unit:U100', 'dismiss-followup:offsiteUpdate').status).toBe('dismissed');
+    expect(F.cs.ledgerFor('U100', EP).find((l) => l.source === 'autopilot')).toMatchObject({ channel: 'relay', what: 'facts', status: 'dismissed' });
+  });
+
+  it('the pass also runs on a runOnce tick where detection is not due', async () => {
+    setup({ rows: [mkRow(), upRow('U200')] });
+    await env.ap.runOnce();
+    expect(env.ctl.followUpLastPass().at).toBe(NOW);
+    env.clock.advance(5 * MIN);
+    await env.ap.runOnce();
+    expect(env.ctl.followUpLastPass()).toMatchObject({ at: NOW + 5 * MIN, skipped: null, downEvaluated: 1 });
+    expect(one().status).toBe('pending');
+  });
+
+  it('a throwing follow-up store call does not fail the tick', async () => {
+    F.freshDb('fupass');
+    const broken = new Proxy(F.cs, { get(t, p) { if (p === 'openFollowUpsAll') return () => { throw Object.assign(new Error('x'), { code: 'BOOM' }); }; return t[p]; } });
+    setup({ keepDb: true, mkEnv: { caseStore: broken } });
+    const r = await env.ap.runOnce();
+    expect(r.ok).toBe(true);
+    expect(fus()).toEqual([]);
+  });
+});
+
+describe('MF-3: the staged item is never an input of its own evaluation', () => {
+  it('stage on tick 1, three more ticks with unchanged data -> the same followup_id stays pending with the same staged_at', () => {
+    setup();
+    pass();
+    const first = one();
+    for (let i = 0; i < 3; i++) {
+      env.clock.advance(5 * MIN);
+      expect(pass().changed).toBe(false);
+    }
+    const now = one();
+    expect(now).toMatchObject({ followup_id: first.followup_id, status: 'pending', staged_at: NOW, fingerprint: first.fingerprint });
+  });
+});
+
+describe('closes (§B12.3 step 4)', () => {
+  it('MF-2: stage -> our note -> sent_seen -> 48 h with no dealer update -> a new pending row with 2ND REQUEST - LAST ASKED', () => {
+    setup();
+    pass();
+    const first = one();
+    const noteAt = NOW + 10 * MIN;
+    env.world.rows[0].asistNotes = utcLine(noteAt, US, renderRow(first));
+    env.clock.advance(15 * MIN);
+    pass();
+    expect(F.cs.followUpById(first.followup_id)).toMatchObject({ status: 'sent_seen', close_reason: 'our_note' });
+    expect(fus().filter((r) => r.status === 'pending')).toEqual([]);   // our ask cooldown
+    expect(env.ctl.followUpGateFor('U100').gate).toBe('OUR_NOTE_COOLDOWN');
+    expect(F.cs.ledgerFor('U100', EP).filter((l) => l.source === 'thread' && l.channel === 'decisiv').length).toBe(1);
+    env.clock.t = noteAt + 48 * H + 5 * MIN;
+    pass();
+    const next = fus().find((r) => r.status === 'pending');
+    expect(next).toBeTruthy();
+    expect(next.followup_id).not.toBe(first.followup_id);
+    expect(next.repeat).toMatchObject({ n: 2 });
+    expect(renderRow(next)).toMatch(/2ND REQUEST - LAST ASKED 11\/28/);
+  });
+
+  it('a dealer update after staged_at -> superseded', () => {
+    setup();
+    pass();
+    const id = one().followup_id;
+    env.world.rows[0].offsiteFacts = {
+      facts: [etrFact('2026-11-26', at(24, 9)), etrFact('2026-12-05', NOW + H)],
+      events: [{ source: 'decisiv', side: 'dealer', via: 'note', author: 'Pat Advisor', at: iso(NOW + H) }],
+    };
+    env.clock.advance(2 * H);
+    pass();
+    expect(F.cs.followUpById(id)).toMatchObject({ status: 'superseded', close_reason: 'offsite_update' });
+  });
+
+  it('pendingExpiryHours (72 h) -> expired, and the same fingerprint is not re-staged inside the 24 h gap', () => {
+    setup();
+    pass();
+    const id = one().followup_id;
+    env.clock.t = NOW + 73 * H;
+    pass();
+    expect(F.cs.followUpById(id)).toMatchObject({ status: 'expired', close_reason: 'pending_expiry' });
+    env.clock.advance(H);
+    pass();
+    expect(one().status).toBe('expired');
+  });
+
+  it('unit up -> closed / not_down; down again on the same WR -> pending on the next tick (no gap)', () => {
+    setup();
+    pass();
+    const id = one().followup_id;
+    env.world.rows = [upRow('U100')];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(F.cs.followUpById(id)).toMatchObject({ status: 'closed', close_reason: 'not_down' });
+    expect(env.ctl.followUpGateFor('U100')).toBe(null);
+    env.world.rows = [mkRow()];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(F.cs.followUpById(id).status).toBe('pending');
+  });
+
+  it('a new WR -> closed / episode_changed; a unit missing from one load keeps its row and gate entry', () => {
+    setup({ rows: [mkRow(), mkRow('U101')] });
+    pass();
+    const a = one('U100').followup_id;
+    const b = one('U101').followup_id;
+    env.world.rows = [mkRow('U100', { workRequestId: 'wr-2' })];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(F.cs.followUpById(a)).toMatchObject({ status: 'closed', close_reason: 'episode_changed' });
+    expect(F.cs.followUpById(b).status).toBe('pending');
+    expect(env.ctl.followUpGateFor('U101')).not.toBe(null);
+  });
+});
+
+describe('fleet guard (FLEET_STALE)', () => {
+  it('rows [] -> no row change and lastPass.skipped; row back -> the same followup_id still pending, same staged_at; red freshness skips', () => {
+    setup();
+    pass();
+    const first = one();
+    env.world.rows = [];
+    env.clock.advance(5 * MIN);
+    expect(pass()).toMatchObject({ ok: true, changed: false, lastPass: { skipped: 'FLEET_STALE' } });
+    expect(one()).toMatchObject({ followup_id: first.followup_id, status: 'pending', updated_at: first.updated_at });
+    expect(env.ap.status().followUp.lastPass).toMatchObject({ skipped: 'FLEET_STALE' });
+    env.world.rows = [mkRow()];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(one()).toMatchObject({ followup_id: first.followup_id, status: 'pending', staged_at: NOW });
+    env.world.ffLevel = 'red';
+    env.world.rows = [upRow('U100')];
+    pass();
+    expect(one().status).toBe('pending');
+    expect(env.ctl.followUpLastPass().skipped).toBe('FLEET_STALE');
+  });
+});
+
+describe('modes, global shadow, business hours, disabled', () => {
+  it('off -> no row; shadow -> shadow row; approval -> pending; and back to shadow', () => {
+    setup();
+    setFu({ actions: { updateRequest: { mode: 'off' } } });
+    pass();
+    expect(fus()).toEqual([]);
+    setFu({ actions: { updateRequest: { mode: 'shadow' } } });
+    pass();
+    const id = one().followup_id;
+    expect(one().status).toBe('shadow');
+    setFu({ actions: { updateRequest: { mode: 'approval' } } });
+    pass();
+    expect(F.cs.followUpById(id).status).toBe('pending');
+    setFu({ shadow: true });
+    pass();
+    expect(F.cs.followUpById(id).status).toBe('shadow');
+  });
+
+  it('business hours: outside the window no new pending dealer item; a shadow row still is created', () => {
+    setup();
+    setFu({ businessHours: { enabled: true, start: 7, end: 18, days: [1, 2, 3, 4, 5] } });   // Saturday
+    pass();
+    expect(fus()).toEqual([]);
+    setFu({ shadow: true });
+    pass();
+    expect(one().status).toBe('shadow');
+  });
+
+  it('followUp.enabled:false closes open rows once as closed / disabled; the next tick writes nothing; re-enabled -> re-staged', () => {
+    setup();
+    pass();
+    const id = one().followup_id;
+    setFu({ enabled: false });
+    expect(pass().changed).toBe(true);
+    expect(F.cs.followUpById(id)).toMatchObject({ status: 'closed', close_reason: 'disabled' });
+    expect(F.cs.metaGet('fu_disabled_closed')).toBe(String(NOW));
+    const prep = vi.spyOn(F.engine, 'prepare');
+    env.clock.advance(5 * MIN);
+    expect(pass().changed).toBe(false);
+    expect(prep.mock.calls.map((c) => String(c[0])).filter((q) => /^\s*(INSERT|UPDATE|DELETE)/i.test(q) && /ap_followup|ap_fu_/.test(q))).toEqual([]);
+    prep.mockRestore();
+    setFu({ enabled: true });
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(F.cs.followUpById(id).status).toBe('pending');
+    expect(F.cs.metaGet('fu_disabled_closed')).toBe(null);
+  });
+});
+
+describe('proposalText, 28 down units, restart', () => {
+  it('a caseless DTNA-only off-site unit -> one proposalText row; mode off -> none; dismiss via unit:<U>', () => {
+    const dtna = mkRow('U300', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+    setup({ rows: [dtna] });
+    setFu({ actions: { proposalText: { mode: 'off' } } });
+    pass();
+    expect(fus('U300')).toEqual([]);
+    setFu({ actions: { proposalText: { mode: 'approval' } } });
+    pass();
+    const p = one('U300');
+    expect(p).toMatchObject({ action: 'proposalText', status: 'pending', case_id: null });
+    expect(renderRow(p)).toMatch(/^REF: DTNA CASE 1234567$/m);
+    expect(env.ap.review('unit:U300', 'dismiss-followup:proposalText')).toEqual({ ok: true, followupId: p.followup_id, status: 'dismissed' });
+  });
+
+  it('28 down rows with maxCasesPerTick 3 and 2 open cases: all evaluated in one pass, ap_case unchanged, caseless items have case_id null', () => {
+    const rows = Array.from({ length: 28 }, (_, i) => mkRow('U' + (100 + i)));
+    setup({ rows, autopilot: { maxCasesPerTick: 3 } });
+    const c1 = F.seedCase('U100').caseId;
+    const c2 = F.seedCase('U101').caseId;
+    const before = apCase();
+    const r = pass();
+    expect(r.lastPass).toMatchObject({ downEvaluated: 28, pendingNoCase: 26 });
+    for (const row of rows) expect(env.ctl.followUpGateFor(row.equipmentId), row.equipmentId).not.toBe(null);
+    expect(apCase()).toEqual(before);
+    expect(one('U100').case_id).toBe(c1);
+    expect(one('U101').case_id).toBe(c2);
+    expect(one('U127').case_id).toBe(null);
+    // A case opening later fills case_id on the next pass.
+    const c3 = F.seedCase('U127').caseId;
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(one('U127').case_id).toBe(c3);
+  });
+
+  it('restart: a new createAutopilot on the same DB has no gate entry yet and does not re-stage the same fingerprint', () => {
+    setup();
+    pass();
+    const id = one().followup_id;
+    const world = env.world;
+    const env2 = setup({ keepDb: true, world, clock: F.clock(NOW + 10 * MIN) });
+    expect(env2.ctl.followUpGateFor('U100')).toBe(null);
+    pass(env2);
+    expect(one()).toMatchObject({ followup_id: id, status: 'pending', staged_at: NOW });
+    expect(env2.ctl.followUpGateFor('U100')).not.toBe(null);
+  });
+});
+
+describe('judge wait (§B10 via the facade)', () => {
+  it('wait -> watching across 3 unchanged ticks, followUpJudgeable returns nothing for it; reopened as pending after revisit_at', () => {
+    setup();
+    pass();
+    const id = one().followup_id;
+    const j = env.ap.followUpJudgeable({ limit: 10 });
+    expect(j.ok).toBe(true);
+    expect(j.items.map((x) => x.followup_id)).toEqual([id]);
+    expect(env.ap.applyFollowUpJudgment(id, { decision: 'wait', revisitDate: '2026-11-30', reason: 'dealer said Monday' })).toEqual({ ok: true, status: 'watching' });
+    for (let i = 0; i < 3; i++) { env.clock.advance(5 * MIN); pass(); }
+    expect(F.cs.followUpById(id)).toMatchObject({ status: 'watching', revisit_at: at(30, 8) });
+    env.clock.advance(11 * MIN);
+    expect(env.ap.followUpJudgeable({ limit: 10 }).items).toEqual([]);
+    env.clock.t = at(30, 9);
+    pass();
+    expect(F.cs.followUpById(id)).toMatchObject({ status: 'pending', judged_at: null });
+  });
+});
+
+describe('read paths and dismiss (§B13)', () => {
+  it('getCase.followUps / followUpGate, listCases.followUpPending, status().followUp', () => {
+    setup();
+    const caseId = F.seedCase('U100').caseId;
+    pass();
+    const g = env.ap.getCase(caseId);
+    expect(g.followUps.map((r) => r.action)).toEqual(['updateRequest']);
+    expect(g.followUpGate).toMatchObject({ decision: 'stage', caseId });
+    expect(env.ap.listCases({}).items.find((c) => c.case_id === caseId).followUpPending).toBe('updateRequest');
+    const s = env.ap.status().followUp;
+    expect(s).toMatchObject({ enabled: true, downEvaluated: 1, pendingNoCase: 0, justMeChannel: null, aiToday: 0, aiDailyMax: 60 });
+  });
+
+  it('a store without pendingFollowUpUnits still lists cases (followUpPending null)', () => {
+    F.freshDb('fupass');
+    const fake = new Proxy(F.cs, { get(t, p) { return p === 'pendingFollowUpUnits' ? undefined : t[p]; } });
+    setup({ keepDb: true, mkEnv: { caseStore: fake } });
+    F.seedCase('U100');
+    const r = env.ap.listCases({});
+    expect(r.ok).toBe(true);
+    expect(r.items[0].followUpPending).toBe(null);
+  });
+
+  it('listUnits({ followUp: true }) returns only units with open rows, with followUps and followUpGate; pendingNoCase counts caseless units', async () => {
+    setup({ rows: [mkRow(), upRow('U200')] });
+    await env.ap.runOnce();
+    const all = env.ap.listUnits({});
+    expect(all.items.map((u) => u.unit_id).sort()).toEqual(['U100', 'U200']);
+    const only = env.ap.listUnits({ followUp: true });
+    expect(only.items.map((u) => u.unit_id)).toEqual(['U100']);
+    expect(only.items[0].followUps.length).toBe(1);
+    expect(only.items[0].followUpGate).toMatchObject({ decision: 'stage' });
+    expect(env.ap.status().followUp.pendingNoCase).toBe(1);
+  });
+
+  it('dismiss via unit:<UNIT> and via caseId -> dismissed + a ledger dismissed row; no open row -> NOT_FOUND; not re-staged', () => {
+    setup({ rows: [mkRow(), mkRow('U101')] });
+    const caseId = F.seedCase('U101').caseId;
+    pass();
+    const a = one('U100');
+    expect(env.ap.review('unit:U100', 'dismiss-followup:updateRequest', 'handled by phone')).toEqual({ ok: true, followupId: a.followup_id, status: 'dismissed' });
+    expect(F.cs.followUpById(a.followup_id)).toMatchObject({ status: 'dismissed', close_reason: 'handled by phone' });
+    const l = F.cs.ledgerFor('U100', EP).find((x) => x.source === 'autopilot');
+    expect(l).toMatchObject({ status: 'dismissed', source_ref: a.followup_id, channel: 'decisiv', what: 'asks' });
+    expect(env.ap.review('unit:U100', 'dismiss-followup:updateRequest')).toEqual({ ok: false, code: 'NOT_FOUND' });
+    const b = one('U101');
+    expect(env.ap.review(caseId, 'dismiss-followup:updateRequest').status).toBe('dismissed');
+    expect(F.cs.followUpById(b.followup_id).status).toBe('dismissed');
+    expect(env.ap.review('ap_0123456789abcdef', 'dismiss-followup:updateRequest')).toEqual({ ok: false, code: 'NOT_FOUND' });
+    expect(env.ap.review('unit:U100', 'dismiss-followup:completeFlag')).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(F.cs.followUpById(a.followup_id).status).toBe('dismissed');
+    expect(fus('U100').filter((r) => r.status === 'pending')).toEqual([]);
+  });
+});
+
+describe('facade (§B12.4)', () => {
+  it('reserveFollowUpAi refuses at aiDailyMax and counts per local date', () => {
+    setup();
+    setFu({ aiDailyMax: 2 });
+    expect(env.ap.reserveFollowUpAi()).toEqual({ ok: true });
+    expect(env.ap.reserveFollowUpAi()).toEqual({ ok: true });
+    expect(env.ap.reserveFollowUpAi()).toEqual({ ok: false, code: 'AI_CAP' });
+    expect(F.cs.metaGet('fu_ai_calls:2026-11-28')).toBe('2');
+    expect(env.ap.status().followUp.aiToday).toBe(2);
+    env.clock.advance(DAY);
+    expect(env.ap.reserveFollowUpAi()).toEqual({ ok: true });
+    expect(F.cs.metaGet('fu_ai_calls:2026-11-29')).toBe('1');
+  });
+
+  it('master off or followUp off -> DISABLED with no ap_* SQL; invalid inputs -> INVALID_INPUT', () => {
+    setup();
+    expect(env.ap.recordJustMeChannel({ id: 'X1', name: 'just me' })).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    expect(env.ap.recordJustMeChannel({ id: 'C0123456', name: 'x'.repeat(81) })).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    expect(env.ap.status().followUp.justMeChannel).toBe(null);
+    expect(env.ap.recordJustMeChannel({ id: 'C0123456', name: 'just-me' })).toEqual({ ok: true });
+    expect(env.ap.status().followUp.justMeChannel).toEqual({ id: 'C0123456', name: 'just-me', at: NOW });
+    expect(env.ap.applyFollowUpJudgment('nope', { decision: 'send' })).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    expect(env.ap.followUpJudgeable({ limit: 0 })).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    expect(env.ap.unitRow('U100')).toMatchObject({ ok: true, row: { equipmentId: 'U100' } });
+    expect(env.ap.unitRow('NOPE')).toEqual({ ok: false, code: 'NOT_FOUND' });
+    expect(env.ap.followUpConfig().config.aiDailyMax).toBe(60);
+    setFu({ enabled: false });
+    const prep = vi.spyOn(F.engine, 'prepare');
+    const exec = vi.spyOn(F.engine, 'exec');
+    for (const fn of ['reserveFollowUpAi', 'followUpJudgeable', 'followUpDmDue', 'reserveFollowUpDm', 'commitmentsNeedingAi', 'followUpConfig', 'followUpPassOnce']) {
+      expect(env.ap[fn](), fn).toEqual({ ok: false, code: 'DISABLED' });
+    }
+    expect(env.ap.unitRow('U100')).toEqual({ ok: false, code: 'DISABLED' });
+    expect(env.ap.recordJustMeChannel(null)).toEqual({ ok: false, code: 'DISABLED' });
+    const apSql = (spy) => spy.mock.calls.map((c) => String(c[0])).filter((q) => /\bap_/.test(q));
+    expect(apSql(prep)).toEqual([]);
+    expect(apSql(exec)).toEqual([]);
+  });
+
+  it('MF-7: every follow-up facade function is on module.exports and on a createAutopilot() instance', () => {
+    setup();
+    const AP = require('../src/autopilot');
+    const NAMES = ['reserveFollowUpAi', 'followUpJudgeable', 'applyFollowUpJudgment', 'recordJudgeFailure', 'followUpDmDue', 'reserveFollowUpDm',
+      'recordDmAttempt', 'markFollowUpDelivered', 'recordWriteLedger', 'commitmentsNeedingAi', 'recordAiCommitment', 'recordJustMeChannel',
+      'followUpConfig', 'unitRow', 'followUpPassOnce'];
+    for (const n of NAMES) {
+      expect(typeof AP[n], 'module.exports.' + n).toBe('function');
+      expect(typeof env.ap[n], 'instance.' + n).toBe('function');
+    }
+    expect(typeof env.ctl.followUpPassOnce).toBe('function');
+    expect(typeof env.ctl.followUpGateFor).toBe('function');
+  });
+
+  it('DM and judge helpers: reserveFollowUpDm hourly cap, recordWriteLedger write_gate rows only, recordAiCommitment', () => {
+    setup();
+    setFu({ dmHourlyMax: 1 });
+    expect(env.ap.reserveFollowUpDm()).toEqual({ ok: true });
+    expect(env.ap.reserveFollowUpDm()).toEqual({ ok: false, code: 'DM_CAP' });
+    env.clock.advance(H);
+    expect(env.ap.reserveFollowUpDm()).toEqual({ ok: true });
+    const row = { unit_id: 'U100', episode_key: EP, channel: 'decisiv', what: 'asks', fp: 'f1', keys_json: '["ETR"]', status: 'pending', source_ref: 'w1', at: NOW };
+    expect(env.ap.recordWriteLedger([Object.assign({ source: 'write_gate' }, row), Object.assign({ source: 'thread' }, row, { source_ref: 'x' })])).toEqual({ ok: true, changed: 1 });
+    expect(env.ap.recordWriteLedger('x')).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    expect(env.ap.recordAiCommitment('', null)).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    expect(env.ap.recordAiCommitment('k', { dueAt: 'x' })).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    expect(env.ap.recordAiCommitment('missing', null)).toEqual({ ok: false });
+  });
+});

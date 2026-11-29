@@ -430,6 +430,57 @@ describe('supervisor disabled and master OFF: zero ap_* SQL', () => {
   }
 });
 
+describe('off-site follow-up IPC validation (off-site follow-up design §B13, §B15, §B19)', () => {
+  const DISMISS = ['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText'].map((a) => 'dismiss-followup:' + a);
+  const { validateReviewInput, validateUnitsFilter } = require('../src/ipc/autopilot');
+
+  it('src/ipc/autopilot.js keeps exactly its 5138e3a require list', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'src', 'ipc', 'autopilot.js'), 'utf8');
+    const requiresOf = (s) => [...s.matchAll(/require\(\s*(['"])([^'"]+)\1\s*\)/g)].map((m) => m[2]);
+    expect(requiresOf(src)).toEqual(['./_safe', '../autopilot/constants', '../utils/logger', '../autopilot']);
+  });
+
+  it('the five dismiss-followup decisions validate with a case id or a unit:<UNIT> target (normalized); other decisions reject unit:', () => {
+    for (const d of DISMISS) {
+      expect(validateReviewInput({ caseId: 'ap_0123456789abcdef', decision: d })).toMatchObject({ ok: true, caseId: 'ap_0123456789abcdef', decision: d });
+      expect(validateReviewInput({ caseId: 'unit: b13014 ', decision: d, note: 'x' })).toEqual({ ok: true, caseId: 'unit:B13014', decision: d, note: 'x' });
+    }
+    expect(validateReviewInput({ caseId: 'unit:322283', decision: 'accept' })).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'caseId' });
+    for (const caseId of ['unit:', 'unit:-X', 'unit:' + 'A'.repeat(41), 'unit:A;B', 'unit:A\nB']) {
+      expect(validateReviewInput({ caseId, decision: DISMISS[1] }), caseId).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'caseId' });
+    }
+    expect(validateReviewInput({ caseId: 'unit:A', decision: 'dismiss-followup:completeFlag' })).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'caseId' });
+    expect(validateReviewInput({ caseId: 'ap_0123456789abcdef', decision: 'dismiss-followup:completeFlag' })).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'decision' });
+  });
+
+  it('autopilot:review dismiss-followup with no open row -> NOT_FOUND and no push', async () => {
+    pushes.length = 0;
+    F.schema.ensureSchema();
+    expect(await call('autopilot:review', { caseId: 'unit:322283', decision: 'dismiss-followup:updateRequest' })).toEqual({ ok: false, code: 'NOT_FOUND' });
+    expect(pushes).toEqual([]);
+  });
+
+  it('autopilot:units followUp: true accepted, false / absent no filter, anything else INVALID_INPUT field followUp', async () => {
+    expect(validateUnitsFilter({ followUp: true }).filter.followUp).toBe(true);
+    expect(validateUnitsFilter({ followUp: false }).filter.followUp).toBe(undefined);
+    expect(validateUnitsFilter({}).filter.followUp).toBe(undefined);
+    for (const v of ['yes', 1, 'true', {}]) expect(validateUnitsFilter({ followUp: v }), String(v)).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'followUp' });
+    expect(await call('autopilot:units', { followUp: 'yes' })).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'followUp' });
+    expect(await call('autopilot:units', { followUp: true })).toMatchObject({ ok: true, total: 0, items: [] });
+  });
+
+  it('autopilot:set-config followUp.actions.<locked>.mode auto -> LOCKED_V2 with the field path; nothing saved', async () => {
+    const before = JSON.stringify(env.settings.doc);
+    expect(await call('autopilot:set-config', { followUp: { actions: { updateRequest: { mode: 'auto' } } } }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', field: 'followUp.actions.updateRequest.mode' });
+    expect(await call('autopilot:set-config', { followUp: { staleHours: 0 } })).toEqual({ ok: false, code: 'INVALID_INPUT', field: 'followUp.staleHours' });
+    expect(JSON.stringify(env.settings.doc)).toBe(before);
+    const ok = await call('autopilot:set-config', { followUp: { actions: { dealerQuestion: { mode: 'approval' } } } });
+    expect(ok.ok).toBe(true);
+    expect(ok.config.followUp.actions.dealerQuestion.mode).toBe('approval');
+  });
+});
+
 describe('shared-file edits (B13)', () => {
   const pre = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
 

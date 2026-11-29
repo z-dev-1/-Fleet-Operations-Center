@@ -151,6 +151,40 @@ CREATE TABLE IF NOT EXISTS ap_record (
   parts_eta TEXT, repair_eta TEXT, confidence REAL, ai_status TEXT,
   investigated_at INTEGER NOT NULL, record_json TEXT NOT NULL, updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS ap_followup (
+  followup_id TEXT PRIMARY KEY, unit_id TEXT NOT NULL,
+  case_id TEXT,
+  episode_key TEXT NOT NULL,
+  action TEXT NOT NULL,
+  template TEXT NOT NULL, gate TEXT,
+  status TEXT NOT NULL,
+  estimate_id TEXT, sr_url TEXT, case_no TEXT,
+  asks_json TEXT, confirm_json TEXT, facts_json TEXT NOT NULL, ref_json TEXT, resolver_json TEXT, why_json TEXT,
+  repeat_n INTEGER, last_asked_at INTEGER, commitment_json TEXT,
+  escalate INTEGER NOT NULL DEFAULT 0, escalate_reason TEXT,
+  note_at INTEGER, note_sha TEXT,
+  fingerprint TEXT NOT NULL,
+  judged_at INTEGER, judge_decision TEXT, judge_reason TEXT, judge_waits INTEGER NOT NULL DEFAULT 0, judge_status TEXT,
+  judge_failures INTEGER NOT NULL DEFAULT 0,
+  dm_attempts INTEGER NOT NULL DEFAULT 0,
+  revisit_at INTEGER,
+  staged_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, closed_at INTEGER, close_reason TEXT
+);
+CREATE TABLE IF NOT EXISTS ap_fu_ledger (
+  ledger_id TEXT PRIMARY KEY, unit_id TEXT NOT NULL, episode_key TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  what TEXT NOT NULL,
+  fp TEXT NOT NULL, keys_json TEXT, facts_json TEXT,
+  status TEXT NOT NULL,
+  source TEXT NOT NULL,
+  source_ref TEXT,
+  at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS ap_fu_commitment (
+  msg_key TEXT PRIMARY KEY, unit_id TEXT NOT NULL, episode_key TEXT NOT NULL,
+  side TEXT NOT NULL, source TEXT NOT NULL, at INTEGER NOT NULL, due_at INTEGER, kind TEXT,
+  text TEXT, via TEXT NOT NULL, confidence REAL, ai_tried INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+);
 `;
 
 const DDL = DDL_V1 + DDL_V2;
@@ -182,6 +216,13 @@ CREATE INDEX IF NOT EXISTS ix_ap_case_queue ON ap_case(state, queued_since);
 CREATE INDEX IF NOT EXISTS ix_ap_case_aipending ON ap_case(ai_pending_reason) WHERE ai_pending_reason IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ix_ap_case_operator ON ap_case(operator, state);
 CREATE INDEX IF NOT EXISTS ix_ap_finding_step ON ap_finding(step_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ap_followup_open ON ap_followup(unit_id, episode_key, action) WHERE status IN ('pending','shadow','watching');
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ap_followup_fp ON ap_followup(unit_id, fingerprint);
+CREATE INDEX IF NOT EXISTS ix_ap_followup_case ON ap_followup(case_id, status);
+CREATE INDEX IF NOT EXISTS ix_ap_followup_unit ON ap_followup(unit_id, status);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_ap_fu_ledger_ref ON ap_fu_ledger(source, source_ref);
+CREATE INDEX IF NOT EXISTS ix_ap_fu_ledger_unit ON ap_fu_ledger(unit_id, episode_key, channel, at);
+CREATE INDEX IF NOT EXISTS ix_ap_fu_commitment_unit ON ap_fu_commitment(unit_id, episode_key, at);
 `;
 
 const INDEXES = INDEXES_V1 + INDEXES_V2;

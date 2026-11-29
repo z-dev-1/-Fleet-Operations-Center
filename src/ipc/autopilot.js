@@ -8,11 +8,12 @@
  *   autopilot:case          { caseId, eventsOffset? } -> { ok, case, runs, findings, findingsBySource, conflicts, events, eventsTotal,
  *                             steps, proposals, record, memory }
  *   autopilot:coverage      (no input) -> { ok, pass, reconcileOk, groups, queue, ai, sources } | { ok:true, enabled:false }
- *   autopilot:units         { coverage?, eligibility?, domicile?, scac?, q?, limit?, offset? } -> { ok, total, items }
+ *   autopilot:units         { coverage?, eligibility?, domicile?, scac?, q?, limit?, offset?, followUp? } -> { ok, total, items }
  *   autopilot:deep-investigate { caseId } -> { ok:true, state:'QUEUED' } | { ok:false, code } (pushes autopilot:changed)
  *   autopilot:set-config    patch (plain object; writes.* -> LOCKED_V2)
  *   autopilot:control       { action: pause | resume | stop | run-now | enable-supervisor }
- *   autopilot:review        { caseId, decision: acknowledge | accept | rerun, note? }
+ *   autopilot:review        { caseId, decision: acknowledge | accept | rerun | dismiss-followup:<action>, note? }
+ *                           (dismiss-followup:* also takes caseId 'unit:<UNIT>')
  *   autopilot:harness-run   { runs? 20..30 (default 24) }
  *
  * Every input is validated here before any work; a rejected input returns
@@ -33,7 +34,11 @@ const DOMICILE_RE = /^[A-Z0-9]{2,10}$/;
 const STATE_SET = new Set(Object.values(STATES));
 const REASON_SET = new Set(Object.values(REASONS));
 const ACTIONS = new Set(['pause', 'resume', 'stop', 'run-now', 'enable-supervisor']);
-const DECISIONS = new Set(['acknowledge', 'accept', 'rerun']);
+// §B13: the five follow-up dismiss decisions also accept a 'unit:<UNIT>' target.
+const FU_DISMISS_DECISIONS = new Set(['dismiss-followup:offsiteUpdate', 'dismiss-followup:updateRequest', 'dismiss-followup:updateRequestRelay',
+  'dismiss-followup:dealerQuestion', 'dismiss-followup:proposalText']);
+const DECISIONS = new Set(['acknowledge', 'accept', 'rerun', ...FU_DISMISS_DECISIONS]);
+const UNIT_TARGET_RE = /^unit:[A-Z0-9][A-Z0-9 ._\/-]{0,39}$/;
 const Q_MAX = 40;
 const NOTE_MAX = 500;
 const OFFSET_MAX = 100000;
@@ -43,7 +48,7 @@ const HARNESS_RUNS = Object.freeze({ min: 20, max: 30, dflt: 24 });
 // constants); tests/autopilot-ipc.test.js pins them to classify.js / equipment.js / coverage.js.
 const CASES_KEYS = new Set(['state', 'domicile', 'reason', 'q', 'limit', 'offset',
   'carrier', 'scac', 'vendor', 'phase', 'downtimeMin', 'downtimeMax', 'priorityMin', 'group', 'aiPending', 'tier', 'sort']);
-const UNITS_KEYS = new Set(['coverage', 'eligibility', 'domicile', 'scac', 'q', 'limit', 'offset']);
+const UNITS_KEYS = new Set(['coverage', 'eligibility', 'domicile', 'scac', 'q', 'limit', 'offset', 'followUp']);
 const CARRIER_RE = /^[A-Za-z0-9 &.'-]{1,40}$/;
 const SCAC_RE = /^[A-Z0-9]{2,10}$/;
 const VENDOR_RE = /^[A-Za-z0-9 &.,'()/-]{1,60}$/;
@@ -189,6 +194,11 @@ function validateUnitsFilter(input) {
   const q = _q(f.q);
   if (q === null) return _bad('q');
   if (q) out.q = q;
+  // §B13: followUp true -> units with an open follow-up row; false / absent -> no filter.
+  if (f.followUp !== undefined && f.followUp !== null && f.followUp !== false) {
+    if (f.followUp !== true) return _bad('followUp');
+    out.followUp = true;
+  }
   const limit = _int(f.limit, 1, 200, 50);
   if (limit == null) return _bad('limit');
   const offset = _int(f.offset, 0, OFFSET_MAX, 0);
@@ -225,14 +235,19 @@ function validateCaseInput(input) {
 /** -> { ok:true, caseId, decision, note } | INVALID_INPUT */
 function validateReviewInput(input) {
   if (!_isObj(input)) return _bad('caseId');
-  if (typeof input.caseId !== 'string' || !CASE_ID_RE.test(input.caseId)) return _bad('caseId');
+  if (typeof input.caseId !== 'string') return _bad('caseId');
+  let caseId = input.caseId;
+  if (FU_DISMISS_DECISIONS.has(input.decision) && caseId.startsWith('unit:')) {
+    caseId = 'unit:' + normUnit(caseId.slice(5));
+    if (!UNIT_TARGET_RE.test(caseId)) return _bad('caseId');
+  } else if (!CASE_ID_RE.test(caseId)) return _bad('caseId');
   if (typeof input.decision !== 'string' || !DECISIONS.has(input.decision)) return _bad('decision');
   let note;
   if (input.note !== undefined && input.note !== null) {
     if (typeof input.note !== 'string' || input.note.length > NOTE_MAX) return _bad('note');
     note = input.note;
   }
-  return { ok: true, caseId: input.caseId, decision: input.decision, note };
+  return { ok: true, caseId, decision: input.decision, note };
 }
 
 /** -> { ok:true, action } | INVALID_INPUT */
