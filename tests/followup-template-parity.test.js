@@ -22,12 +22,16 @@ const FIXTURES = [
   [Object.assign({}, BASE, { dtnaCaseNo: '1234567' }), { lastStatus: 'Waiting on parts from supplier' }, {}],
   [{}, {}, {}],
   [Object.assign({}, BASE, { refUrl: 'https://relay.amazon.com/x', caseNo: null }), { note: 'see https://aap.example.com' }, {}],
-  [Object.assign({}, BASE, { stageDetail: 'Pat Example - Example Truck (Service Advisor) parts ordered $400' }), { note: 'Call 555-123-4567 please' }, {}],
+  [Object.assign({}, BASE, { stageSource: 'offsite', stageDetail: 'Pat Example - Example Truck (Service Advisor) parts ordered $400' }), { note: 'Call 555-123-4567 please' }, {}],
   [Object.assign({}, BASE, { downtimeDays: 1, partsStatus: 'backorder' }), { drop: ['ETR'] }, { repeat: { n: 3, lastAskedAt: at(26) } }],
   [Object.assign({}, BASE, { downtimeDays: null, ro: null }), { lastStatus: 'X'.repeat(200) }, { repeat: { n: 5, lastAskedAt: at(25) }, repeatRequestLine: false }],
   [Object.assign({}, BASE, { component: 'Y'.repeat(2500) }), {}, { maxAsks: 5 }],
   [Object.assign({}, BASE, { refUrl: 'https://pssmfleet.decisiv.net/fleet/service_requests/1', caseNo: null }), { note: 'Thanks' }, { linksBlock: false }],
   [Object.assign({}, BASE, { caseNo: 'not-a-number', dtnaCaseNo: 'abc' }), { lastStatus: 'In bay' }, { maxAsks: 9 }],
+  // R1-LOW-1: 321364 shape (stage read 11/18, Relay re-confirmed backorder 11/25), then Relay / both / undated parts.
+  [Object.assign({}, BASE, { stageAsOf: at(18, 12), stageSource: 'offsite', stageDetail: 'Parts on B/O', partsStatus: 'backorder', partsAsOf: at(25, 18) }), {}, {}],
+  [Object.assign({}, BASE, { stageSource: 'relay', stageDetail: 'Road Test', partsAsOf: at(26, 9) }), {}, {}],
+  [Object.assign({}, BASE, { stageSource: 'both', stageDetail: 'Road Test', partsAsOf: null }), {}, {}],
 ];
 const ASKS = [A('REVISED_ETR', 'REVISED ETR'), A('ETR', 'ETR'), A('PARTS_ETA', 'PARTS ETA FOR AB_12+3'), A('ORDER_NUMBER', 'ORDER / PO # FOR AB-1'), A('PM_DOT', 'ADD DUE PM/DOT INSPECTION TO RO')];
 const EXTRA = {
@@ -56,5 +60,14 @@ describe('main vs renderer follow-up branch', () => {
       }
     }
   }
-  it('covers 12 fixtures x 7 templates x 3 refModes', () => { expect(n).toBe(12 * 7 * 3); });
+  it('covers 15 fixtures x 7 templates x 3 refModes', () => { expect(n).toBe(15 * 7 * 3); });
+  it('R1-LOW-1: both twins date the 321364 parts line by the parts claim and gate the stage detail by source', () => {
+    const asks = [A('PARTS_ETA', 'PARTS ETA FOR 4389554')];
+    for (const fn of [(id, f, o) => RAD.renderUpdateRequest(f, {}, { followUp: Object.assign({ templateId: id }, o) }).text, (id, f, o) => ra.renderFollowUpText(id, f, {}, o)]) {
+      expect(fn('PARTS_UPDATE_REQUEST', FIXTURES[12][0], { asks }).split('\n')[1]).toBe('LAST STATUS: PARTS ON BACKORDER AS OF 11/25');
+      expect(fn('UPDATE_REQUEST', FIXTURES[13][0], { asks }).split('\n')[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
+      expect(fn('UPDATE_REQUEST', FIXTURES[14][0], { asks }).split('\n')[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
+      expect(fn('PARTS_UPDATE_REQUEST', FIXTURES[14][0], { asks }).split('\n')[1]).toBe('LAST STATUS: PARTS ORDERED');
+    }
+  });
 });

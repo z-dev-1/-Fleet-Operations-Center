@@ -78,10 +78,30 @@ describe('every format, line by line (§B8.3)', () => {
     expect(lines(FACTS, f)[1]).toBe('PER THE 11/25 UPDATE, UPDATE WAS EXPECTED 11/26.');
   });
   it('PARTS UPDATE REQUEST', () => {
-    expect(lines(FACTS, fu('PARTS_UPDATE_REQUEST', { asks: [A('PARTS_ETA', 'PARTS ETA FOR AB-1'), A('ORDER_NUMBER', 'ORDER / PO # FOR AB-1')] }))).toEqual([
+    const pf = Object.assign({}, FACTS, { partsAsOf: at(24, 9) });
+    expect(lines(pf, fu('PARTS_UPDATE_REQUEST', { asks: [A('PARTS_ETA', 'PARTS ETA FOR AB-1'), A('ORDER_NUMBER', 'ORDER / PO # FOR AB-1')] }))).toEqual([
       'PARTS UPDATE REQUEST - EXAMPLE TRUCK CENTER - U100 - ENGINE', 'LAST STATUS: PARTS ORDERED AS OF 11/24', 'NEED:', ' 1. PARTS ETA FOR AB-1', ' 2. ORDER / PO # FOR AB-1',
       'REASON: UNIT DOWN \u00B7 DOWNTIME: 18 DAYS', REF]);
-    expect(lines(Object.assign({}, FACTS, { partsStatus: 'backorder' }), fu('PARTS_UPDATE_REQUEST', { asks: [A('PARTS_ETA', 'PARTS ETA')] }))[1]).toBe('LAST STATUS: PARTS ON BACKORDER AS OF 11/24');
+    expect(lines(Object.assign({}, pf, { partsStatus: 'backorder' }), fu('PARTS_UPDATE_REQUEST', { asks: [A('PARTS_ETA', 'PARTS ETA')] }))[1]).toBe('LAST STATUS: PARTS ON BACKORDER AS OF 11/24');
+  });
+  it('R1-LOW-1: the parts line is dated by the parts claim (partsAsOf), never the stage date', () => {
+    const f = fu('PARTS_UPDATE_REQUEST', { asks: [A('PARTS_ETA', 'PARTS ETA FOR 4389554')] });
+    // 321364 shape: stage read 11/18, Relay re-confirmed backorder 11/19 and 11/25.
+    const shape = Object.assign({}, FACTS, { stageAsOf: at(18, 12), stageSource: 'offsite', stageDetail: 'Parts on B/O', partsStatus: 'backorder', partsAsOf: at(25, 18) });
+    expect(lines(shape, f)[1]).toBe('LAST STATUS: PARTS ON BACKORDER AS OF 11/25');
+    expect(lines(Object.assign({}, shape, { partsAsOf: null }), f)[1]).toBe('LAST STATUS: PARTS ON BACKORDER');
+    expect(r(shape, {}, f).text).not.toMatch(/11\/18/);
+  });
+  it('R1-LOW-1: the stage detail prints only when the stage source is offsite or both, else the stage label', () => {
+    const f = fu('UPDATE_REQUEST', { asks: [A('ETR', 'ETR')] });
+    const base = Object.assign({}, FACTS, { stageDetail: 'Road Test' });
+    expect(lines(Object.assign({}, base, { stageSource: 'offsite' }), f)[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
+    expect(lines(Object.assign({}, base, { stageSource: 'both' }), f)[1]).toBe('LAST STATUS: ROAD TEST AS OF 11/24');
+    expect(lines(Object.assign({}, base, { stageSource: 'relay' }), f)[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
+    expect(lines(Object.assign({}, base, { stageSource: null }), f)[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
+    expect(lines(base, f)[1]).toBe('LAST STATUS: IN REPAIR AS OF 11/24');
+    // The AI lastStatus slot still wins.
+    expect(lines(Object.assign({}, base, { stageSource: 'relay' }), f, { lastStatus: 'In bay' })[1]).toBe('LAST STATUS: IN BAY AS OF 11/24');
   });
   it('CONFIRMATION NEEDED ignores the AI lastStatus slot (finding 14)', () => {
     const f = fu('CONFIRMATION_NEEDED', { asks: [A('CONFIRM_PARTS', 'PLEASE CONFIRM PARTS STATUS')],

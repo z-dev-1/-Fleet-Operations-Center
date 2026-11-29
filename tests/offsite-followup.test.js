@@ -251,6 +251,25 @@ describe('ground-truth shapes', () => {
     const row = mkRow({ offsiteStageSince: iso(NOW - 3 * H), offsiteFacts: { facts: [etrFact('2026-12-15', NOW - 3 * H)], events: [] } });
     expect(dealerItem(ev(row))).toBeUndefined();
   });
+  it('R1-LOW-1 321364: stage B/O read 11/18, Relay re-confirms backorder 11/19 and 11/25 -> parts line AS OF 11/25', () => {
+    const row = mkRow({ offsiteStage: 'repair', offsiteStageDetail: 'Parts on B/O', offsiteStageSince: iso(at(18, 12)), partNumbers: '4389554' });
+    const comment = (t, text) => {
+      const d = new Date(t);
+      row.fullConversation = (row.fullConversation ? row.fullConversation + '\n' : '') + (d.getMonth() + 1) + '/' + d.getDate() + ' - fasuser1: ' + text;
+      row.relayFacts.events.push({ at: iso(t), author: 'fasuser1', side: 'amazon', role: null, internal: false, via: 'comment' });
+      row.relayFacts.facts.push({ kind: 'partStatus', value: 'backorder', at: iso(t), source: 'relaygarage/fas', side: 'amazon', via: 'comment' });
+    };
+    comment(at(19, 14), 'Per Example Truck 11/19: parts still on backorder');
+    comment(at(25, 18), 'Per Example Truck 11/25: parts still on backorder');
+    const e = ev(row);
+    expect(e.resolver.fields.parts).toMatchObject({ value: 'backorder', source: 'relay', at: at(25, 18) });
+    const it0 = dealerItem(e);
+    expect(it0.template).toBe('PARTS_UPDATE_REQUEST');
+    expect(it0.facts).toMatchObject({ stageAsOf: at(18, 12), stageSource: 'offsite', partsAsOf: at(25, 18), partsStatus: 'backorder' });
+    const text = render(it0, 'dealer');
+    expect(text.split('\n')[1]).toBe('LAST STATUS: PARTS ON BACKORDER AS OF 11/25');
+    expect(text).not.toMatch(/AS OF 11\/18/);
+  });
   it('caseReasons [] (no case) evaluates normally', () => {
     const row = mkRow({ offsiteFacts: { facts: [etrFact('2026-11-26', at(23, 9))], events: [] } });
     expect(dealerItem(ev(row, { caseReasons: [] }))).toBeTruthy();

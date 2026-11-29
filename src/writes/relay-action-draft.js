@@ -493,8 +493,11 @@ function _renderFollowUp(facts, slots, fu, contacts) {
     .map((a) => _fuStr(a.text).toUpperCase());
   const etr = _fuMd(f.etr);
   const asOf = _fuMd(f.stageAsOf);
+  const partsAsOf = _fuMd(f.partsAsOf);
+  // The off-site stage detail only when the resolved stage came from the off-site record.
+  const detail = f.stageSource === 'offsite' || f.stageSource === 'both' ? _fuCleanSlot(f.stageDetail, contacts) : '';
   const status = id === 'CONFIRMATION_NEEDED' ? ''
-    : (_fuCleanSlot(s.lastStatus, contacts).slice(0, 80) || _fuCleanSlot(f.stageDetail, contacts) || _fuStr(f.stageLabel));
+    : (_fuCleanSlot(s.lastStatus, contacts).slice(0, 80) || detail || _fuStr(f.stageLabel));
   const head = [TITLES[id], _fuStr(f.dealerName), _fuStr(f.unit), _fuStr(f.component)].filter(Boolean).join(' - ');
   const rep = _fuPlain(fu.repeat) ? fu.repeat : null;
   const repeat = repeatOn && rep && Number(rep.n) >= 2 && _fuMd(rep.lastAskedAt)
@@ -515,7 +518,7 @@ function _renderFollowUp(facts, slots, fu, contacts) {
     }
   } else if (id === 'PARTS_UPDATE_REQUEST') {
     const ps = f.partsStatus === 'backorder' ? 'PARTS ON BACKORDER' : (f.partsStatus === 'ordered' ? 'PARTS ORDERED' : '');
-    if (ps) known.push('LAST STATUS: ' + ps + asOfTail);
+    if (ps) known.push('LAST STATUS: ' + ps + (partsAsOf ? ' AS OF ' + partsAsOf : ''));
   } else if (id === 'CONFIRMATION_NEEDED') {
     for (const c of (Array.isArray(fu.confirmAsks) ? fu.confirmAsks : []).slice(0, 2)) {
       const t = _fuStr(_fuPlain(c) ? c.text : c).toUpperCase();
