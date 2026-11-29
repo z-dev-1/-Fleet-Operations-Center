@@ -1,6 +1,7 @@
 'use strict';
 /**
- * src/aperia/parsers.js — pure whitelisting parsers for the three allowed Aperia GETs.
+ * src/aperia/parsers.js — pure whitelisting parsers for the allowed Aperia GETs (vehicles, vehicle by id,
+ * issues by vehicle, the accounts and vehicle-groups lists).
  *
  * Every object leaving this module is built field by field: raw API objects never reach IPC, exports or
  * disk. `account` keeps its `name` (the domicile) only; contact blocks, numberOfRecipients and every
@@ -16,6 +17,18 @@ function _str(v, max) {
   return String(v).slice(0, max || 200);
 }
 function _int(v) { const n = Number(v); return Number.isInteger(n) && n >= 0 ? n : 0; }
+/** _intOrNull(v) -> a non-negative integer | null when absent or not an integer. */
+function _intOrNull(v) {
+  if (v === undefined || v === null || v === '') return null;
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+/** _digitId(v) -> a plain digit id string (<= 12 digits) | ''. */
+function _digitId(v) {
+  if (typeof v !== 'string' && typeof v !== 'number') return '';
+  const s = String(v).trim();
+  return /^\d{1,12}$/.test(s) ? s : '';
+}
 function _name(o) { return _obj(o) ? _str(o.name, 80) : ''; }
 
 /** unitKey(s) -> upper-case trimmed unit id (the lookup key). */
@@ -37,7 +50,10 @@ function _vehicleRow(v) {
   };
 }
 
-/** parseVehiclesPage(value) -> { ok:true, rows, totalPages, totalElements } | SHAPE. */
+/**
+ * parseVehiclesPage(value) -> { ok:true, rows, totalPages, totalElements, totalUnfiltered } | SHAPE.
+ * totalUnfiltered = totalUnfilteredElements (int) | null when absent.
+ */
 function parseVehiclesPage(value) {
   if (!_obj(value) || !Array.isArray(value.vehicles)) return Object.assign({}, SHAPE);
   return {
@@ -45,7 +61,45 @@ function parseVehiclesPage(value) {
     rows: value.vehicles.map(_vehicleRow).filter(Boolean),
     totalPages: _int(value.totalPages),
     totalElements: _int(value.totalElements),
+    totalUnfiltered: _intOrNull(value.totalUnfilteredElements),
   };
+}
+
+/**
+ * parseAccountsPage(value) -> { ok:true, rows:[{ id, name, vehiclesCount }], totalPages, totalElements } | SHAPE.
+ * Keeps ONLY the digit id, the name (the domicile code) and vehiclesCount (int | null). Contacts, emails,
+ * phones, parentAccount and every other key are dropped here; raw account objects never leave this function.
+ */
+function parseAccountsPage(value) {
+  if (!_obj(value) || !Array.isArray(value.accounts)) return Object.assign({}, SHAPE);
+  const rows = [];
+  for (const a of value.accounts) {
+    if (!_obj(a)) continue;
+    const id = _digitId(a.id);
+    const name = _str(a.name, 80);
+    if (!id || !name) continue;
+    rows.push({ id, name, vehiclesCount: _intOrNull(a.vehiclesCount) });
+  }
+  return { ok: true, rows, totalPages: _int(value.totalPages), totalElements: _int(value.totalElements) };
+}
+
+/**
+ * parseVehicleGroupsPage(value) -> { ok:true, rows:[{ id, name, accountId, accountName, vehiclesCount }], totalPages,
+ * totalElements } | SHAPE. Group objects carry manager contact PII: only the digit id, the name, account.id,
+ * account.name and vehiclesCount are kept; everything else is dropped here.
+ */
+function parseVehicleGroupsPage(value) {
+  if (!_obj(value) || !Array.isArray(value.vehicleGroups)) return Object.assign({}, SHAPE);
+  const rows = [];
+  for (const g of value.vehicleGroups) {
+    if (!_obj(g)) continue;
+    const id = _digitId(g.id);
+    const name = _str(g.name, 80);
+    if (!id || !name) continue;
+    const acc = _obj(g.account) ? g.account : {};
+    rows.push({ id, name, accountId: _digitId(acc.id), accountName: _str(acc.name, 80), vehiclesCount: _intOrNull(g.vehiclesCount) });
+  }
+  return { ok: true, rows, totalPages: _int(value.totalPages), totalElements: _int(value.totalElements) };
 }
 
 /** parseVehicleDetail(value, {now}) -> { ok:true, unit } | SHAPE. */
@@ -116,7 +170,7 @@ function _issueRow(r) {
   };
 }
 
-/** parseIssuesPage(value) -> { ok:true, rows, totalPages, totalElements } | SHAPE. */
+/** parseIssuesPage(value) -> { ok:true, rows, totalPages, totalElements, totalUnfiltered } | SHAPE. */
 function parseIssuesPage(value) {
   if (!_obj(value) || !Array.isArray(value.content)) return Object.assign({}, SHAPE);
   return {
@@ -124,6 +178,7 @@ function parseIssuesPage(value) {
     rows: value.content.map(_issueRow).filter(Boolean),
     totalPages: _int(value.totalPages),
     totalElements: _int(value.totalElements),
+    totalUnfiltered: _intOrNull(value.totalUnfilteredElements),
   };
 }
 
@@ -159,4 +214,4 @@ function domicilesOf(rows) {
   return Array.from(s).sort();
 }
 
-module.exports = { unitKey, parseVehiclesPage, parseVehicleDetail, parseIssuesPage, flattenIssues, domicilesOf };
+module.exports = { unitKey, parseVehiclesPage, parseVehicleDetail, parseIssuesPage, parseAccountsPage, parseVehicleGroupsPage, flattenIssues, domicilesOf };

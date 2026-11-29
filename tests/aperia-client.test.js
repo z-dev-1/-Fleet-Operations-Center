@@ -56,7 +56,8 @@ function setup(tOpts, sOpts = {}) {
     notePull: vi.fn(),
   };
   const dtnaStore = { all: vi.fn(() => sOpts.dtnaEntries || []) };
-  client._setDeps({ transport, session, dtnaStore, now: () => now });
+  // Scoped fetch OFF here: these cases pin today's full-pull paths (scoping: tests/aperia-account-scope.test.js).
+  client._setDeps({ transport, session, dtnaStore, now: () => now, scopePref: { load: () => ({ enabled: false }) }, store: { load: () => ({}) } });
   return { transport, session, dtnaStore };
 }
 const vehicleCalls = (t) => t.calls.filter((p) => p.startsWith('/api/v1/vehicles?')).length;

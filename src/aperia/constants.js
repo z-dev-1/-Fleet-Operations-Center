@@ -18,11 +18,48 @@ const PAGE_SIZE = 500;
 const VEHICLES_PATH = '/api/v1/vehicles';
 const ISSUES_BY_VEHICLE_PATH = '/api/v1/issues/by/vehicle';
 const VEHICLE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+// Account list (id / name / vehiclesCount are the only fields kept; see parsers.parseAccountsPage).
+const ACCOUNTS_PATH = '/api/v1/accounts';
+// Vehicle-group list (LIVE PROBE #3: all lowercase; /vehicleGroups and /vehicle-groups are 404). Rows in
+// `vehicleGroups`; only id / name / account.id / account.name / vehiclesCount are kept (parsers). Never
+// /vehiclegroups/{id}/... (reports, import).
+const VEHICLE_GROUPS_PATH = '/api/v1/vehiclegroups';
+// Server-side scope filters. LIVE PROBE (aperia-scope-probe/probe2.js): only the SINGULAR params narrow
+// the result (accountId=25102 -> 78 vehicles / 60 issues; vehicleGroupId=653 -> 43 / 34). The plurals and
+// name variants (accountIds, accounts, account, accountName(s), vehicleGroupIds, groupId(s), vehicleGroups,
+// vehicleGroupName(s)) are silently ignored and return the full list, so they are never built or allowed.
+const SCOPE_PARAMS = Object.freeze(['accountId', 'vehicleGroupId']);
+const SCOPE_ID_RE = /^\d{1,12}$/;
 
 function _page(n) { const p = Number(n); return Number.isInteger(p) && p >= 0 ? p : 0; }
 
-/** vehiclesPath(page) -> '/api/v1/vehicles?page=N&size=500' (rows in `vehicles`). */
-function vehiclesPath(page) { return VEHICLES_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE; }
+/**
+ * _scopeQs(scope) -> '' (no scope) | '&accountId=<digits>' | '&vehicleGroupId=<digits>' | null (invalid:
+ * not exactly one of the two keys, or a non-digit id).
+ */
+function _scopeQs(scope) {
+  if (scope === undefined || scope === null) return '';
+  if (typeof scope !== 'object') return null;
+  const keys = SCOPE_PARAMS.filter((k) => scope[k] !== undefined && scope[k] !== null);
+  if (keys.length !== 1) return null;
+  const v = String(scope[keys[0]]).trim();
+  return SCOPE_ID_RE.test(v) ? '&' + keys[0] + '=' + v : null;
+}
+
+/**
+ * vehiclesPath(page, scope?) -> '/api/v1/vehicles?page=N&size=500' (rows in `vehicles`), plus the singular
+ * '&accountId=<id>' or '&vehicleGroupId=<id>' when `scope` is given; null for an invalid scope.
+ */
+function vehiclesPath(page, scope) {
+  const q = _scopeQs(scope);
+  return q === null ? null : VEHICLES_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE + q;
+}
+
+/** accountsPath(page) -> '/api/v1/accounts?page=N&size=500' (rows in `accounts`). */
+function accountsPath(page) { return ACCOUNTS_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE; }
+
+/** vehicleGroupsPath(page) -> '/api/v1/vehiclegroups?page=N&size=500' (rows in `vehicleGroups`). */
+function vehicleGroupsPath(page) { return VEHICLE_GROUPS_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE; }
 
 /** vehiclePath(id) -> '/api/v1/vehicles/{id}' | null when the id is not a plain id. */
 function vehiclePath(id) {
@@ -30,11 +67,16 @@ function vehiclePath(id) {
   return VEHICLE_ID_RE.test(s) ? VEHICLES_PATH + '/' + encodeURIComponent(s) : null;
 }
 
-/** issuesByVehiclePath(page) -> the active-issues feed URL from the brief (rows in `content`). */
-function issuesByVehiclePath(page) {
+/**
+ * issuesByVehiclePath(page, scope?) -> the active-issues feed URL from the brief (rows in `content`), plus
+ * the singular scope param as in vehiclesPath; null for an invalid scope.
+ */
+function issuesByVehiclePath(page, scope) {
+  const q = _scopeQs(scope);
+  if (q === null) return null;
   return ISSUES_BY_VEHICLE_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE
     + '&withActiveIssuesOnly=true&showOnlyMyVehicles=FALSE'
-    + '&sort=issueSummary.maxSeverity,desc&sort=issueSummary.maxDateDetected,desc';
+    + '&sort=issueSummary.maxSeverity,desc&sort=issueSummary.maxDateDetected,desc' + q;
 }
 
 // ── WebSocket (alert push) ──
@@ -128,11 +170,44 @@ const SEEN_MAX = 50000;
 const TZ = 'America/New_York';
 const WS_OPEN_TIMEOUT_MS = 15e3;
 
-/** isAllowedApiPath(pathname) -> true only for /api/v1/vehicles, /api/v1/vehicles/{id}, /api/v1/issues/by/vehicle. */
-function isAllowedApiPath(pathname) {
-  const p = String(pathname || '').split('?')[0];
-  if (p === VEHICLES_PATH || p === ISSUES_BY_VEHICLE_PATH) return true;
-  return /^\/api\/v1\/vehicles\/[A-Za-z0-9_-]{1,64}$/.test(p);
+// Query keys allowed per list path. accountId / vehicleGroupId: digits, at most once, never together.
+const QUERY_KEYS = Object.freeze({
+  [VEHICLES_PATH]: Object.freeze(['page', 'size', 'accountId', 'vehicleGroupId']),
+  [ISSUES_BY_VEHICLE_PATH]: Object.freeze(['page', 'size', 'withActiveIssuesOnly', 'showOnlyMyVehicles', 'sort', 'accountId', 'vehicleGroupId']),
+  [ACCOUNTS_PATH]: Object.freeze(['page', 'size']),
+  [VEHICLE_GROUPS_PATH]: Object.freeze(['page', 'size', 'search']),
+});
+const DIGIT_KEYS = Object.freeze(['page', 'size', 'accountId', 'vehicleGroupId']);
+
+function _queryOk(allowed, qs) {
+  if (!qs) return true;
+  const seen = new Set();
+  for (const part of qs.split('&')) {
+    const i = part.indexOf('=');
+    const k = i < 0 ? part : part.slice(0, i);
+    const v = i < 0 ? '' : part.slice(i + 1);
+    if (!allowed.includes(k)) return false;
+    if (DIGIT_KEYS.includes(k) && !/^\d{1,12}$/.test(v)) return false;
+    if (k === 'search' && !/^[A-Za-z0-9%._-]{1,80}$/.test(v)) return false;
+    if (SCOPE_PARAMS.includes(k) && seen.has(k)) return false;
+    seen.add(k);
+  }
+  return !(seen.has('accountId') && seen.has('vehicleGroupId'));
+}
+
+/**
+ * isAllowedApiPath(path) -> true only for GET-able /api/v1/vehicles, /api/v1/vehicles/{id} (no query),
+ * /api/v1/issues/by/vehicle, /api/v1/accounts and /api/v1/vehiclegroups (the lists only; /accounts/{id}
+ * and /vehiclegroups/{id}/... are rejected). A query
+ * string, when present, must use only that path's QUERY_KEYS.
+ */
+function isAllowedApiPath(path) {
+  const s = String(path || '');
+  const qi = s.indexOf('?');
+  const p = qi < 0 ? s : s.slice(0, qi);
+  const qs = qi < 0 ? '' : s.slice(qi + 1);
+  if (Object.prototype.hasOwnProperty.call(QUERY_KEYS, p)) return _queryOk(QUERY_KEYS[p], qs);
+  return qi < 0 && /^\/api\/v1\/vehicles\/[A-Za-z0-9_-]{1,64}$/.test(p);
 }
 
 /** parseUrl(s) -> URL | null. */
@@ -159,6 +234,7 @@ function isPortalUrl(url) {
 module.exports = {
   HOST, BASE_URL, PORTAL_URL, API_PREFIX, PARTITION, PAGE_SIZE,
   VEHICLES_PATH, ISSUES_BY_VEHICLE_PATH, VEHICLE_ID_RE, vehiclesPath, vehiclePath, issuesByVehiclePath,
+  ACCOUNTS_PATH, accountsPath, VEHICLE_GROUPS_PATH, vehicleGroupsPath, SCOPE_PARAMS,
   WS_URL, WS_PATH, WS_TOKEN_PARAM, WS_MINT_PATH, WS_MINT_CONFIRMED, WS_TOKEN_SOURCE,
   WS_PING, WS_PONG, WS_PING_MS, WS_MAX_RECONNECTS, WS_EVENT_TYPES, WS_ALERT_TYPES, APERIA_WS_ENABLED,
   FORBIDDEN_PATH_RES, FORBIDDEN_ENDPOINTS, WRITE_METHODS, ALLOWED_METHODS,

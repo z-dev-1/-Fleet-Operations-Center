@@ -4,7 +4,8 @@
  *
  *   run({ rows, ctx }) -> Promise<{ ok:true, issues, critNoCase } | { skipped:'signed-out'|'fresh' } | { ok:false, code }>
  *     Single-flight. Makes no call unless the Aperia session is connected, and at most one call per
- *     SYNC_READ_MIN_MS (15 min) after a successful read. One client.listIssues (read only); the warm cache
+ *     SYNC_READ_MIN_MS (15 min) after a successful read. One client.listIssues (read only; scoped on the
+ *     wire to the fleet's domicile accounts / operator groups while the scope toggle is on); the warm cache
  *     keeps the issues on fleet-row units (normUnit(fleetVehicleId) in the rows) and the in-fleet
  *     "critical tire, no open DTNA case" cross-link.
  *   cached() -> { pulledAt, issues, crossLink } (a copy) | null. Served by the issues IPC with { cached:true }.

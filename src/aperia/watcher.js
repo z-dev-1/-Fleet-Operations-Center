@@ -20,7 +20,9 @@
  * severity per id persists with the ids. Muted issues (muted:true on the row, or muted in the last list
  * read for a WS frame) and issues on units outside the fleet rows are marked seen and never notify,
  * escalation included. An empty scope (fleet rows not loaded) skips the poll without marking anything
- * seen. The poll itself stays fleet-wide on the wire (Aperia has no per-unit issues feed).
+ * seen. With the scope toggle on (default), client.listIssues makes the poll ask Aperia only for the fleet's
+ * domicile accounts and non-AZNG operator groups; the client-side fleet filter here stays the final guard.
+ * WebSocket alert frames are not scoped on the wire and keep the client-side filter.
  * Every on/off/mode change is sent as { type:'watcher', status } on 'aperia:alert'.
  * Each notified alert is also handed, fire-and-forget, to src/aperia/share.js onAlert (the toggle-gated
  * underinflation share; OFF by default), so the share reuses this de-dupe exactly. The internal alert object

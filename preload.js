@@ -899,4 +899,5 @@ expose('aperia', {
   setShare:    (p) => ipcRenderer.invoke('aperia:set-share', p || {}),
   shareItems:  () => ipcRenderer.invoke('aperia:share-items'),
   shareItem:   (p) => ipcRenderer.invoke('aperia:share-item', p || {}),
+  setScope:    (p) => ipcRenderer.invoke('aperia:set-scope', p || {}),
 });

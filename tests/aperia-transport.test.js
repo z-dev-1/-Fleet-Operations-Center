@@ -58,9 +58,40 @@ describe('constants allow-list', () => {
     expect(C.isAllowedApiPath(C.vehiclesPath(3))).toBe(true);
     expect(C.isAllowedApiPath(C.vehiclePath('8811'))).toBe(true);
     expect(C.isAllowedApiPath(C.issuesByVehiclePath(0))).toBe(true);
-    for (const p of ['/api/v1/notifications/token', '/api/v1/notifications', '/api/v1/notifications/5', '/api/v1/accounts', '/api/v1/accounts/7',
+    for (const p of ['/api/v1/notifications/token', '/api/v1/notifications', '/api/v1/notifications/5', '/api/v1/accounts/7',
+      '/api/v1/vehiclegroups/653', '/api/v1/vehiclegroups/653/reports', '/api/v1/vehiclegroups/reports/import', '/api/v1/vehicleGroups', '/api/v1/vehicle-groups',
       '/api/v1/issues', '/api/v1/issues/by', '/api/v1/vehicles/1/tires', '/api/v1/vehicles/1/x', '/api/v1/login', '/api/v1/vehicles/', '']) {
       expect(C.isAllowedApiPath(p)).toBe(false);
+    }
+  });
+
+  it('scoped fetch: the account / vehicle-group lists and the singular scope params only', () => {
+    // Unscoped paths are byte-identical to before.
+    expect(C.vehiclesPath(3)).toBe('/api/v1/vehicles?page=3&size=500');
+    expect(C.issuesByVehiclePath(0)).toBe('/api/v1/issues/by/vehicle?page=0&size=500&withActiveIssuesOnly=true&showOnlyMyVehicles=FALSE&sort=issueSummary.maxSeverity,desc&sort=issueSummary.maxDateDetected,desc');
+    expect(C.vehiclesPath(0, { accountId: 25102 })).toBe('/api/v1/vehicles?page=0&size=500&accountId=25102');
+    expect(C.issuesByVehiclePath(1, { vehicleGroupId: '653' })).toBe(C.issuesByVehiclePath(1) + '&vehicleGroupId=653');
+    for (const bad of [{ accountId: 'ABE40' }, { accountId: 1, vehicleGroupId: 2 }, {}, { accountIds: 1 }, 'x']) {
+      expect(C.vehiclesPath(0, bad)).toBeNull();
+      expect(C.issuesByVehiclePath(0, bad)).toBeNull();
+    }
+    expect(C.accountsPath(0)).toBe('/api/v1/accounts?page=0&size=500');
+    expect(C.vehicleGroupsPath(2)).toBe('/api/v1/vehiclegroups?page=2&size=500');
+    for (const p of ['/api/v1/accounts', C.accountsPath(0), '/api/v1/vehiclegroups', C.vehicleGroupsPath(0), '/api/v1/vehiclegroups?search=ABE-TUZR',
+      C.vehiclesPath(0, { accountId: 25102 }), C.vehiclesPath(0, { vehicleGroupId: 653 }),
+      C.issuesByVehiclePath(0, { accountId: 25102 }), C.issuesByVehiclePath(0, { vehicleGroupId: 653 })]) {
+      expect(C.isAllowedApiPath(p), p).toBe(true);
+    }
+    const v = C.vehiclesPath(0);
+    const i = C.issuesByVehiclePath(0);
+    for (const p of [
+      v + '&accountIds=25102', v + '&accounts=25102', v + '&account=25102', v + '&accountName=ABE40', v + '&accountNames=ABE40',
+      i + '&vehicleGroupIds=653', i + '&groupId=653', i + '&groupIds=653', i + '&vehicleGroups=653', i + '&vehicleGroupName=ABE-TUZR', i + '&vehicleGroupNames=ABE-TUZR',
+      v + '&accountId=1&accountId=2', v + '&accountId=1&vehicleGroupId=2', v + '&accountId=ABE40', v + '&accountId=', i + '&accountId=1%20',
+      C.accountsPath(0) + '&accountId=25102', '/api/v1/accounts?search=x', C.vehicleGroupsPath(0) + '&accountId=25102', '/api/v1/vehicles/104?accountId=1',
+      '/api/v1/vehicles?page=x',
+    ]) {
+      expect(C.isAllowedApiPath(p), p).toBe(false);
     }
   });
 
@@ -83,7 +114,8 @@ describe('transport', () => {
     fc.seed(BEARER_HDR);
     const f = fakeFetchSession();
     T._setDeps({ session: f.dep });
-    for (const p of ['/api/v1/notifications/token', '/api/v1/accounts', '/api/v1/notifications', '/api/v1/accounts?page=0', '/api/v1/issues']) {
+    for (const p of ['/api/v1/notifications/token', '/api/v1/accounts/7', '/api/v1/notifications', '/api/v1/accounts?accountId=7', '/api/v1/issues',
+      C.vehiclesPath(0) + '&accountIds=25102', C.issuesByVehiclePath(0) + '&vehicleGroupIds=653', '/api/v1/vehiclegroups/653/reports']) {
       expect((await T.getJson(p)).code).toBe('APERIA_PATH_NOT_ALLOWED');
     }
     for (const p of ['/api/v1/vehicles/1/tires', '/api/v1/vehicles/1/sensors', '/api/v1/vehicles/1/pressures', '/api/v1/vehicles/1/telemetry']) {
@@ -102,6 +134,12 @@ describe('transport', () => {
       expect(r).toMatchObject({ ok: true, status: 200 });
     }
     expect(f.calls).toHaveLength(3);
+    for (const p of [C.accountsPath(0), C.vehicleGroupsPath(0), C.vehiclesPath(0, { accountId: 25102 })]) {
+      expect(await T.getJson(p)).toMatchObject({ ok: true, status: 200 });
+    }
+    expect(f.calls.slice(3).map((c) => c.url)).toEqual([C.BASE_URL + C.accountsPath(0), C.BASE_URL + C.vehicleGroupsPath(0), C.BASE_URL + C.vehiclesPath(0, { accountId: 25102 })]);
+    expect(f.calls.every((c) => c.opts.method === 'GET')).toBe(true);
+    f.calls.length = 3;
     expect(f.calls.every((c) => c.opts.method === 'GET')).toBe(true);
     expect(f.calls.every((c) => c.opts.body === undefined)).toBe(true);
     expect(f.calls[0].opts.headers.Authorization).toBe('Bearer ' + BEARER);

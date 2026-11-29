@@ -502,8 +502,9 @@ describe('Aperia static guards', () => {
     expect(fs.readFileSync(path.join(SRC, 'zoom', 'safe-json.js'), 'utf8')).toContain('JSON.parse(');
   });
 
-  it('no /accounts or /notifications path in code (comments only)', () => {
-    expect(files.filter((p) => /\/accounts|\/notifications/.test(code(p))).map(rel)).toEqual([]);
+  it('no /notifications path in code; /accounts (the scoped-fetch account list GET) only in constants.js (comments only)', () => {
+    expect(files.filter((p) => /\/notifications/.test(code(p))).map(rel)).toEqual([]);
+    expect(files.filter((p) => /\/accounts/.test(code(p))).map(rel)).toEqual(['aperia/constants.js']);
   });
 
   it('no write method literal (POST / PUT / PATCH / DELETE)', () => {

@@ -2,9 +2,11 @@
 /**
  * ipc/aperia.js — Aperia HALO Connect IPC (user-initiated GET reads; the opt-in tire alert watcher).
  *
- * Channels (exactly 14): aperia:status, aperia:login, aperia:logout, aperia:unit, aperia:bulk,
+ * Channels (exactly 15): aperia:status, aperia:login, aperia:logout, aperia:unit, aperia:bulk,
  * aperia:fleet-tires, aperia:issues, aperia:start-alerts, aperia:stop-alerts, aperia:poll-now, aperia:export,
- * aperia:set-share, aperia:share-items, aperia:share-item.
+ * aperia:set-share, aperia:share-items, aperia:share-item, aperia:set-scope.
+ * aperia:set-scope saves the "Aperia: fetch only my domiciles/operators" choice (src/aperia/scope-pref.js;
+ * ON by default) and drops the client's resolved scope; aperia:status reports it as scope (codes, ids, counts).
  * Events: aperia:progress (bulk / fleet jobs) and aperia:alert (sent by the watcher).
  * Every handler returns {ok:false, code[, field]} on failure and never an error message or stack.
  * Registration only registers handlers and the before-quit hook: it calls no client, session or watcher
@@ -53,7 +55,7 @@ function _domiciles(rows) {
 /**
  * registerAperiaIPC(ctx, deps)
  * deps (tests): { handle, client, session, watcher, exporter, electron, dtnaStore, store, alertsPref, syncRead,
- *                 sharePref, shareStore }
+ *                 sharePref, shareStore, scopePref }
  */
 function registerAperiaIPC(ctx, deps) {
   const d = deps || {};
@@ -69,6 +71,7 @@ function registerAperiaIPC(ctx, deps) {
   const syncRead = () => d.syncRead || require('../aperia/sync-read');
   const sharePref = () => d.sharePref || require('../aperia/share-pref');
   const shareStore = () => d.shareStore || require('../aperia/share-store');
+  const scopePref = () => d.scopePref || require('../aperia/scope-pref');
 
   const send = (ch, payload) => {
     try { if (ctx && typeof ctx.sendToWindow === 'function') ctx.sendToWindow(ch, payload); } catch (e) { log.warn('[aperia] send', safeErr(e)); }
@@ -142,10 +145,23 @@ function registerAperiaIPC(ctx, deps) {
 
   // ── status / login / logout ──────────────────────────────────────────────
   const _shareOn = () => { try { return sharePref().load().enabled === true; } catch (_) { return false; } };
+  // No network: the client's in-memory scope plus the saved toggle.
+  const _scopeStatus = () => {
+    let enabled = true;
+    try { enabled = scopePref().load().enabled !== false; } catch (_) { enabled = true; }
+    try {
+      const c = client();
+      if (c && typeof c.scopeStatus === 'function') {
+        const st = c.scopeStatus() || {};
+        return Object.assign({}, st, { enabled, state: enabled ? (st.state || 'pending') : 'off' });
+      }
+    } catch (e) { log.warn('[aperia] scope status', safeErr(e)); }
+    return { enabled, state: enabled ? 'pending' : 'off', domiciles: [], unmatched: [], unresolvedGroups: [], notInAperia: 0, builtAt: null };
+  };
   wrap('aperia:status', async () => {
     let sharePending = 0;
     try { sharePending = Number(shareStore().pendingCount()) || 0; } catch (_) { sharePending = 0; }
-    return Object.assign({}, session().status(), watcher().status(), { share: _shareOn(), sharePending });
+    return Object.assign({}, session().status(), watcher().status(), { share: _shareOn(), sharePending, scope: _scopeStatus() });
   });
 
   wrap('aperia:login', async () => {
@@ -302,6 +318,21 @@ function registerAperiaIPC(ctx, deps) {
     const code = _code(r);
     log.warn('[aperia] share', { channel: 'aperia:share-item', code });
     return { ok: false, code };
+  });
+
+  // ── scoped fetch toggle ("Aperia: fetch only my domiciles/operators") ────
+  wrap('aperia:set-scope', async (payload) => {
+    const p = _payload(payload);
+    if (!p) return _bad('payload');
+    if (typeof p.enabled !== 'boolean') return _bad('enabled');
+    const ok = scopePref().save(p.enabled);
+    if (!ok) {
+      log.warn('[aperia] scope', { channel: 'aperia:set-scope', code: 'APERIA_PREF_WRITE_FAILED' });
+      return { ok: false, code: 'APERIA_PREF_WRITE_FAILED' };
+    }
+    try { client().invalidateScope(); } catch (e) { log.warn('[aperia] scope', safeErr(e)); }
+    log.info('[aperia] scope', { channel: 'aperia:set-scope', enabled: p.enabled, code: 'OK' });
+    return { ok: true, scope: p.enabled };
   });
 
   // ── export ───────────────────────────────────────────────────────────────

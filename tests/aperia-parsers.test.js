@@ -37,6 +37,44 @@ describe('parseVehiclesPage', () => {
       expect(P.parseVehiclesPage(v)).toEqual({ ok: false, code: 'APERIA_SHAPE_UNRECOGNIZED' });
     }
   });
+
+  it('totalUnfiltered = totalUnfilteredElements, null when absent (vehicles and issues)', () => {
+    expect(P.parseVehiclesPage(VEHICLES_PAGES[0]).totalUnfiltered).toBe(8);
+    expect(P.parseVehiclesPage({ vehicles: [], totalElements: 3 }).totalUnfiltered).toBeNull();
+    expect(P.parseVehiclesPage({ vehicles: [], totalUnfilteredElements: 'x' }).totalUnfiltered).toBeNull();
+    expect(P.parseIssuesPage({ content: [], totalElements: 60, totalUnfilteredElements: 5555 })).toMatchObject({ totalElements: 60, totalUnfiltered: 5555 });
+    expect(P.parseIssuesPage({ content: [] }).totalUnfiltered).toBeNull();
+  });
+});
+
+describe('parseAccountsPage / parseVehicleGroupsPage (scoped fetch; PII never retained)', () => {
+  const ACCOUNTS = { accounts: [
+    { id: 25102, name: 'ABE40', vehiclesCount: 78, parentAccount: { id: 1, name: 'Parent' }, ssoEnabled: true, usersCount: 4 },
+    { id: 'bad id', name: 'X' }, { id: 7 }, null,
+    { id: '25075', name: 'AVP40' },
+  ], totalPages: 1, totalElements: 4 };
+
+  it('accounts: only id / name / vehiclesCount', () => {
+    const r = P.parseAccountsPage(withPii(ACCOUNTS));
+    expect(r).toMatchObject({ ok: true, totalPages: 1, totalElements: 4 });
+    expect(r.rows).toEqual([{ id: '25102', name: 'ABE40', vehiclesCount: 78 }, { id: '25075', name: 'AVP40', vehiclesCount: null }]);
+    expectClean(r);
+    expect(JSON.stringify(r)).not.toContain('parentAccount');
+    expect(JSON.stringify(r)).not.toContain('Parent');
+    for (const v of [null, {}, { accounts: 'x' }, { content: [] }]) expect(P.parseAccountsPage(v)).toEqual({ ok: false, code: 'APERIA_SHAPE_UNRECOGNIZED' });
+  });
+
+  it('vehicle groups: only id / name / account id + name / vehiclesCount', () => {
+    const r = P.parseVehicleGroupsPage(withPii({ vehicleGroups: [
+      { id: 653, name: 'ABE-TUZR', account: { id: 25102, name: 'ABE40', usersCount: 3 }, vehiclesCount: 43, managers: [{ email: 'sentinel.person@example.com' }] },
+      { id: 'x', name: 'BAD' },
+    ], totalPages: 5, totalElements: 2179 }));
+    expect(r).toMatchObject({ ok: true, totalPages: 5, totalElements: 2179 });
+    expect(r.rows).toEqual([{ id: '653', name: 'ABE-TUZR', accountId: '25102', accountName: 'ABE40', vehiclesCount: 43 }]);
+    expectClean(r);
+    expect(JSON.stringify(r)).not.toContain('managers');
+    for (const v of [null, { vehicleGroups: 'x' }]) expect(P.parseVehicleGroupsPage(v)).toEqual({ ok: false, code: 'APERIA_SHAPE_UNRECOGNIZED' });
+  });
 });
 
 describe('parseVehicleDetail', () => {

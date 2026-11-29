@@ -14,6 +14,10 @@
  * (N)" button that loads the pending / approved items (aperia.shareItems) into
  * #aperia-panel-share-list, each with Approve / Dismiss (aperia.shareItem).
  * Item fields render with textContent only.
+ *
+ * A third toggle, "Aperia: fetch only my domiciles/operators" (ON by default;
+ * aperia.setScope), with one hint line from status().scope ("N domiciles
+ * scoped · unmatched: X, Y").
  */
 import { aperiaPill, alertsLabel, alertsOn, fmtEt } from './aperia-pill-logic.js';
 
@@ -45,6 +49,19 @@ function _modeText(s) {
   if (s.alerts === 'ws') return alertsLabel(s) + ' (live)';
   const n = Number(s.minutes);
   return alertsLabel(s) + ' (polling' + (Number.isInteger(n) && n > 0 ? ' every ' + n + ' min' : '') + ')';
+}
+
+// Scoped fetch toggle: ON unless status().scope.enabled === false (the default is ON).
+function _scopeOn(s) { return !(s && s.scope && s.scope.enabled === false); }
+function _scopeHint(s) {
+  const sc = s && s.scope && typeof s.scope === 'object' ? s.scope : null;
+  if (!_scopeOn(s)) return 'Off: Aperia reads pull the full list and filter to your fleet units.';
+  if (!sc || sc.state === 'pending') return 'Your domiciles and operators are matched on the next Aperia read.';
+  if (sc.state === 'unverified') return 'Aperia did not apply the filter; using the full list until the next rebuild.';
+  const doms = Array.isArray(sc.domiciles) ? sc.domiciles.filter((x) => x && Array.isArray(x.accountIds) && x.accountIds.length).length : 0;
+  const um = Array.isArray(sc.unmatched) ? sc.unmatched.map(String) : [];
+  if (sc.state === 'full' || !doms) return 'No domicile matched an Aperia account; using the full list.' + (um.length ? ' Unmatched: ' + um.join(', ') : '');
+  return doms + (doms === 1 ? ' domicile' : ' domiciles') + ' scoped' + (um.length ? ' \u00b7 unmatched: ' + um.join(', ') : '');
 }
 
 let _open = null; // { overlay, dispose }
@@ -97,6 +114,12 @@ export function open(deps) {
           <button type="button" class="sd-btn secondary" id="aperia-panel-share-review" disabled>Carrier-briefing items (0)</button>
         </div>
         <div id="aperia-panel-share-list"></div>
+        <div class="sd-section-title" id="aperia-panel-scope-label">Aperia: fetch only my domiciles/operators</div>
+        <div class="sd-hint" style="margin-bottom:8px"><b id="aperia-panel-scope-state">Aperia: fetch only my domiciles/operators: ON</b></div>
+        <div class="sd-hint" id="aperia-panel-scope-note" style="margin-bottom:8px"></div>
+        <div class="sd-btn-row">
+          <button type="button" class="sd-btn secondary" id="aperia-panel-scope">Turn scoping OFF</button>
+        </div>
         <div class="sd-btn-row">
           <button type="button" class="sd-btn secondary" id="aperia-panel-issues">Tire issues</button>
           <button type="button" class="sd-btn secondary" id="aperia-panel-bulk">Bulk / fleet tires</button>
@@ -121,6 +144,9 @@ export function open(deps) {
   const shareBtn = q('#aperia-panel-share');
   const reviewBtn = q('#aperia-panel-share-review');
   const listEl = q('#aperia-panel-share-list');
+  const scopeEl = q('#aperia-panel-scope-state');
+  const scopeNoteEl = q('#aperia-panel-scope-note');
+  const scopeBtn = q('#aperia-panel-scope');
   let last = null;
   let busy = false;
 
@@ -147,6 +173,10 @@ export function open(deps) {
       // Enabled at 0 pending too, so approved-but-unsent items stay reviewable.
       reviewBtn.disabled = !ap || typeof ap.shareItems !== 'function';
     }
+    if (scopeBtn) {
+      scopeBtn.textContent = _scopeOn(last) ? 'Turn scoping OFF' : 'Turn scoping ON';
+      scopeBtn.disabled = !ap || busy || typeof ap.setScope !== 'function';
+    }
   };
   const apply = (s) => {
     if (!_open || _open.overlay !== overlay) return;
@@ -159,6 +189,8 @@ export function open(deps) {
     if (alertsEl) alertsEl.textContent = _modeText(s);
     if (lastEl) lastEl.textContent = fmtEt(s && s.lastPullAt) || 'never';
     if (shareEl) shareEl.textContent = 'Share underinflation alerts: ' + (s && s.share === true ? 'ON' : 'OFF');
+    if (scopeEl) scopeEl.textContent = 'Aperia: fetch only my domiciles/operators: ' + (_scopeOn(s) ? 'ON' : 'OFF');
+    if (scopeNoteEl) scopeNoteEl.textContent = _scopeHint(s);
     refreshButtons();
     try { if (typeof d.onChange === 'function') d.onChange(s); } catch (_) {}
   };
@@ -201,6 +233,10 @@ export function open(deps) {
   if (shareBtn) shareBtn.addEventListener('click', () => {
     if (shareBtn.disabled) return;
     act(() => ap.setShare({ enabled: !(last && last.share === true) }));
+  });
+  if (scopeBtn) scopeBtn.addEventListener('click', () => {
+    if (scopeBtn.disabled) return;
+    act(() => ap.setScope({ enabled: !_scopeOn(last) }));
   });
 
   // Carrier-briefing approval list (createElement + textContent only).

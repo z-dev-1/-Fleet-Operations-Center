@@ -56,6 +56,8 @@ const client = {
   fleetTires: vi.fn((o) => pullImpl(null, o)),
   listIssues: vi.fn(async () => ({ ok: true, rows: ISSUE_ROWS.slice(), vehicles: 2, domiciles: ['ATL2', 'DFW5'], pulledAt: '2026-11-22T15:00:00.000Z' })),
   crossLinkCriticalNoCase: vi.fn(realClient.crossLinkCriticalNoCase),
+  scopeStatus: vi.fn(() => ({ enabled: true, state: 'scoped', domiciles: [{ domicile: 'ABE40', accountIds: ['25102'], vehiclesCount: 78, groups: [{ name: 'ABE-TUZR', id: '653' }] }], unmatched: ['BUF'], unresolvedGroups: [], notInAperia: 3, builtAt: '2026-11-22T15:00:00.000Z' })),
+  invalidateScope: vi.fn(),
 };
 const dtnaStore = { all: vi.fn(() => [{ unitId: '122269', caseStatus: 'Open' }]) };
 const store = { load: vi.fn(() => ({ rows: [{ equipmentId: 'STORED1' }] })) };
@@ -63,6 +65,7 @@ const alertsPref = { load: vi.fn(() => ({ enabled: true })), save: vi.fn(() => t
 let syncCache = null;
 const syncRead = { cached: vi.fn(() => syncCache) };
 const sharePref = { load: vi.fn(() => ({ enabled: false })), save: vi.fn(() => true) };
+const scopePref = { load: vi.fn(() => ({ enabled: true })), save: vi.fn(() => true) };
 const SHARE_ITEMS = [
   { id: 's1a', issueId: '9001', unit: 'NP6923', operator: 'Acme Carrier', severity: 'CRITICAL', state: 'UNDERINFLATION', text: 'tire low', status: 'pending', createdAt: 1, decidedAt: null, sentAt: null },
   { id: 's1b', issueId: '9002', unit: '122269', operator: 'Acme Carrier', severity: 'MAJOR', state: 'UNDERINFLATION_AND_LEAK', text: 'leak', status: 'approved', createdAt: 2, decidedAt: 3, sentAt: null },
@@ -75,9 +78,9 @@ const shareStore = {
   decide: vi.fn((id, action) => (id === 's1a' ? { ok: true, item: { ...SHARE_ITEMS[0], status: action === 'approve' ? 'approved' : 'dismissed' } } : { ok: false, code: 'APERIA_SHARE_ITEM_NOT_FOUND' })),
 };
 const ctx = { lastData: { rows: [] }, sendToWindow: vi.fn(), mainWindow: null };
-require('../src/ipc/aperia').registerAperiaIPC(ctx, { client, session, watcher, exporter, dtnaStore, store, alertsPref, syncRead, sharePref, shareStore });
+require('../src/ipc/aperia').registerAperiaIPC(ctx, { client, session, watcher, exporter, dtnaStore, store, alertsPref, syncRead, sharePref, shareStore, scopePref });
 
-const fakes = [session, watcher, client, dtnaStore, store, alertsPref, syncRead, sharePref, shareStore];
+const fakes = [session, watcher, client, dtnaStore, store, alertsPref, syncRead, sharePref, shareStore, scopePref];
 const fakeCalls = () => fakes.reduce((n, f) => n + Object.values(f).reduce((m, fn) => m + fn.mock.calls.length, 0), 0);
 const REG_CALLS = fakeCalls();
 const call = (ch, p) => handlers[ch]({}, p);
@@ -113,10 +116,10 @@ beforeEach(async () => {
   ctx.lastData = { rows: [] };
 });
 
-const CHANNELS = ['aperia:bulk', 'aperia:export', 'aperia:fleet-tires', 'aperia:issues', 'aperia:login', 'aperia:logout', 'aperia:poll-now', 'aperia:set-share', 'aperia:share-item', 'aperia:share-items', 'aperia:start-alerts', 'aperia:status', 'aperia:stop-alerts', 'aperia:unit'];
+const CHANNELS = ['aperia:bulk', 'aperia:export', 'aperia:fleet-tires', 'aperia:issues', 'aperia:login', 'aperia:logout', 'aperia:poll-now', 'aperia:set-scope', 'aperia:set-share', 'aperia:share-item', 'aperia:share-items', 'aperia:start-alerts', 'aperia:status', 'aperia:stop-alerts', 'aperia:unit'];
 
 describe('registration, preload and index.js', () => {
-  it('registers exactly the fourteen aperia:* channels', () => {
+  it('registers exactly the fifteen aperia:* channels', () => {
     expect(Object.keys(handlers).sort()).toEqual(CHANNELS);
   });
 
@@ -128,12 +131,12 @@ describe('registration, preload and index.js', () => {
     expect(watcher.stop).toHaveBeenCalledTimes(1);
   });
 
-  it('preload exposes aperia with exactly the 16 pinned keys in order, each on its channel', () => {
+  it('preload exposes aperia with exactly the 17 pinned keys in order, each on its channel', () => {
     const pre = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
     const m = pre.match(/expose\('aperia',\s*\{([\s\S]*?)\n\}\);/);
     expect(m).toBeTruthy();
     const keys = [...m[1].matchAll(/^\s*(\w+)\s*:/gm)].map((x) => x[1]);
-    expect(keys).toEqual(['login', 'logout', 'status', 'unit', 'bulk', 'fleetTires', 'issues', 'startAlerts', 'stopAlerts', 'pollNow', 'exportBulk', 'onProgress', 'onAlert', 'setShare', 'shareItems', 'shareItem']);
+    expect(keys).toEqual(['login', 'logout', 'status', 'unit', 'bulk', 'fleetTires', 'issues', 'startAlerts', 'stopAlerts', 'pollNow', 'exportBulk', 'onProgress', 'onAlert', 'setShare', 'shareItems', 'shareItem', 'setScope']);
     const b = m[1];
     expect(b).toMatch(/login:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('aperia:login'\)/);
     expect(b).toMatch(/logout:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('aperia:logout'\)/);
@@ -151,6 +154,7 @@ describe('registration, preload and index.js', () => {
     expect(b).toMatch(/setShare:\s*\(p\)\s*=>\s*ipcRenderer\.invoke\('aperia:set-share',\s*p \|\| \{\}\)/);
     expect(b).toMatch(/shareItems:\s*\(\)\s*=>\s*ipcRenderer\.invoke\('aperia:share-items'\)/);
     expect(b).toMatch(/shareItem:\s*\(p\)\s*=>\s*ipcRenderer\.invoke\('aperia:share-item',\s*p \|\| \{\}\)/);
+    expect(b).toMatch(/setScope:\s*\(p\)\s*=>\s*ipcRenderer\.invoke\('aperia:set-scope',\s*p \|\| \{\}\)/);
     // Appended at the END of preload.js, after the zoomHub block.
     expect(pre.indexOf("expose('aperia'")).toBeGreaterThan(pre.indexOf("expose('zoomHub'"));
     expect(pre.trimEnd().endsWith('});')).toBe(true);
@@ -189,9 +193,30 @@ describe('registration, preload and index.js', () => {
 });
 
 describe('status / login / logout', () => {
-  it('status merges session.status() and watcher.status() with no client call', async () => {
-    expect(await call('aperia:status')).toEqual({ ok: true, state: 'connected', secondsLeft: 100, lastCode: null, lastPullAt: null, alerts: 'off', minutes: 5, lastPollAt: null, lastNewCount: 0, share: false, sharePending: 0 });
+  it('status merges session.status() and watcher.status() with no client network call; scope = the client scope status', async () => {
+    expect(await call('aperia:status')).toEqual({ ok: true, state: 'connected', secondsLeft: 100, lastCode: null, lastPullAt: null, alerts: 'off', minutes: 5, lastPollAt: null, lastNewCount: 0, share: false, sharePending: 0,
+      scope: { enabled: true, state: 'scoped', domiciles: [{ domicile: 'ABE40', accountIds: ['25102'], vehiclesCount: 78, groups: [{ name: 'ABE-TUZR', id: '653' }] }], unmatched: ['BUF'], unresolvedGroups: [], notInAperia: 3, builtAt: '2026-11-22T15:00:00.000Z' } });
     expect(client.lookupUnit).not.toHaveBeenCalled();
+    expect(client.listIssues).not.toHaveBeenCalled();
+  });
+
+  it('status: scope OFF (saved pref) -> state off; a client without scopeStatus -> pending', async () => {
+    scopePref.load.mockReturnValueOnce({ enabled: false });
+    expect((await call('aperia:status')).scope).toMatchObject({ enabled: false, state: 'off' });
+    const h3 = {};
+    const { scopeStatus, ...older } = client;
+    require('../src/ipc/aperia').registerAperiaIPC(ctx, { handle: (ch, fn) => { h3[ch] = fn; }, client: older, session, watcher, exporter, dtnaStore, store, alertsPref, syncRead, sharePref, shareStore, scopePref, electron: { app: {} } });
+    expect((await h3['aperia:status']({})).scope).toEqual({ enabled: true, state: 'pending', domiciles: [], unmatched: [], unresolvedGroups: [], notInAperia: 0, builtAt: null });
+  });
+
+  it('set-scope saves the boolean and invalidates the client scope; a failed write -> APERIA_PREF_WRITE_FAILED (no invalidate)', async () => {
+    expect(await call('aperia:set-scope', { enabled: false })).toEqual({ ok: true, scope: false });
+    expect(await call('aperia:set-scope', { enabled: true })).toEqual({ ok: true, scope: true });
+    expect(scopePref.save.mock.calls).toEqual([[false], [true]]);
+    expect(client.invalidateScope).toHaveBeenCalledTimes(2);
+    scopePref.save.mockReturnValueOnce(false);
+    expect(await call('aperia:set-scope', { enabled: false })).toEqual({ ok: false, code: 'APERIA_PREF_WRITE_FAILED' });
+    expect(client.invalidateScope).toHaveBeenCalledTimes(2);
     expect(client.listIssues).not.toHaveBeenCalled();
   });
 
@@ -444,6 +469,9 @@ describe('invalid inputs', () => {
       ['aperia:set-share', {}, 'enabled'],
       ['aperia:set-share', { enabled: 'true' }, 'enabled'],
       ['aperia:set-share', { enabled: 1 }, 'enabled'],
+      ['aperia:set-scope', 'x', 'payload'],
+      ['aperia:set-scope', {}, 'enabled'],
+      ['aperia:set-scope', { enabled: 'false' }, 'enabled'],
       ['aperia:share-item', [], 'payload'],
       ['aperia:share-item', { action: 'approve' }, 'id'],
       ['aperia:share-item', { id: 'x1', action: 'approve' }, 'id'],
