@@ -15,6 +15,7 @@
 
 const { registerSettingsIPC }    = require('./settings');
 const { registerNotesIPC }       = require('./notes');
+const { registerRepairTimelineIPC } = require('./repair-timeline');
 const { registerSlackIPC }       = require('./slack');
 // Microsoft Graph removed (2026-09-02) — email uses SMTP/OWA only.
 const { registerSharePointIPC }  = require('./sharepoint');
@@ -55,6 +56,7 @@ const logger = require('../utils/logger')('ipc');
 function registerAllIPC(ctx) {
   registerSettingsIPC(ctx);
   registerNotesIPC();
+  registerRepairTimelineIPC(ctx);
   registerSlackIPC(ctx);
   registerSharePointIPC(ctx);
   registerAsanaIPC();
