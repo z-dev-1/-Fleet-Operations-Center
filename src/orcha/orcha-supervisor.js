@@ -14,7 +14,13 @@
  *     it is booting or being supervised already (boot can take 1–2 min).
  *   - Otherwise start ONE hidden, detached `orcha-agent.exe --no-auth --port N`
  *     (the same command Orcha's own daemon uses), at most once per cooldown.
- * Never kills anything.
+ *   - Hung: if Orcha processes are alive but the port has not answered for
+ *     hungAfterMs (default 5 min), kill ONLY Orcha.exe, orcha-agent.exe,
+ *     orcha-daemon.exe, orcha-web-daemon.exe by exact image name (no /T),
+ *     confirm none remain, then relaunch via orcha-launch.cmd (fallback: the
+ *     agent spawn above). At most one restart per restartCooldownMs (10 min).
+ *     Never launches while any Orcha process survives (no duplicates).
+ * Kills nothing else, ever.
  */
 
 const fs     = require('fs');
@@ -29,10 +35,35 @@ const CHECK_THROTTLE_MS = 60 * 1000;      // don't re-check more than once a min
 const SPAWN_COOLDOWN_MS = 5 * 60 * 1000;  // never spawn more than once per 5 min
 const PORT_PROBE_MS     = 1500;
 const PROC_RE           = /^(orcha-agent|orcha-daemon|orcha-web-daemon|orcha)\.exe$/i;
+const HUNG_AFTER_MS       = 5 * 60 * 1000;   // port unanswered this long with procs alive → hung
+const RESTART_COOLDOWN_MS = 10 * 60 * 1000;  // max one hung restart per 10 min
+const KILL_POLLS          = 5;
+const KILL_POLL_MS        = 2000;
+const ORCHA_IMAGE_NAMES   = Object.freeze(['Orcha.exe', 'orcha-agent.exe', 'orcha-daemon.exe', 'orcha-web-daemon.exe']);
+const LAUNCHER            = path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Toolbox', 'bin', 'orcha-launch.cmd');
 
 let _lastCheck = 0;
 let _lastSpawn = 0;
 let _checking  = null;
+let _unansweredSince = null; // first time the port was seen closed while Orcha procs were alive
+let _lastRestart     = null;
+
+/** taskkill args: exact image names only, force, NO /T (children with other names are never touched). */
+function _killArgs(names) {
+  return ['/F', ...names.flatMap(n => ['/IM', n])];
+}
+
+function _killProcs(names) {
+  return new Promise((resolve) => {
+    execFile('taskkill', _killArgs(names), { windowsHide: true }, () => resolve());
+  });
+}
+
+function _findLauncher() {
+  try { return fs.existsSync(LAUNCHER) ? LAUNCHER : null; } catch (_) { return null; }
+}
+
+function _sleep(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 function _cmpVer(a, b) {
   const pa = a.split('.').map(n => parseInt(n, 10) || 0);
@@ -80,18 +111,69 @@ function _orchaProcs() {
   });
 }
 
-async function _check(port, deps) {
-  if (await deps.portOpen(port)) return 'running';
+async function _check(port, deps, cfg) {
+  if (await deps.portOpen(port)) { _unansweredSince = null; return 'running'; }
   const procs = await deps.orchaProcs();
   if (procs === null) return 'unknown-procs';
+  const now = deps.now();
   if (procs.length) {
-    logger.info('Orcha port ' + port + ' not answering yet but ' + procs.length + ' Orcha process(es) alive (' + [...new Set(procs)].join(', ') + ') — waiting, not spawning');
-    return 'booting';
+    if (_unansweredSince === null) _unansweredSince = now;
+    const waited = now - _unansweredSince;
+    const secs = Math.round(waited / 1000);
+    if (!(cfg.hungAfterMs > 0) || waited < cfg.hungAfterMs) {
+      logger.info('Orcha port ' + port + ' not answering yet but ' + procs.length + ' Orcha process(es) alive (' + [...new Set(procs)].join(', ') + ') — waiting, not spawning (unanswered ' + secs + 's)');
+      return 'booting';
+    }
+    if (_lastRestart !== null && now - _lastRestart < cfg.restartCooldownMs) {
+      logger.info('Orcha looks hung (port ' + port + ' unanswered ' + secs + 's) but last restart was ' + Math.round((now - _lastRestart) / 1000) + 's ago — rate-limited, waiting');
+      return 'hung-cooldown';
+    }
+    return _restartHung(port, deps, procs, secs, now);
   }
-  if (Date.now() - _lastSpawn < SPAWN_COOLDOWN_MS) return 'cooldown';
+  _unansweredSince = null;
+  if (_lastSpawn && now - _lastSpawn < SPAWN_COOLDOWN_MS) return 'cooldown';
+  return _spawnAgent(port, deps);
+}
+
+async function _restartHung(port, deps, procs, secs, now) {
+  logger.warn('Orcha port ' + port + ' unanswered for ' + secs + 's with ' + procs.length + ' Orcha process(es) alive — treating as hung: killing Orcha processes only (' + ORCHA_IMAGE_NAMES.join(', ') + ') and relaunching');
+  _lastRestart = now;
+  _lastSpawn = now;
+  await deps.killProcs(ORCHA_IMAGE_NAMES);
+  let left = null;
+  for (let i = 0; i < KILL_POLLS; i++) {
+    left = await deps.orchaProcs();
+    if (left && !left.length) break;
+    if (i < KILL_POLLS - 1) await deps.sleep(KILL_POLL_MS);
+  }
+  if (left === null || left.length) {
+    logger.warn((left ? left.length + ' Orcha process(es) (' + [...new Set(left)].join(', ') + ')' : 'Unknown number of Orcha process(es)') + ' still alive after kill — NOT relaunching (avoid duplicates)');
+    return 'kill-failed';
+  }
+  _unansweredSince = null;
+  const launcher = deps.findLauncher();
+  if (launcher) {
+    try {
+      const child = deps.spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/c', launcher], {
+        detached: true, stdio: 'ignore', windowsHide: true, cwd: os.homedir(),
+      });
+      if (child && child.unref) child.unref();
+      logger.info('Relaunched Orcha via orcha-launch.cmd (' + launcher + ')');
+      return 'restarted';
+    } catch (e) {
+      logger.warn('Failed to run orcha-launch.cmd: ' + e.message + ' — falling back to agent spawn');
+    }
+  } else {
+    logger.warn('orcha-launch.cmd not found — falling back to agent spawn');
+  }
+  const st = _spawnAgent(port, deps);
+  return st === 'spawned' ? 'restarted' : st;
+}
+
+function _spawnAgent(port, deps) {
   const exe = deps.findAgentExe();
   if (!exe) { logger.warn('Orcha not installed (no orcha-agent.exe under ' + ORCHA_TOOLS_DIR + ')'); return 'not-installed'; }
-  _lastSpawn = Date.now();
+  _lastSpawn = deps.now();
   try {
     const child = deps.spawn(exe, ['--no-auth', '--port', String(port)], {
       detached: true, stdio: 'ignore', windowsHide: true, cwd: os.homedir(),
@@ -114,13 +196,27 @@ function ensureRunning(port = 4799, opts = {}) {
   if (_checking) return _checking;
   if (!opts.force && Date.now() - _lastCheck < CHECK_THROTTLE_MS) return Promise.resolve('throttled');
   _lastCheck = Date.now();
-  const deps = Object.assign({ portOpen: _portOpen, orchaProcs: _orchaProcs, findAgentExe, spawn }, opts.deps || {});
-  _checking = _check(port, deps)
+  const deps = Object.assign({
+    portOpen: _portOpen, orchaProcs: _orchaProcs, findAgentExe, spawn,
+    killProcs: _killProcs, findLauncher: _findLauncher, sleep: _sleep, now: Date.now,
+  }, opts.deps || {});
+  const cfg = {
+    hungAfterMs: _cfgMs(opts.hungAfterMs, process.env.FLEET_ORCHA_HUNG_MS, HUNG_AFTER_MS),
+    restartCooldownMs: _cfgMs(opts.restartCooldownMs, process.env.FLEET_ORCHA_RESTART_COOLDOWN_MS, RESTART_COOLDOWN_MS),
+  };
+  _checking = _check(port, deps, cfg)
     .catch((e) => { logger.warn('ensureRunning error: ' + e.message); return 'error'; })
     .finally(() => { _checking = null; });
   return _checking;
 }
 
-function _resetForTests() { _lastCheck = 0; _lastSpawn = 0; _checking = null; }
+/** opts value → env value → default; non-negative integers only (0 disables hung restart). */
+function _cfgMs(optVal, envVal, def) {
+  if (Number.isInteger(optVal) && optVal >= 0) return optVal;
+  if (envVal !== undefined && envVal !== '' && /^\d+$/.test(String(envVal).trim())) return parseInt(envVal, 10);
+  return def;
+}
 
-module.exports = { ensureRunning, findAgentExe, _resetForTests };
+function _resetForTests() { _lastCheck = 0; _lastSpawn = 0; _checking = null; _unansweredSince = null; _lastRestart = null; }
+
+module.exports = { ensureRunning, findAgentExe, ORCHA_IMAGE_NAMES, _killArgs, _resetForTests };
