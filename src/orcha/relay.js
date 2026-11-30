@@ -105,6 +105,31 @@ function _aki() {
   return _akiCache;
 }
 
+// ── QUICK LANE FLAGS ──────────────────────────────────────────────────────────
+// settings.ai.quick.* via perf-flags.loadAiQuick (env FLEET_AI_QUICK wins).
+// Same cache rules as _aki(). The lane creates its transport lazily (no window,
+// no network, no decrypt at require time); keepWarm keeps the hidden window
+// loaded only while a Quick mode is selected and Quick is enabled.
+const { createQuickLane } = require('./quick-lane');
+const _quickKeepWarm = () => QUICK_MODES.has(_aiPreference) && !!_quick().enabled;
+let _quickLane = createQuickLane({ keepWarm: _quickKeepWarm });
+let _quickOverride = null;  // test seam: setQuickFlags
+let _quickCache = null;
+let _quickCacheAt = 0;
+let _quickCacheGen = -1;
+function _quick() {
+  if (_quickOverride) return _quickOverride;
+  const now = Date.now();
+  const gen = _settingsGen();
+  if (_quickCache && gen === _quickCacheGen && (now - _quickCacheAt) < GW_FLAG_TTL_MS && now >= _quickCacheAt) return _quickCache;
+  let f = null;
+  try { f = perfFlags.loadAiQuick(); } catch (_) { f = null; }
+  _quickCache = Object.freeze(Object.assign({}, perfFlags.QUICK_DEFAULTS, (f && typeof f === 'object') ? f : {}));
+  _quickCacheAt = now;
+  _quickCacheGen = gen;
+  return _quickCache;
+}
+
 // ── CONFIG ────────────────────────────────────────────────────────────────────
 const DEFAULTS  = require('../config/defaults');
 const MODEL_ID    = DEFAULTS.AI_MODEL_ID;
@@ -136,10 +161,14 @@ let _status       = 'unknown'; // 'connected' | 'expired' | 'error' | 'unknown'
 let _requestCount = 0;
 let _errorCount   = 0;
 // 'auto' | 'orcha' | 'claude' | 'balanced' (legacy cascade paths) |
-// 'balanced3' | 'aki' | 'aki-orcha' | 'aki-claude' (N-lane router, AKI_MODES)
+// 'balanced3' | 'aki' | 'aki-orcha' | 'aki-claude' (N-lane router, AKI_MODES) |
+// 'quick' | 'quick-orcha' | 'quick-claude' | 'balanced-all' (N-lane router, QUICK_MODES)
 let _aiPreference = 'auto';
-const VALID_PREFERENCES = Object.freeze(['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude']);
-const AKI_MODES = new Set(['balanced3', 'aki', 'aki-orcha', 'aki-claude']);
+const VALID_PREFERENCES = Object.freeze(['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude',
+  'quick', 'quick-orcha', 'quick-claude', 'balanced-all']);
+// balanced-all is an Aki mode too (Aki is one of its lanes), so Aki's own gates apply to it.
+const AKI_MODES = new Set(['balanced3', 'aki', 'aki-orcha', 'aki-claude', 'balanced-all']);
+const QUICK_MODES = new Set(['quick', 'quick-orcha', 'quick-claude', 'balanced-all']);
 // Orcha agent id used for every WS/headless request (Settings -> AI -> Orcha
 // Agent). The agent selects the server-side model. Was hardcoded to
 // 'orcha_default' in both transports, so the Settings dropdown had no effect.
@@ -173,32 +202,44 @@ let _claudeDownUntil = 0;
 // Third lane (Aki CLI, src/orcha/aki-lane.js) — used only by AKI_MODES.
 let _akiBusy = 0;
 let _akiDownUntil = 0;
+// Fourth lane (Amazon Quick, src/orcha/quick-lane.js) — used only by QUICK_MODES.
+let _quickBusy = 0;
+let _quickDownUntil = 0;
 const LANE_COOLDOWN_MS = 60000; // how long a lane stays "down" after a failure
 
 function _laneHealthy(lane) {
   const now = Date.now();
   if (lane === 'aki') return now >= _akiDownUntil;
+  if (lane === 'quick') return now >= _quickDownUntil;
   return lane === 'orcha' ? now >= _orchaDownUntil : now >= _claudeDownUntil;
 }
 function _markLaneDown(lane) {
   const until = Date.now() + LANE_COOLDOWN_MS;
   if (lane === 'aki') { _akiDownUntil = until; _akiLane.markState('down'); }
+  else if (lane === 'quick') { _quickDownUntil = until; _quickLane.markState('down'); }
   else if (lane === 'orcha') _orchaDownUntil = until; else _claudeDownUntil = until;
   logger.warn('[balanced] lane "' + lane + '" marked down for ' + (LANE_COOLDOWN_MS / 1000) + 's');
 }
 function _markLaneHealthy(lane) {
   if (lane === 'aki') { _akiDownUntil = 0; _akiLane.markState('up'); return; }
+  if (lane === 'quick') { _quickDownUntil = 0; _quickLane.markState('up'); return; }
   if (lane === 'orcha') _orchaDownUntil = 0; else _claudeDownUntil = 0;
 }
 
-function _laneBusy(lane) { return lane === 'aki' ? _akiBusy : (lane === 'orcha' ? _orchaBusy : _claudeBusy); }
+function _laneBusy(lane) {
+  if (lane === 'aki') return _akiBusy;
+  if (lane === 'quick') return _quickBusy;
+  if (lane === 'orcha') return _orchaBusy;
+  return _claudeBusy;
+}
 
 // N-lane start pick: least-busy healthy lane of `set` (Aki also needs its
-// binary); ties go to the earliest lane in `set`; none healthy -> set[0].
+// binary, Quick needs to be available); ties go to the earliest lane in `set`;
+// none eligible -> set[0].
 function _pickLaneN(set) {
   let best = null;
   for (const l of set) {
-    const ok = _laneHealthy(l) && (l !== 'aki' || _akiLane.available());
+    const ok = _laneHealthy(l) && (l !== 'aki' || _akiLane.available()) && (l !== 'quick' || _quickLane.available());
     if (!ok) continue;
     if (best === null || _laneBusy(l) < _laneBusy(best)) best = l;
   }
@@ -415,7 +456,20 @@ function queueStats() {
     flags: { priorities: gw.priorities, abortOnTimeout: gw.abortOnTimeout, dedupe: gw.dedupe, routerDecides: gw.routerDecides },
     claudePool: _claudePoolStats(),
     akiLane: _akiLaneStats(),
+    quickLane: _quickLaneStats(),
   };
+}
+
+function _quickLaneStats() {
+  const f = _quick();
+  const st = _quickLane.stats();
+  // Same shape rule as akiLane: `active` = "a Quick mode is in use", running count = `busy`.
+  return Object.assign({}, st, {
+    busy: st.active,
+    enabled: !!f.enabled,
+    active: QUICK_MODES.has(_aiPreference) && !!f.enabled,
+    allowUntrusted: f.allowUntrusted === true,
+  });
 }
 
 function _akiLaneStats() {
@@ -621,7 +675,14 @@ async function _runCascade(prompt, ctx) {
     // ai.aki.allowUntrusted === true (_runIsolatedSet); otherwise unchanged.
     // opts.preferAki (Fleet DBR): Aki first in any mode, still gated on
     // ai.aki.enabled + allowUntrusted consent (_akiPreferAllowed).
-    if (opts.isolated === true && (_akiIsolatedAllowed() || (opts.preferAki === true && _akiPreferAllowed()))) return await _runIsolatedSet(prompt, ctx, opts.preferAki === true ? 'aki' : _aiPreference);
+    // Quick joins only with Quick consent (ai.quick.enabled + allowUntrusted)
+    // and a Quick mode or opts.preferQuick (_runIsolatedQuickSet). Ordered
+    // steps; for the 8 legacy modes they reduce to the original condition.
+    if (opts.isolated === true && opts.preferAki === true && _akiPreferAllowed()) return await _runIsolatedSet(prompt, ctx, 'aki');
+    if (opts.isolated === true && ((opts.preferQuick === true && _quickPreferAllowed()) || _quickIsolatedAllowed())) {
+      return await _runIsolatedQuickSet(prompt, ctx, opts.preferQuick === true ? 'quick' : _aiPreference);
+    }
+    if (opts.isolated === true && _akiIsolatedAllowed()) return await _runIsolatedSet(prompt, ctx, _aiPreference);
     if (opts.isolated === true) {
       const t = await _tryClaudeCode(prompt, { ..._ccOpts(ctx), isolated: true });
       rec.via = 'claude-code/isolated';
@@ -635,8 +696,9 @@ async function _runCascade(prompt, ctx) {
       if (routed) return routed;
     }
 
-    // Aki modes: N-lane router (balanced3 / aki / aki-orcha / aki-claude).
-    if (AKI_MODES.has(_aiPreference)) return await _runLaneSet(prompt, ctx, _aiPreference);
+    // N-lane router: Aki modes (balanced3 / aki / aki-orcha / aki-claude) and
+    // Quick modes (quick / quick-orcha / quick-claude / balanced-all).
+    if (Object.prototype.hasOwnProperty.call(MODE_LANES, _aiPreference)) return await _runLaneSet(prompt, ctx, _aiPreference);
 
     // Preference: 'claude' -- skip Orcha entirely, go straight to Claude Code
     if (_aiPreference === 'claude') {
@@ -827,13 +889,57 @@ const MODE_LANES = Object.freeze({
   aki: ['aki'],
   'aki-orcha': ['aki', 'orcha'],
   'aki-claude': ['aki', 'claude'],
+  quick: ['quick'],
+  'quick-orcha': ['quick', 'orcha'],
+  'quick-claude': ['quick', 'claude'],
+  'balanced-all': ['orcha', 'claude', 'aki', 'quick'],
 });
 const SAFETY_NET = Object.freeze({
   balanced3: [],
   aki: [],
   'aki-orcha': ['claude'],
   'aki-claude': ['orcha'],
+  quick: ['orcha', 'claude'],
+  'quick-orcha': ['claude'],
+  'quick-claude': ['orcha'],
+  'balanced-all': [],
 });
+
+// Non-isolated callers whose prompts carry email content or messages written by other people.
+// Compared against ctx.source (already normalized by _normSource). Exact match only.
+// Pinned by tests/quick-source-policy.test.js.
+const QUICK_UNTRUSTED_SOURCES = Object.freeze(new Set([
+  'reason:email-triage',   // src/scrapers/email_triage.js -> reason() label 'email-triage': inbox bodies
+  'email_actions',         // src/scrapers/email_actions.js, src/ipc/email-triage.js: email reply drafting
+  'slack_dm_legacy',       // src/scrapers/slack_dm_autoreply.js: incoming DMs + link/file context
+  'slack_channel_draft',   // src/scrapers/slack_channel_watch.js: channel messages
+  'slack_chime_in_gate',   //   "    (message text appended to the gate prompt)
+  'slack_directed_gate',   //   "
+  'ready_pickup_reply',    // src/scrapers/ready_pickup_notify.js: carrierReplyText
+  'fas_agent',             // src/orcha/fas/agent.js: one incoming Slack message (marked UNTRUSTED in its prompt)
+  'fas_shadow',            //   " shadow comparison of the same input
+]));
+function _quickSourceAllowed(ctx) {
+  return !QUICK_UNTRUSTED_SOURCES.has(ctx.source) || _quick().allowUntrusted === true;
+}
+
+// Lane failures that never mark the lane down (caller-side or not-ready codes).
+const NO_DOWN_CODES = new Set(['AKI_PROMPT_TOO_LONG', 'QUICK_PROMPT_TOO_LONG', 'QUICK_EMPTY_PROMPT',
+  'QUICK_RESPONSE_CAP', 'QUICK_NOT_CONFIGURED', 'QUICK_NEEDS_CONNECT', 'QUICK_WARMING',
+  'QUICK_CONNECTING', 'QUICK_COOLDOWN', 'QUICK_DEMUX_LOST', 'QUICK_NO_ELECTRON',
+  'QUICK_UNTRUSTED_SOURCE']);
+
+function _quickAsk(prompt, ctx, o) {
+  const f = _quick();
+  _quickLane.configure({ concurrency: f.concurrency, timeoutMs: f.timeoutMs, agentId: f.agentId,
+    privateMode: f.privateMode, chatUrl: f.chatUrl });
+  return _quickLane.ask(prompt, {
+    signal: ctx.signal,
+    requestId: ctx.requestId,
+    rank: ctx.gw.priorities ? _CQ_RANK[ctx.prio] : null,
+    isolated: !!(o && o.isolated),
+  });
+}
 
 function _akiAsk(prompt, ctx, o) {
   o = o || {};
@@ -850,6 +956,7 @@ function _akiAsk(prompt, ctx, o) {
 
 function _setBusy(lane, d) {
   if (lane === 'aki') _akiBusy += d;
+  else if (lane === 'quick') _quickBusy += d;
   else if (lane === 'orcha') _orchaBusy += d;
   else _claudeBusy += d;
 }
@@ -862,15 +969,35 @@ async function _runLaneSet(prompt, ctx, mode) {
     logger.info('[' + requestId + '] preference=aki but Aki lane disabled — using the auto cascade');
     return await _orchaCascade(prompt, ctx);
   }
-  const set = MODE_LANES[mode].filter((l) => l !== 'aki' || akiOn);
-  const start = _pickLaneN(set);
-  const order = [start].concat(set.filter((l) => l !== start));
-  for (const l of SAFETY_NET[mode]) if (!order.includes(l)) order.push(l);
+  const quickOn = !!_quick().enabled;
+  // Kill switch: 'quick' alone with Quick disabled runs the auto cascade.
+  if (mode === 'quick' && !quickOn) {
+    logger.info('[' + requestId + '] preference=quick but Quick lane disabled — using the auto cascade');
+    return await _orchaCascade(prompt, ctx);
+  }
+  // Untrusted source (email bodies, other people's messages) without Quick consent:
+  // Quick is removed from the set, so it is never the start lane and never runs.
+  const skipQuick = quickOn && MODE_LANES[mode].includes('quick') && !_quickSourceAllowed(ctx);
+  const set = MODE_LANES[mode].filter((l) => (l !== 'aki' || akiOn) && (l !== 'quick' || (quickOn && !skipQuick)));
+  let start;
+  let order;
+  if (!set.length) {
+    order = SAFETY_NET[mode].slice();
+    start = order[0];
+  } else {
+    start = _pickLaneN(set);
+    order = [start].concat(set.filter((l) => l !== start));
+    for (const l of SAFETY_NET[mode]) if (!order.includes(l)) order.push(l);
+  }
   rec.routedLane = start;
   logger.info('[' + requestId + '] ' + mode + ' -> lanes ' + order.join(' > ') +
-    ' (orchaBusy=' + _orchaBusy + ' claudeBusy=' + _claudeBusy + ' akiBusy=' + _akiBusy + ')');
+    ' (orchaBusy=' + _orchaBusy + ' claudeBusy=' + _claudeBusy + ' akiBusy=' + _akiBusy + ' quickBusy=' + _quickBusy + ')');
 
   let lastErr = null;
+  if (skipQuick) {
+    lastErr = Object.assign(new Error('quick skipped (untrusted source)'), { code: 'QUICK_UNTRUSTED_SOURCE' });
+    logger.info('[' + requestId + '] ' + mode + '/quick skipped (untrusted source) — next lane ' + (order[0] || 'none'));
+  }
   for (let i = 0; i < order.length; i++) {
     const lane = order[i];
     if (lane === 'aki' && !_akiLane.available()) {
@@ -879,11 +1006,28 @@ async function _runLaneSet(prompt, ctx, mode) {
       logger.warn('[' + requestId + '] ' + mode + '/aki skipped (aki not found) — next lane ' + (order[i + 1] || 'none'));
       continue;
     }
+    if (lane === 'quick') {
+      // Not configured / needs Connect / Connect running / warming / auth: skip
+      // without touching lane health. Cooling down: skip while another lane follows.
+      if (!_quickLane.available()) {
+        const code = _quickLane.availabilityCode() || 'QUICK_WARMING';
+        lastErr = Object.assign(new Error('quick unavailable'), { code });
+        logger.info('[' + requestId + '] ' + mode + '/quick skipped (' + code + ') — next lane ' + (order[i + 1] || 'none'));
+        continue;
+      }
+      if (!_laneHealthy('quick') && i < order.length - 1) {
+        lastErr = Object.assign(new Error('quick cooling down'), { code: 'QUICK_COOLDOWN' });
+        logger.info('[' + requestId + '] ' + mode + '/quick skipped (cooldown) — next lane ' + (order[i + 1] || 'none'));
+        continue;
+      }
+    }
     _setBusy(lane, 1);
     try {
       let text;
       if (lane === 'aki') {
         text = await _akiAsk(prompt, ctx, { onTooLong: (mode === 'aki' && set.length === 1) ? 'truncate' : 'reject' });
+      } else if (lane === 'quick') {
+        text = await _quickAsk(prompt, ctx, { isolated: false });
       } else if (lane === 'claude') {
         text = await _tryClaudeCode(prompt, _ccOpts(ctx));
         if (!text) throw new Error('claude-code empty');
@@ -893,9 +1037,9 @@ async function _runLaneSet(prompt, ctx, mode) {
       if (lane !== 'orcha') {
         _markLaneHealthy(lane);
         _lastHealthy = Date.now(); _lastError = null;
-        _status = lane === 'aki' ? 'connected-aki' : 'connected-claude';
+        _status = lane === 'aki' ? 'connected-aki' : lane === 'quick' ? 'connected-quick' : 'connected-claude';
         _saveStatus();
-        rec.via = lane === 'aki' ? 'aki' : 'claude-code';
+        rec.via = lane === 'aki' ? 'aki' : lane === 'quick' ? 'quick' : 'claude-code';
       }
       rec.routedLane = start;
       logger.info('[' + requestId + '] OK via ' + mode + '/' + lane + ' (' + String(text).length + ' chars)');
@@ -904,7 +1048,7 @@ async function _runLaneSet(prompt, ctx, mode) {
       if (signal && signal.aborted) throw e;
       lastErr = e;
       const code = (e && e.code) || '';
-      if (code !== 'AKI_PROMPT_TOO_LONG' && lane !== 'orcha') _markLaneDown(lane); // the cascade marks Orcha itself
+      if (!NO_DOWN_CODES.has(code) && lane !== 'orcha') _markLaneDown(lane); // the cascade marks Orcha itself
       const next = order[i + 1] || 'none';
       logger.warn('[' + requestId + '] ' + mode + '/' + lane + ' failed (' + (code || (e && e.message) || 'error') + ') — next lane ' + next);
     } finally {
@@ -952,6 +1096,68 @@ async function _runIsolatedSet(prompt, ctx, mode) {
   let lastErr = null;
   for (const lane of order) {
     try {
+      if (lane === 'aki') {
+        const t = await _akiAsk(prompt, ctx, { isolated: true, onTooLong: 'reject' });
+        rec.via = 'aki/isolated';
+        return t;
+      }
+      const t = await _tryClaudeCode(prompt, { ..._ccOpts(ctx), isolated: true });
+      rec.via = 'claude-code/isolated';
+      return t;
+    } catch (e) {
+      if (signal && signal.aborted) throw e;
+      lastErr = e;
+      logger.warn('[' + ctx.requestId + '] isolated ' + lane + ' failed (' + ((e && e.code) || 'error') + ')');
+    }
+  }
+  throw lastErr;
+}
+
+// Quick consent for isolated content: a Quick mode + ai.quick.enabled + allowUntrusted.
+function _quickIsolatedAllowed() {
+  if (!QUICK_MODES.has(_aiPreference)) return false;
+  const f = _quick();
+  return !!f.enabled && f.allowUntrusted === true;
+}
+
+// opts.preferQuick callers: same consent gate, independent of _aiPreference.
+function _quickPreferAllowed() {
+  const f = _quick();
+  return !!f.enabled && f.allowUntrusted === true;
+}
+
+// Quick, Aki (balanced-all with Aki consent only) and/or the tool-less Claude
+// worker. Never fleet-brain, WS, Orcha or Bedrock; no lane-health mutation;
+// failures are logged as code only.
+async function _runIsolatedQuickSet(prompt, ctx, mode) {
+  const { signal, rec } = ctx;
+  const quickOk = _quickLane.available() && _laneHealthy('quick');
+  const akiOk = mode === 'balanced-all' && _akiIsolatedAllowed() && _akiLane.available();
+  let claudeOk = false;
+  try { claudeOk = !!_claudeBinExists(); } catch (_) { claudeOk = false; }
+  const ps = _claudePoolStats();
+  const isoLoad = ps.busy + ps.queued;
+  const quickLoad = _quickLane.load();
+  let order;
+  if (mode === 'quick-claude') {
+    order = quickLoad <= isoLoad ? ['quick', 'claude-iso'] : ['claude-iso', 'quick'];
+  } else if (mode === 'balanced-all') {
+    // Ascending load; ties claude-iso, then aki, then quick (stable sort keeps this order).
+    const loads = { 'claude-iso': isoLoad, aki: _akiLane.load(), quick: quickLoad };
+    order = ['claude-iso', 'aki', 'quick'].sort((a, b) => loads[a] - loads[b]);
+  } else {
+    order = ['quick', 'claude-iso'];
+  }
+  order = order.filter((l) => (l === 'quick' ? quickOk : l === 'aki' ? akiOk : claudeOk));
+  if (!order.length) order = ['claude-iso']; // nothing available: same error as today's isolated lane
+  let lastErr = null;
+  for (const lane of order) {
+    try {
+      if (lane === 'quick') {
+        const t = await _quickAsk(prompt, ctx, { isolated: true });
+        rec.via = 'quick/isolated';
+        return t;
+      }
       if (lane === 'aki') {
         const t = await _akiAsk(prompt, ctx, { isolated: true, onTooLong: 'reject' });
         rec.via = 'aki/isolated';
@@ -1722,8 +1928,14 @@ function getStatus() {
     model: MODEL_ID,
     region: REGION,
     preference: _aiPreference,
-    backends: { orcha: orchaUp, claude: claudeUp, aki: _akiBackendUp() },
+    backends: { orcha: orchaUp, claude: claudeUp, aki: _akiBackendUp(), quick: _quickBackendUp() },
   };
+}
+
+function _quickBackendUp() {
+  try {
+    return !!(_quick().enabled && QUICK_MODES.has(_aiPreference) && _quickLane.available() && _laneHealthy('quick'));
+  } catch (_) { return false; }
 }
 
 function _akiBackendUp() {
@@ -1847,9 +2059,13 @@ function detectClaudeModel() {
     .catch(e => ({ ok: false, error: e.message }));
 }
 
-function setPreference(pref) {
+// opts.init === true (module-init load only): no Quick side effects, because
+// the app is not ready yet; the startup warm comes from src/app.js.
+function setPreference(pref, opts) {
   _aiPreference = VALID_PREFERENCES.includes(pref) ? pref : 'auto';
   logger.info('AI preference set to: ' + _aiPreference);
+  if (opts && opts.init === true) return;
+  if (QUICK_MODES.has(_aiPreference)) warmQuick(); else _quickLane.idleCheck();
 }
 function getPreference() { return _aiPreference; }
 
@@ -1877,13 +2093,87 @@ function testAki() {
     .catch(e  => ({ ok: false, error: (e && (e.code || e.message)) || 'error' }));
 }
 
+// ── QUICK LANE API (Settings buttons, Fleet Chat routing, app.js warm/quit) ──
+function isQuickMode() { return QUICK_MODES.has(_aiPreference); }
+
+// testQuick() — direct health check of the Quick lane. Waits for a cold window
+// (lane.test bypasses the warming check); opens nothing while Connect runs.
+function testQuick() {
+  let configured = false;
+  try { configured = !!_quickLane.stats().configured; } catch (_) { configured = false; }
+  if (!configured) return Promise.resolve({ ok: false, error: _quickLane.availabilityCode() || 'QUICK_NOT_CONFIGURED' });
+  return Promise.resolve()
+    .then(() => _quickLane.test('Reply with exactly PONG', { timeoutMs: 90000 }))
+    .then((text) => { _markLaneHealthy('quick'); return { ok: true, response: String(text).trim().slice(0, 80) }; })
+    .catch((e) => ({ ok: false, error: (e && e.code) || 'error' }));
+}
+
+// connectQuick() — Connect with the flags production will send (probe parity).
+async function connectQuick() {
+  const f = _quick();
+  let r;
+  try {
+    r = await _quickLane.connect({ privateMode: f.privateMode, agentId: f.agentId, chatUrl: f.chatUrl });
+  } catch (e) {
+    return { ok: false, code: (e && e.code) || 'error' };
+  }
+  if (r && r.ok === true) {
+    _markLaneHealthy('quick');
+    if (QUICK_MODES.has(_aiPreference)) warmQuick();
+    return { ok: true };
+  }
+  return { ok: false, code: (r && r.code) || 'error' };
+}
+
+async function forgetQuick() {
+  try { return await _quickLane.forget(); } catch (e) { return { ok: false, code: (e && e.code) || 'error' }; }
+}
+
+// quickStatus() — booleans, a date string and enums only; never template values.
+function quickStatus() {
+  const f = _quick();
+  const st = _quickLane.stats();
+  let ti = null;
+  try { ti = typeof _quickLane.templateInfo === 'function' ? _quickLane.templateInfo() : null; } catch (_) { ti = null; }
+  const pw = ti && ti.probedWith ? ti.probedWith : null;
+  const reconnectSuggested = !!(pw && (pw.privateMode !== !!f.privateMode || pw.agentSet !== (f.agentId !== '')));
+  return {
+    configured: !!st.configured,
+    capturedAt: ti && typeof ti.capturedAt === 'string' ? ti.capturedAt : null,
+    state: st.state,
+    threadMode: st.threadMode,
+    privateMode: st.privateMode,
+    webSearch: st.webSearch,
+    actions: st.actions,
+    agentId: st.agentId,
+    demux: st.demux,
+    reconnectSuggested,
+  };
+}
+
+// quickRoutable() — sync; opens no window, decrypts nothing. Fleet Chat branches on it.
+function quickRoutable() {
+  if (!QUICK_MODES.has(_aiPreference) || !_quick().enabled) return false;
+  try { return !!_quickLane.stats().configured; } catch (_) { return false; }
+}
+
+function warmQuick() {
+  if (QUICK_MODES.has(_aiPreference) && _quick().enabled) {
+    try { const p = _quickLane.warm(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) { /* ignore */ }
+  }
+}
+
+function shutdownQuick() {
+  try { _quickLane.close(); } catch (_) { /* ignore */ }
+}
+
 
 // Load saved AI preference from orchaConfig on startup
 (function _loadSavedPreference() {
   try {
     if (fs.existsSync(P.orchaConfig)) {
       const cfg = JSON.parse(fs.readFileSync(P.orchaConfig, 'utf8'));
-      if (cfg && cfg.aiPreference) setPreference(cfg.aiPreference);
+      if (cfg && cfg.aiPreference) setPreference(cfg.aiPreference, { init: true });
       if (cfg && typeof cfg.orchaAgentId === 'string' && cfg.orchaAgentId.trim()) setAgent(cfg.orchaAgentId);
       if (cfg && cfg.claudePoolSize > 0) setClaudePoolSize(cfg.claudePoolSize);
       if (cfg && cfg.claudeTimeoutMs > 0) CLAUDE_TIMEOUT_MS = cfg.claudeTimeoutMs;
@@ -2043,6 +2333,8 @@ const __test__ = {
     _orchaDownUntil = 0; _claudeDownUntil = 0; _orchaBusy = 0; _claudeBusy = 0;
     _akiDownUntil = 0; _akiBusy = 0;
     _akiLane.reset();
+    _quickDownUntil = 0; _quickBusy = 0;
+    _quickLane.reset();
     return leaked;
   },
   // Aki lane seams: flags override (null = settings/env) and fake lane deps
@@ -2054,27 +2346,41 @@ const __test__ = {
   },
   setAkiLaneDeps(deps) { _akiLane = createAkiLane(deps || undefined); },
   akiLane: () => _akiLane,
+  // Quick lane seams, same contract as the Aki ones. setQuickLaneDeps(null)
+  // restores the real lane (real keepWarm unless deps supply one).
+  setQuickFlags(obj) {
+    _quickOverride = obj ? Object.freeze(Object.assign({}, perfFlags.QUICK_DEFAULTS, obj)) : null;
+    _quickCache = null; _quickCacheAt = 0; _quickCacheGen = -1;
+  },
+  setQuickLaneDeps(deps) { _quickLane = createQuickLane(Object.assign({ keepWarm: _quickKeepWarm }, deps || {})); },
+  quickLane: () => _quickLane,
+  QUICK_UNTRUSTED_SOURCES,
+  SOURCE_PRIORITY,
   pickLaneN: (set) => _pickLaneN(set),
   pickLane: () => _pickLane(),
   markLaneDown: (l) => _markLaneDown(l),
   laneState() {
     return {
-      orchaBusy: _orchaBusy, claudeBusy: _claudeBusy, akiBusy: _akiBusy,
-      downUntil: { orcha: _orchaDownUntil, claude: _claudeDownUntil, aki: _akiDownUntil },
+      orchaBusy: _orchaBusy, claudeBusy: _claudeBusy, akiBusy: _akiBusy, quickBusy: _quickBusy,
+      downUntil: { orcha: _orchaDownUntil, claude: _claudeDownUntil, aki: _akiDownUntil, quick: _quickDownUntil },
     };
   },
   setLaneBusy(lane, n) {
-    if (lane === 'aki') _akiBusy = n; else if (lane === 'orcha') _orchaBusy = n; else _claudeBusy = n;
+    if (lane === 'aki') _akiBusy = n;
+    else if (lane === 'quick') _quickBusy = n;
+    else if (lane === 'orcha') _orchaBusy = n;
+    else _claudeBusy = n;
   },
 };
 
 // True when an isolated lane can run: the tool-less Claude worker (claude
 // binary exists) or, only when allowed (Aki mode + ai.aki.enabled +
-// ai.aki.allowUntrusted), Aki. Just Me / email-intel check this before
-// building a content prompt.
+// ai.aki.allowUntrusted), Aki; or, only when allowed (Quick mode +
+// ai.quick.enabled + ai.quick.allowUntrusted), Quick. Just Me / email-intel
+// check this before building a content prompt.
 function isolatedLaneAvailable() {
   if (_claudeBinExists()) return true;
-  return _akiIsolatedAllowed() && _akiLane.available();
+  return (_akiIsolatedAllowed() && _akiLane.available()) || (_quickIsolatedAllowed() && _quickLane.available());
 }
 
-module.exports = { ask, askWithTimeout, isolatedLaneAvailable, runWithTimeout, runInSlot, queueStats, healthCheck, getStatus, runMwinit, refreshCredentials, setPreference, getPreference, setAgent, getAgent, setClaudePoolSize, getClaudePoolSize, setClaudeTimeout, setClaudeModel, getClaudeModel, detectClaudeModel, testClaude, testAki, listAgents, VALID_PREFERENCES, __test__ };
+module.exports = { ask, askWithTimeout, isolatedLaneAvailable, runWithTimeout, runInSlot, queueStats, healthCheck, getStatus, runMwinit, refreshCredentials, setPreference, getPreference, setAgent, getAgent, setClaudePoolSize, getClaudePoolSize, setClaudeTimeout, setClaudeModel, getClaudeModel, detectClaudeModel, testClaude, testAki, testQuick, connectQuick, forgetQuick, quickStatus, quickRoutable, warmQuick, shutdownQuick, isQuickMode, listAgents, VALID_PREFERENCES, __test__ };

@@ -25,6 +25,9 @@ process.env.FLEET_AI_CARRIER_INTEL = '0';
 // Aki lane forced OFF so legacy suites can never reach Aki (its settings default is ON).
 // Aki tests use relay.__test__.setAkiFlags or pass an explicit env to resolveAiAkiFlags.
 process.env.FLEET_AI_AKI = '0';
+// Amazon Quick lane forced OFF so legacy suites can never reach Quick (its settings default is ON).
+// Quick tests use relay.__test__.setQuickFlags or pass an explicit env to resolveAiQuickFlags.
+process.env.FLEET_AI_QUICK = '0';
 // Auth propagation forced OFF so legacy suites run the flag-off parity path.
 // Flag-on tests use auth-report._setEnabledForTest / supervisor _setDeps({ propagation }).
 process.env.FLEET_AUTH_PROPAGATION = '0';

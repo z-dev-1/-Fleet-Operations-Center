@@ -184,6 +184,50 @@ describe('perf flags', () => {
       expect(loadAiAki({ load: () => { throw new Error('boom'); }, env: {} })).toEqual({ ...AKI_DEFAULTS });
     });
   });
+  describe('ai.quick flags (AC18)', () => {
+    const { resolveAiQuickFlags, loadAiQuick, QUICK_DEFAULTS } = require('../src/config/perf-flags');
+    const q = (o) => ({ ai: { quick: o } });
+    const URL_OK = 'https://us-east-1.quicksight.aws.amazon.com/sn/account/amazonbi/start/chat?sso_login=true';
+    it('defaults', () => {
+      expect(resolveAiQuickFlags({}, {})).toEqual({ enabled: true, allowUntrusted: false, concurrency: 2, timeoutMs: 120000, agentId: '', privateMode: true, chatUrl: '' });
+      expect(resolveAiQuickFlags(null, null)).toEqual({ ...QUICK_DEFAULTS });
+    });
+    it('enabled: only === false disables; FLEET_AI_QUICK overrides both ways', () => {
+      expect(resolveAiQuickFlags(q({ enabled: false }), {}).enabled).toBe(false);
+      for (const v of [true, 'false', 0, null]) expect(resolveAiQuickFlags(q({ enabled: v }), {}).enabled).toBe(true);
+      expect(resolveAiQuickFlags({}, { FLEET_AI_QUICK: '0' }).enabled).toBe(false);
+      expect(resolveAiQuickFlags(q({ enabled: false }), { FLEET_AI_QUICK: '1' }).enabled).toBe(true);
+      expect(resolveAiQuickFlags(q({ enabled: false }), { FLEET_AI_QUICK: 'yes' }).enabled).toBe(false);
+    });
+    it('allowUntrusted only on === true; privateMode only off on === false', () => {
+      expect(resolveAiQuickFlags(q({ allowUntrusted: true }), {}).allowUntrusted).toBe(true);
+      for (const v of ['true', 1, {}, null]) expect(resolveAiQuickFlags(q({ allowUntrusted: v }), {}).allowUntrusted).toBe(false);
+      expect(resolveAiQuickFlags(q({ privateMode: false }), {}).privateMode).toBe(false);
+      for (const v of ['false', 0, null]) expect(resolveAiQuickFlags(q({ privateMode: v }), {}).privateMode).toBe(true);
+    });
+    it('concurrency 1..2 and timeoutMs 10000..600000 integers, else defaults', () => {
+      expect(resolveAiQuickFlags(q({ concurrency: 1, timeoutMs: 10000 }), {})).toMatchObject({ concurrency: 1, timeoutMs: 10000 });
+      expect(resolveAiQuickFlags(q({ concurrency: 2, timeoutMs: 600000 }), {})).toMatchObject({ concurrency: 2, timeoutMs: 600000 });
+      for (const bad of [0, 3, 1.5, '1', -1, null]) expect(resolveAiQuickFlags(q({ concurrency: bad }), {}).concurrency).toBe(2);
+      for (const bad of [9999, 600001, 30000.5, '60000', null]) expect(resolveAiQuickFlags(q({ timeoutMs: bad }), {}).timeoutMs).toBe(120000);
+    });
+    it('agentId validated, invalid -> \'\'', () => {
+      expect(resolveAiQuickFlags(q({ agentId: 'fleet-agent/v1:2' }), {}).agentId).toBe('fleet-agent/v1:2');
+      for (const bad of ['-x', 'a b', 'a'.repeat(101), 'x;rm', 5, null]) expect(resolveAiQuickFlags(q({ agentId: bad }), {}).agentId).toBe('');
+    });
+    it('chatUrl: https QuickSight host, <= 500 chars, else \'\'', () => {
+      expect(resolveAiQuickFlags(q({ chatUrl: URL_OK }), {}).chatUrl).toBe(URL_OK);
+      for (const bad of ['http://us-east-1.quicksight.aws.amazon.com/x', 'https://quicksight.aws.amazon.com/x',
+        'https://evil.example/', 'https://us-east-1.quicksight.aws.amazon.com.evil.example/', 'not a url',
+        'https://us-east-1.quicksight.aws.amazon.com/' + 'a'.repeat(500), 42, null]) {
+        expect(resolveAiQuickFlags(q({ chatUrl: bad }), {}).chatUrl).toBe('');
+      }
+    });
+    it('loadAiQuick uses the injected loader and survives a throwing one', () => {
+      expect(loadAiQuick({ load: () => q({ concurrency: 1 }), env: {} }).concurrency).toBe(1);
+      expect(loadAiQuick({ load: () => { throw new Error('boom'); }, env: {} })).toEqual({ ...QUICK_DEFAULTS });
+    });
+  });
   it('telemetryRollup is a registered store key (save does not throw, round-trips)', () => {
     const doc = { version: 1, rollups: [{ at: 1 }] };
     expect(() => store.save('telemetryRollup', doc)).not.toThrow();

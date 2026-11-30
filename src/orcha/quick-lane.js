@@ -489,9 +489,17 @@ function createQuickLane(deps = {}) {
     try { transport.close(); } catch { /* ignore */ }
   }
 
+  /** Template metadata for relay.quickStatus(): capturedAt and probedWith only (no values). */
+  function templateInfo() {
+    let ti = null;
+    try { ti = _t().templateInfo(); } catch { ti = null; }
+    if (!ti) return null;
+    return { capturedAt: typeof ti.capturedAt === 'string' ? ti.capturedAt : null, probedWith: ti.probedWith || null };
+  }
+
   return {
     ask, test, configure, available, availabilityCode, load, stats, markState, reset,
-    reloadTemplate, connect, forget, close, warm, idleCheck,
+    reloadTemplate, connect, forget, close, warm, idleCheck, templateInfo,
   };
 }
 

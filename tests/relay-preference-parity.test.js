@@ -19,20 +19,40 @@ const fleetBrain = require('../src/orcha/fleet-brain');
 const { flush, makeFakeProc, baseRelaySetup, installFakeFleetBrain, GW_OFF } = require('./helpers/ai-gateway-fakes.cjs');
 const T = relay.__test__;
 
-let ccProcs, akiSpawns, fbCalls;
+let ccProcs, akiSpawns, akiProcs, fbCalls, quickT;
+// Ready, configured fake Quick transport with Quick enabled + allowUntrusted:
+// legacy modes must still never call its ask or warm (AC2).
+function fakeQuickTransport() {
+  const st = { env: 'electron', window: 'ready', ready: true, connecting: false, socket: 'open', demux: true, activeAsks: 0 };
+  return {
+    state: () => ({ ...st }), hasTemplate: () => true, ready: () => true,
+    warm: vi.fn(async () => {}), ask: vi.fn(async () => ({ text: 'quick', segments: 1 })),
+    cancel: vi.fn(), configure: vi.fn(), idleCheck: vi.fn(), reloadTemplate: vi.fn(async () => {}),
+    templateInfo: () => null, connect: vi.fn(), forget: vi.fn(), close: vi.fn(),
+  };
+}
 function setup() {
   baseRelaySetup(relay);
   T.setGatewayFlags(GW_OFF);
   ccProcs = [];
   akiSpawns = [];
+  akiProcs = [];
   T.setClaudeBinExists(() => true);
   T.setSpawn(() => { const p = makeFakeProc(vi); ccProcs.push(p); return p; });
   T.setAkiFlags({ enabled: true, allowUntrusted: true });
+  quickT = fakeQuickTransport();
+  T.setQuickFlags({ enabled: true, allowUntrusted: true });
+  T.setQuickLaneDeps({ transportFactory: () => quickT, logger: { info() {}, warn() {} } });
   T.setAkiLaneDeps({
     spawn: (bin, args) => {
       akiSpawns.push(args);
       const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.pid = 1; p.kill = () => {};
       p.stdin = new PassThrough(); p.stdin.resume();
+      p.reply = (text) => {
+        p.stdout.emit('data', Buffer.from([JSON.stringify({ type: 'text_delta', content: text }), JSON.stringify({ type: 'done' })].join('\n') + '\n'));
+        p.emit('close', 0);
+      };
+      akiProcs.push(p);
       return p;
     },
     killTree: () => {}, resolveBin: () => 'C:\\fake\\Aki\\Aki.exe', mkdirSync: () => {}, tmpdir: () => os.tmpdir(),
@@ -51,17 +71,20 @@ beforeEach(() => { setup(); });
 afterEach(() => {
   T.setAkiFlags(null);
   T.setAkiLaneDeps(null);
+  T.setQuickFlags(null);
   T.setGatewayFlags(null);
   T.reset();
   relay.setPreference('auto');
+  T.setQuickLaneDeps(null);
   fleetBrain.__test__.reset();
   fleetBrain.setLocalAskFn((p, o) => T.localAskFn(p, o));
   vi.restoreAllMocks();
 });
 
 describe('setPreference / VALID_PREFERENCES', () => {
-  it('exports the 8 preferences and maps unknown values to auto', () => {
-    expect(relay.VALID_PREFERENCES).toEqual(['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude']);
+  it('exports the 12 preferences and maps unknown values to auto', () => {
+    expect(relay.VALID_PREFERENCES).toEqual(['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude',
+      'quick', 'quick-orcha', 'quick-claude', 'balanced-all']);
     for (const p of relay.VALID_PREFERENCES) { relay.setPreference(p); expect(relay.getPreference()).toBe(p); }
     relay.setPreference('nope'); expect(relay.getPreference()).toBe('auto');
     relay.setPreference(undefined); expect(relay.getPreference()).toBe('auto');
@@ -211,4 +234,32 @@ describe('legacy modes never reach Aki (flags on, allowUntrusted on)', () => {
     T.setClaudeBinExists(() => true);
     expect(relay.isolatedLaneAvailable()).toBe(true);
   });
+});
+
+describe('legacy modes never reach Quick (AC2: Quick enabled, configured, ready, allowUntrusted on)', () => {
+  const LEGACY = ['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude'];
+  // Answer whichever transport the request started on.
+  function answer(before) {
+    if (fbCalls.length > before.fb) { fbCalls[fbCalls.length - 1].ok('fb'); return; }
+    if (ccProcs.length > before.cc) { ccProcs[ccProcs.length - 1].result('cc'); return; }
+    if (akiProcs.length > before.aki) { akiProcs[akiProcs.length - 1].reply('aki'); return; }
+    throw new Error('no transport started');
+  }
+  for (const pref of LEGACY) {
+    for (const isolated of [false, true]) {
+      it(pref + (isolated ? ' isolated' : '') + ': Quick ask and warm never called', async () => {
+        relay.setPreference(pref);
+        const before = { fb: fbCalls.length, cc: ccProcs.length, aki: akiProcs.length };
+        const r = ask('q', isolated ? { isolated: true } : {});
+        await flush();
+        answer(before);
+        await r.p;
+        expect(r.rec.via).not.toMatch(/quick/);
+        expect(quickT.ask).not.toHaveBeenCalled();
+        expect(quickT.warm).not.toHaveBeenCalled();
+        expect(relay.getStatus().backends.quick).toBe(false);
+        expect(relay.queueStats().quickLane.active).toBe(false);
+      });
+    }
+  }
 });

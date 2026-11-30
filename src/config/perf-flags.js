@@ -92,6 +92,17 @@
  *   settings.ai.aki.concurrency    integer 1..4 (default 2)
  *   settings.ai.aki.timeoutMs      integer 10000..600000 (default 120000)
  *
+ * Amazon Quick AI lane (enabled default ON; only used by the Quick preference
+ * modes; see resolveAiQuickFlags below):
+ *
+ *   settings.ai.quick.enabled        (!== false, default ON) / FLEET_AI_QUICK '0' | '1'
+ *   settings.ai.quick.allowUntrusted (=== true, default OFF) emails/attachments/links may go to Quick
+ *   settings.ai.quick.concurrency    integer 1..2 (default 2)
+ *   settings.ai.quick.timeoutMs      integer 10000..600000 (default 120000)
+ *   settings.ai.quick.agentId        validated name string, else '' (template's agent)
+ *   settings.ai.quick.privateMode    (!== false, default ON)
+ *   settings.ai.quick.chatUrl        '' or https://<x>.quicksight.aws.amazon.com/... (<= 500 chars)
+ *
  * Long Dwell "Preview, then write" SharePoint sheet (default OFF; see
  * resolveLongDwellSpFlags below; read on every IPC call, not memoized):
  *
@@ -753,6 +764,65 @@ function loadAiAki(deps = {}) {
   }
 }
 
+// ── Amazon Quick AI lane (enabled default ON) ────────────────────────────────
+//   settings.ai.quick.enabled         (!== false)            / FLEET_AI_QUICK '0'|'1' (env wins)
+//   settings.ai.quick.allowUntrusted  (=== true, default OFF)
+//   settings.ai.quick.concurrency     integer 1..2 (default 2)
+//   settings.ai.quick.timeoutMs       integer 10000..600000 (default 120000)
+//   settings.ai.quick.agentId         string matching AKI_NAME_RE, else '' (template's agent)
+//   settings.ai.quick.privateMode     (!== false, default ON)
+//   settings.ai.quick.chatUrl         '' or https URL on a *.quicksight.aws.amazon.com host, <= 500 chars
+// The lane is only used when a Quick preference mode is selected. Read by
+// relay.js through a cache. No new store key: 'settings' is registered.
+const QUICK_DEFAULTS = Object.freeze({
+  enabled: true, allowUntrusted: false, concurrency: 2, timeoutMs: 120000, agentId: '', privateMode: true, chatUrl: '',
+});
+const QUICK_CHAT_HOST_RE = /^[a-z0-9-]+\.quicksight\.aws\.amazon\.com$/i;
+let _quickAgentWarned = false;
+
+function _quickChatUrl(v) {
+  if (typeof v !== 'string' || v === '' || v.length > 500) return '';
+  try {
+    const u = new URL(v);
+    return u.protocol === 'https:' && QUICK_CHAT_HOST_RE.test(u.hostname) ? v : '';
+  } catch (_) { return ''; }
+}
+
+function resolveAiQuickFlags(settings, env) {
+  const q = _obj(_obj(_obj(settings).ai).quick);
+  const agentId = _akiName(q.agentId);
+  if (!agentId && q.agentId !== undefined && q.agentId !== '' && !_quickAgentWarned) {
+    _quickAgentWarned = true;
+    try { require('../utils/logger')('perf-flags').warn('[quick] invalid agentId (not logged)'); } catch (_) { /* ignore */ }
+  }
+  const flags = {
+    enabled: q.enabled !== false,
+    allowUntrusted: q.allowUntrusted === true,
+    concurrency: _intIn(q.concurrency, 1, 2, QUICK_DEFAULTS.concurrency),
+    timeoutMs: _intIn(q.timeoutMs, 10000, 600000, QUICK_DEFAULTS.timeoutMs),
+    agentId,
+    privateMode: q.privateMode !== false,
+    chatUrl: _quickChatUrl(q.chatUrl),
+  };
+  const e = _envBool(env, 'FLEET_AI_QUICK');
+  if (e !== null) flags.enabled = e;
+  return flags;
+}
+
+function loadAiQuick(deps = {}) {
+  try {
+    const env = deps.env || process.env;
+    let settings = {};
+    try {
+      const loadFn = deps.load || require('../store').load;
+      settings = loadFn('settings', {}) || {};
+    } catch (_) { settings = {}; }
+    return resolveAiQuickFlags(settings, env);
+  } catch (_) {
+    return resolveAiQuickFlags({}, {});
+  }
+}
+
 // ── Repair Intel history extras ──────────────────────────────────────────────
 //   settings.repairIntel.woSummaries    (=== true, default OFF)  / FLEET_REPAIR_INTEL_WO_SUMMARIES '0'|'1'
 //   settings.repairIntel.dealerBackfill (!== false, default ON)  / FLEET_REPAIR_INTEL_DEALER_BACKFILL '0'|'1'
@@ -991,6 +1061,7 @@ module.exports = {
   resolveDbrServerFilterFlags, loadDbrServerFilter, DBR_SERVER_FILTER_ENV,
   resolveWriteFlags, loadWrites,
   resolveAiAkiFlags, loadAiAki, AKI_DEFAULTS,
+  resolveAiQuickFlags, loadAiQuick, QUICK_DEFAULTS,
   resolveRepairIntelFlags, loadRepairIntel, REPAIR_INTEL_ENV,
   resolveLongDwellSpFlags, loadLongDwellSp, LONGDWELL_SP_ENV,
   resolveEmailIntelFlags, loadEmailIntel, EMAIL_INTEL_ENV, EMAIL_INTEL_API_ENV,
