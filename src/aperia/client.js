@@ -9,7 +9,8 @@
  * - Scoped reads (toggle "Aperia: fetch only my domiciles/operators", src/aperia/scope-pref.js, default
  *   ON): listIssues and buildIndex search each fleet domicile's account (accountId=) and each non-AZNG
  *   operator group (vehicleGroupId=) resolved by src/aperia/account-scope.js, merge, de-duplicate by
- *   vehicle id and keep the fleet's units. Unverified server filtering or a non-fatal error -> today's full
+ *   vehicle id and keep the fleet's units. Fleet units those searches miss: a per-unit /vehicles search
+ *   (account-scope.js), and only if that cannot be verified one full learning pull. Unverified server filtering or a non-fatal error -> today's full
  *   pull for that call, and the scope stays off until its next rebuild. The WebSocket alert path and
  *   getVehicle(id) are not scoped.
  * - Bulk / full-fleet tire pulls run a worker pool of C.CONCURRENCY.
@@ -104,6 +105,14 @@ function _scopeOn() {
   try { return _scopePref().load().enabled !== false; } catch (_) { return true; }
 }
 
+/** _unitParams() -> the per-unit search param try order (scope-pref "unitParams"; default C.UNIT_SEARCH_PARAMS). */
+function _unitParams() {
+  try {
+    const p = _scopePref();
+    return typeof p.unitParams === 'function' ? p.unitParams() : C.UNIT_SEARCH_PARAMS;
+  } catch (_) { return C.UNIT_SEARCH_PARAMS; }
+}
+
 /**
  * _pull(kind, q, {ctx, signal}, expectCount) -> _allPages result (+ verified when q is set).
  * q: null (today's unscoped path) | { accountId } | { vehicleGroupId }. A scoped response is verified only
@@ -139,6 +148,10 @@ async function _scopedPages(kind, ctx, signal) {
     pullAccounts: () => _allPages(C.accountsPath, P.parseAccountsPage, o),
     pullGroups: () => _allPages(C.vehicleGroupsPath, P.parseVehicleGroupsPage, o),
     pullVehicles: (q, expectCount) => _pull('vehicles', q, o, expectCount),
+    pullUnit: (param, unit) => (C.vehiclesUnitPath(0, param, unit)
+      ? _allPages((pg) => C.vehiclesUnitPath(pg, param, unit), P.parseVehiclesPage, o)
+      : Promise.resolve({ ok: false, code: 'APERIA_INVALID_INPUT' })),
+    unitParams: _unitParams(),
   });
   if (!res || !res.ok) return { ok: false, code: (res && res.code) || 'APERIA_INTERNAL' };
   const sc = res.scope;

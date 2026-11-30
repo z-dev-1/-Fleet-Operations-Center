@@ -64,6 +64,14 @@ function fakeServer(o = {}) {
         return { ok: true, status: 200, value: { vehicleGroups: Object.values(G).map((g) => pii({ id: g.id, name: g.name, account: pii(g.acc), vehiclesCount: VEHICLES.filter((v) => v.group.id === g.id).length, managers: [pii({})] })), totalPages: 1, totalElements: 5 } };
       }
       if (pathname === C.VEHICLES_PATH) {
+        // Per-unit search: only o.unitParam narrows (exact fleetVehicleId); every other unit key is ignored
+        // (the full list). o.unitMismatch(unit) -> a wrong vehicle for that unit, filter applied.
+        const uk = C.UNIT_SEARCH_PARAMS.find((k) => q.has(k));
+        if (uk && uk === o.unitParam) {
+          const unit = q.get(uk);
+          const hit = o.unitMismatch && o.unitMismatch(unit) ? [VEHICLES[0]] : VEHICLES.filter((v) => v.fleetVehicleId === unit);
+          return { ok: true, status: 200, value: Object.assign(hit.length ? { vehicles: hit.map(pii) } : {}, { totalElements: hit.length, totalPages: hit.length ? 1 : 0 }, unfiltered) };
+        }
         return { ok: true, status: 200, value: Object.assign({ vehicles: filtered.map(pii), totalElements: filtered.length, totalPages: 1 }, unfiltered) };
       }
       if (pathname === C.ISSUES_BY_VEHICLE_PATH) {
@@ -89,7 +97,8 @@ function setup(o = {}, rows = FLEET) {
   const transport = fakeServer(o);
   const session = { reauth: vi.fn(async () => ({ ok: false, code: 'APERIA_SESSION_EXPIRED' })), notePull: vi.fn() };
   const store = { load: vi.fn(() => ({ rows })) };
-  client._setDeps({ transport, session, dtnaStore: { all: () => [] }, now: () => now, store, scopePref: { load: () => ({ enabled: scopeOn }) } });
+  const scopePref = Object.assign({ load: () => ({ enabled: scopeOn }) }, o.unitParams ? { unitParams: () => o.unitParams } : {});
+  client._setDeps({ transport, session, dtnaStore: { all: () => [] }, now: () => now, store, scopePref });
   return { transport, store, ctx: {} };
 }
 const scopedCalls = (t) => t.calls.filter((p) => /[?&](accountId|vehicleGroupId)=/.test(p));
@@ -106,8 +115,10 @@ describe('account-scope resolve (build)', () => {
     expect(st.domiciles.map((d) => [d.domicile, d.accountIds])).toEqual([['ABE40', ['25102']], ['AVP40', ['25075']], ['BUF', []], ['EOFE01', ['555']]]);
     expect(st.domiciles.find((d) => d.domicile === 'ABE40').groups).toEqual([{ name: 'ABE-TUZR', id: '653' }]);
     expect(st.domiciles.find((d) => d.domicile === 'EOFE01').groups).toEqual([{ name: 'EOF-EOFE', id: '556' }]);
-    // Build: accounts, one scoped vehicles call per matched account, ONE learning full pull, the groups list.
-    expect(transport.calls.slice(0, 5)).toEqual([C.accountsPath(0), C.vehiclesPath(0, { accountId: 25102 }), C.vehiclesPath(0, { accountId: 25075 }), C.vehiclesPath(0), C.vehicleGroupsPath(0)]);
+    // Build: accounts, one scoped vehicles call per matched account, the per-unit probes (none verifies on
+    // this server), then ONE learning full pull, the groups list.
+    expect(transport.calls.slice(0, 8)).toEqual([C.accountsPath(0), C.vehiclesPath(0, { accountId: 25102 }), C.vehiclesPath(0, { accountId: 25075 }),
+      ...C.UNIT_SEARCH_PARAMS.map((k) => C.vehiclesUnitPath(0, k, 'A1')), C.vehiclesPath(0), C.vehicleGroupsPath(0)]);
     expect(transport.calls.some((p) => IGNORED.test(p))).toBe(false);
     const s = JSON.stringify(st) + logger.text() + JSON.stringify(client.indexRows());
     for (const x of PII_STRINGS.concat(['Sentinelparent', 'parentAccount', 'managers'])) expect(s).not.toContain(x);
@@ -354,6 +365,188 @@ describe('live combos fixture', () => {
     const expected = LIVE_ROWS.filter((x) => x.domicileSite !== 'BUF').map((x) => x.equipmentId.toUpperCase()).sort();
     expect(r.rows.map((x) => x.fleetVehicleId.toUpperCase()).sort()).toEqual(expected);
     expect(client.scopeStatus()).toMatchObject({ state: 'scoped', unmatched: ['BUF'], notInAperia: 3, unresolvedGroups: [] });
+  });
+});
+
+// ── per-unit fallback: scoped -> per-unit search -> full learning pull ─────
+const UNIT_RE = new RegExp('[?&](' + C.UNIT_SEARCH_PARAMS.join('|') + ')=');
+const unitCalls = (t) => t.calls.filter((p) => UNIT_RE.test(p));
+const fullPulls = (t) => t.calls.filter((p) => p.split('?')[0] === C.VEHICLES_PATH && !/[?&](accountId|vehicleGroupId)=/.test(p) && !UNIT_RE.test(p));
+const unitLines = () => logger.lines.filter((l) => l.args[0] === '[aperia] scope unit').map((l) => l.args[1]);
+
+describe('per-unit fallback for units the scoped searches miss', () => {
+  it('chain order: scoped account pulls, then per-unit probes + searches, no full pull once a param verifies', async () => {
+    const { transport, ctx } = setup({ unitParam: 'search' });
+    expect((await client.buildIndex(ctx)).ok).toBe(true);
+    const u = (k, unit) => C.vehiclesUnitPath(0, k, unit);
+    expect(transport.calls).toEqual([
+      C.accountsPath(0), C.vehiclesPath(0, { accountId: 25102 }), C.vehiclesPath(0, { accountId: 25075 }),
+      // probes on a known fleet unit (A1): fleetVehicleId / fleetVehicleIds are ignored here, search verifies
+      u('fleetVehicleId', 'A1'), u('fleetVehicleIds', 'A1'), u('search', 'A1'),
+      // the uncovered units: L1 (account EOFE, name != EOFE01) and GONE1 (BUF, not in Aperia)
+      u('search', 'L1'), u('search', 'GONE1'),
+      C.vehicleGroupsPath(0),
+      C.vehiclesPath(0, { accountId: 25102 }), C.vehiclesPath(0, { accountId: 25075 }), C.vehiclesPath(0, { accountId: 555 }),
+      C.vehiclesPath(0, { vehicleGroupId: 653 }), C.vehiclesPath(0, { vehicleGroupId: 800 }), C.vehiclesPath(0, { vehicleGroupId: 556 }),
+    ]);
+    expect(fullPulls(transport)).toEqual([]);
+    expect(transport.calls.every((p) => C.isAllowedApiPath(p))).toBe(true);
+    // L1 found by the per-unit search -> its account (555) is learned, as the full pull used to do.
+    expect(client.indexRows().map((x) => x.fleetVehicleId).sort()).toEqual(['A1', 'L1', 'T1', 'T2', 'Z1']);
+    expect(client.scopeStatus()).toMatchObject({ state: 'scoped', unmatched: ['BUF'], notInAperia: 1 });
+    expect(unitLines()).toEqual([expect.objectContaining({ op: 'unitSearch', perUnitParam: 'search', searched: 2, found: 1, notInAperia: 1, fallbackFull: false, probes: 3 })]);
+    expect(logger.text()).not.toContain('GONE1');
+  });
+
+  it('an ignored per-unit param (unfiltered result) is rejected; none verifies -> one full learning pull', async () => {
+    const { transport, ctx } = setup();
+    expect((await client.buildIndex(ctx)).ok).toBe(true);
+    expect(unitCalls(transport)).toEqual(C.UNIT_SEARCH_PARAMS.map((k) => C.vehiclesUnitPath(0, k, 'A1')));
+    expect(fullPulls(transport)).toEqual([C.vehiclesPath(0)]);
+    expect(unitLines()).toEqual([expect.objectContaining({ perUnitParam: null, searched: 0, fallbackFull: true, code: 'APERIA_UNIT_SEARCH_UNVERIFIED' })]);
+    expect(client.scopeStatus()).toMatchObject({ state: 'scoped', notInAperia: 1 });
+  });
+
+  it('a fleetVehicleId mismatch is rejected: on the probe (next candidate tried) and on a unit search (full pull, param dropped)', async () => {
+    const s1 = setup({ unitParam: 'fleetVehicleId', unitMismatch: () => true });
+    await client.buildIndex(s1.ctx);
+    expect(unitCalls(s1.transport)).toHaveLength(C.UNIT_SEARCH_PARAMS.length);
+    expect(fullPulls(s1.transport)).toHaveLength(1);
+    client._resetForTests(); logger.clear();
+    const s2 = setup({ unitParam: 'fleetVehicleId', unitMismatch: (unit) => unit === 'L1' });
+    await client.buildIndex(s2.ctx);
+    expect(fullPulls(s2.transport)).toHaveLength(1);
+    expect(unitLines()).toEqual([expect.objectContaining({ perUnitParam: 'fleetVehicleId', fallbackFull: true, code: 'APERIA_UNIT_SEARCH_UNVERIFIED' })]);
+    expect(client.indexRows().map((x) => x.fleetVehicleId).sort()).toEqual(['A1', 'L1', 'T1', 'T2', 'Z1']);
+    // The param was dropped: the next rebuild probes again.
+    now = NOW + C.INDEX_TTL_MS - 1;
+    s2.store.load.mockImplementation(() => ({ rows: FLEET.concat([{ equipmentId: 'T9', domicileSite: 'ZZZ1', operator: 'AZNG' }]) }));
+    const n = s2.transport.calls.length;
+    await client.buildIndex(s2.ctx, { force: true });
+    expect(s2.transport.calls.slice(n).filter((p) => UNIT_RE.test(p))[0]).toBe(C.vehiclesUnitPath(0, 'fleetVehicleId', 'A1'));
+  });
+
+  it('notInAperia and found units are cached with the param: not searched again until the TTL', async () => {
+    const { transport, store, ctx } = setup({ unitParam: 'fleetVehicleId' });
+    await client.buildIndex(ctx);
+    expect(unitCalls(transport)).toEqual(['A1', 'L1', 'GONE1'].map((x) => C.vehiclesUnitPath(0, 'fleetVehicleId', x)));
+    // A sig change rebuilds the scope: only the new uncovered unit is searched, no probe, no full pull.
+    store.load.mockImplementation(() => ({ rows: FLEET.concat([{ equipmentId: 'NEW1', domicileSite: 'BUF', operator: 'TUZR' }]) }));
+    now = NOW + 3600e3;
+    let n = transport.calls.length;
+    await client.buildIndex(ctx, { force: true });
+    expect(unitCalls({ calls: transport.calls.slice(n) })).toEqual([C.vehiclesUnitPath(0, 'fleetVehicleId', 'NEW1')]);
+    expect(client.scopeStatus().notInAperia).toBe(2);
+    // A rebuild with nothing new to search makes no per-unit call at all.
+    store.load.mockImplementation(() => ({ rows: FLEET }));
+    n = transport.calls.length;
+    await client.buildIndex(ctx, { force: true });
+    expect(unitCalls({ calls: transport.calls.slice(n) })).toEqual([]);
+    expect(client.indexRows().map((x) => x.fleetVehicleId)).toContain('L1');
+    // After the TTL (of the last scope build too): probe again and search every uncovered unit again.
+    now = NOW + 3600e3 + C.INDEX_TTL_MS;
+    n = transport.calls.length;
+    await client.buildIndex(ctx, { force: true });
+    expect(unitCalls({ calls: transport.calls.slice(n) })).toEqual(['A1', 'L1', 'GONE1'].map((x) => C.vehiclesUnitPath(0, 'fleetVehicleId', x)));
+    expect(fullPulls(transport)).toEqual([]);
+  });
+
+  it('full pull only when per-unit is unusable: a per-unit error, or unitParams [] (no candidates); fatal codes propagate', async () => {
+    const s1 = setup({ unitParam: 'fleetVehicleId', intercept: (p) => (p.includes('fleetVehicleId=GONE1') ? { ok: false, code: 'APERIA_HTTP' } : null) });
+    await client.buildIndex(s1.ctx);
+    expect(fullPulls(s1.transport)).toHaveLength(1);
+    expect(unitLines()[0]).toMatchObject({ fallbackFull: true, code: 'APERIA_HTTP' });
+    client._resetForTests(); logger.clear();
+    const s2 = setup({ unitParam: 'fleetVehicleId', unitParams: [] });
+    await client.buildIndex(s2.ctx);
+    expect(unitCalls(s2.transport)).toEqual([]);
+    expect(fullPulls(s2.transport)).toHaveLength(1);
+    client._resetForTests();
+    const s3 = setup({ unitParam: 'fleetVehicleId', unitParams: ['search', 'fleetVehicleId'] });
+    await client.buildIndex(s3.ctx);
+    expect(unitCalls(s3.transport).slice(0, 2)).toEqual([C.vehiclesUnitPath(0, 'search', 'A1'), C.vehiclesUnitPath(0, 'fleetVehicleId', 'A1')]);
+    expect(fullPulls(s3.transport)).toEqual([]);
+    client._resetForTests();
+    const s4 = setup({ unitParam: 'fleetVehicleId', intercept: (p) => (p.includes('fleetVehicleId=L1') ? { ok: false, code: 'APERIA_CANCELLED' } : null) });
+    expect(await client.buildIndex(s4.ctx)).toEqual({ ok: false, code: 'APERIA_CANCELLED' });
+    expect(fullPulls(s4.transport)).toEqual([]);
+  });
+
+  it('toggle OFF: no per-unit search (today\'s unscoped paths)', async () => {
+    scopeOn = false;
+    const { transport, ctx } = setup({ unitParam: 'fleetVehicleId' });
+    await client.listIssues(ctx);
+    await client.buildIndex(ctx);
+    expect(transport.calls).toEqual([C.issuesByVehiclePath(0), C.vehiclesPath(0)]);
+  });
+
+  it('BUF-shaped live fleet: once a per-unit param verifies, no full /vehicles pull ever happens', async () => {
+    const vehicles = [];
+    let vid = 1;
+    for (const [dom, op, n] of LIVE_COMBOS) {
+      if (!LIVE_ACCOUNTS[dom]) continue; // BUF: no account; its 3 units are not in Aperia
+      for (let i = 0; i < n; i++) vehicles.push({ id: vid++, fleetVehicleId: unitId(dom, op, i), account: { id: LIVE_ACCOUNTS[dom][0], name: dom }, group: { id: 1, name: 'AMZL' } });
+    }
+    const calls = [];
+    const transport = { async getJson(p) {
+      calls.push(p);
+      expect(C.isAllowedApiPath(p)).toBe(true);
+      const [pn, qs = ''] = p.split('?');
+      const q = new URLSearchParams(qs);
+      if (pn === C.ACCOUNTS_PATH) return { ok: true, value: { accounts: Object.entries(LIVE_ACCOUNTS).map(([name, [id]]) => ({ id, name, vehiclesCount: vehicles.filter((v) => v.account.id === id).length })), totalPages: 1 } };
+      if (pn === C.VEHICLE_GROUPS_PATH) return { ok: true, value: { vehicleGroups: [], totalPages: 1 } };
+      let f = vehicles.filter((v) => (!q.get('accountId') || String(v.account.id) === q.get('accountId')));
+      if (q.has('fleetVehicleId')) f = vehicles.filter((v) => v.fleetVehicleId === q.get('fleetVehicleId'));
+      if (pn === C.VEHICLES_PATH) return { ok: true, value: { vehicles: f, totalElements: f.length, totalUnfilteredElements: vehicles.length, totalPages: 1 } };
+      if (pn === C.ISSUES_BY_VEHICLE_PATH) {
+        const content = f.map((v) => ({ id: v.id, fleetVehicleId: v.fleetVehicleId, account: v.account, issues: [{ id: 'i' + v.id, severity: 'MAJOR' }] }));
+        return { ok: true, value: { content, totalElements: content.length, totalUnfilteredElements: vehicles.length, totalPages: 1 } };
+      }
+      return { ok: false, code: 'APERIA_PATH_NOT_ALLOWED' };
+    } };
+    client._setDeps({ transport, session: { reauth: async () => ({ ok: false }), notePull() {} }, now: () => now, store: { load: () => ({ rows: LIVE_ROWS }) }, scopePref: { load: () => ({ enabled: true }) } });
+    expect((await client.listIssues({})).ok).toBe(true);
+    expect((await client.buildIndex({})).ok).toBe(true);
+    now = NOW + C.INDEX_TTL_MS + 1;
+    expect((await client.buildIndex({}, { force: true })).ok).toBe(true);
+    expect(fullPulls({ calls })).toEqual([]);
+    expect(calls.some((p) => p.startsWith(C.VEHICLES_PATH + '?') && !/[?&](accountId|vehicleGroupId|fleetVehicleId)=/.test(p))).toBe(false);
+    const buf = LIVE_ROWS.filter((x) => x.domicileSite === 'BUF').map((x) => C.vehiclesUnitPath(0, 'fleetVehicleId', x.equipmentId.toUpperCase()));
+    expect(unitCalls({ calls }).filter((p) => buf.includes(p))).toHaveLength(buf.length * 2); // once per TTL
+    expect(client.scopeStatus()).toMatchObject({ state: 'scoped', unmatched: ['BUF'], notInAperia: 3 });
+  });
+});
+
+describe('per-unit search paths and the unitParams pref', () => {
+  it('vehiclesUnitPath + isAllowedApiPath: one unit key on /vehicles only, plain value, never with a scope param', () => {
+    expect(C.vehiclesUnitPath(0, 'fleetVehicleId', '322599')).toBe('/api/v1/vehicles?page=0&size=500&fleetVehicleId=322599');
+    for (const k of C.UNIT_SEARCH_PARAMS) expect(C.isAllowedApiPath(C.vehiclesUnitPath(0, k, 'B12195'))).toBe(true);
+    expect(C.vehiclesUnitPath(0, 'vin', '322599')).toBe(null);
+    expect(C.vehiclesUnitPath(0, 'search', 'a b')).toBe(null);
+    expect(C.vehiclesUnitPath(0, 'search', '')).toBe(null);
+    const v = C.vehiclesPath(0);
+    for (const p of [v + '&fleetVehicleId=1&fleetVehicleIds=1', v + '&search=1&search=2', v + '&fleetVehicleId=1&accountId=2', v + '&vehicleGroupId=2&search=1',
+      v + '&fleetVehicleId=', v + '&fleetVehicleId=a%20b&x=1', C.issuesByVehiclePath(0) + '&fleetVehicleId=1', C.accountsPath(0) + '&search=1', '/api/v1/vehicles/104?search=1']) {
+      expect(C.isAllowedApiPath(p)).toBe(false);
+    }
+  });
+
+  it('scope-pref.unitParams: default order, a hand-edited order (unknown names dropped), [] = off; save keeps it', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aperia-scope-pref-'));
+    paths.setDataDir(tmp);
+    try {
+      const pref = require('../src/aperia/scope-pref');
+      expect(pref.unitParams()).toEqual(C.UNIT_SEARCH_PARAMS.slice());
+      fs.writeFileSync(pref.filePath(), JSON.stringify({ version: 1, enabled: true, unitParams: ['search', 'vin', 'search', 'fleetVehicleId'] }));
+      expect(pref.unitParams()).toEqual(['search', 'fleetVehicleId']);
+      expect(pref.save(false)).toBe(true);
+      expect(pref.load()).toEqual({ enabled: false });
+      expect(pref.unitParams()).toEqual(['search', 'fleetVehicleId']);
+      fs.writeFileSync(pref.filePath(), JSON.stringify({ version: 1, enabled: true, unitParams: [] }));
+      expect(pref.unitParams()).toEqual([]);
+      fs.writeFileSync(pref.filePath(), JSON.stringify({ version: 1, enabled: true, unitParams: 'search' }));
+      expect(pref.unitParams()).toEqual(C.UNIT_SEARCH_PARAMS.slice());
+    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
   });
 });
 

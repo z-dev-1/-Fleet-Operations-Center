@@ -30,6 +30,12 @@ const VEHICLE_GROUPS_PATH = '/api/v1/vehiclegroups';
 // vehicleGroupName(s)) are silently ignored and return the full list, so they are never built or allowed.
 const SCOPE_PARAMS = Object.freeze(['accountId', 'vehicleGroupId']);
 const SCOPE_ID_RE = /^\d{1,12}$/;
+// Per-unit search on /api/v1/vehicles for fleet units the scoped searches did not cover (account-scope.js).
+// UNVERIFIED live: the app uses the first candidate that verifies (filter applied + every row's
+// fleetVehicleId equals the unit). Default try order; the user can override it without a code edit with
+// "unitParams" in aperia_scope_pref.json (scope-pref.unitParams()), limited to these names.
+const UNIT_SEARCH_PARAMS = Object.freeze(['fleetVehicleId', 'fleetVehicleIds', 'search']);
+const UNIT_VALUE_RE = /^[A-Za-z0-9._-]{1,40}$/;
 
 function _page(n) { const p = Number(n); return Number.isInteger(p) && p >= 0 ? p : 0; }
 
@@ -53,6 +59,16 @@ function _scopeQs(scope) {
 function vehiclesPath(page, scope) {
   const q = _scopeQs(scope);
   return q === null ? null : VEHICLES_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE + q;
+}
+
+/**
+ * vehiclesUnitPath(page, param, unit) -> '/api/v1/vehicles?page=N&size=500&<param>=<unit>' | null when the
+ * param is not a UNIT_SEARCH_PARAMS name or the unit is not a plain unit id.
+ */
+function vehiclesUnitPath(page, param, unit) {
+  const u = String(unit == null ? '' : unit).trim();
+  if (!UNIT_SEARCH_PARAMS.includes(param) || !UNIT_VALUE_RE.test(u)) return null;
+  return VEHICLES_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE + '&' + param + '=' + encodeURIComponent(u);
 }
 
 /** accountsPath(page) -> '/api/v1/accounts?page=N&size=500' (rows in `accounts`). */
@@ -171,8 +187,9 @@ const TZ = 'America/New_York';
 const WS_OPEN_TIMEOUT_MS = 15e3;
 
 // Query keys allowed per list path. accountId / vehicleGroupId: digits, at most once, never together.
+// /vehicles also takes ONE per-unit search key (UNIT_SEARCH_PARAMS), never with a scope param.
 const QUERY_KEYS = Object.freeze({
-  [VEHICLES_PATH]: Object.freeze(['page', 'size', 'accountId', 'vehicleGroupId']),
+  [VEHICLES_PATH]: Object.freeze(['page', 'size', 'accountId', 'vehicleGroupId'].concat(UNIT_SEARCH_PARAMS)),
   [ISSUES_BY_VEHICLE_PATH]: Object.freeze(['page', 'size', 'withActiveIssuesOnly', 'showOnlyMyVehicles', 'sort', 'accountId', 'vehicleGroupId']),
   [ACCOUNTS_PATH]: Object.freeze(['page', 'size']),
   [VEHICLE_GROUPS_PATH]: Object.freeze(['page', 'size', 'search']),
@@ -189,17 +206,23 @@ function _queryOk(allowed, qs) {
     if (!allowed.includes(k)) return false;
     if (DIGIT_KEYS.includes(k) && !/^\d{1,12}$/.test(v)) return false;
     if (k === 'search' && !/^[A-Za-z0-9%._-]{1,80}$/.test(v)) return false;
-    if (SCOPE_PARAMS.includes(k) && seen.has(k)) return false;
+    if (UNIT_SEARCH_PARAMS.includes(k) && !/^[A-Za-z0-9%._-]{1,80}$/.test(v)) return false;
+    if ((SCOPE_PARAMS.includes(k) || UNIT_SEARCH_PARAMS.includes(k)) && seen.has(k)) return false;
     seen.add(k);
   }
-  return !(seen.has('accountId') && seen.has('vehicleGroupId'));
+  if (seen.has('accountId') && seen.has('vehicleGroupId')) return false;
+  const unitKeys = UNIT_SEARCH_PARAMS.filter((k) => seen.has(k)).length;
+  return allowed === QUERY_KEYS[VEHICLES_PATH] && unitKeys
+    ? unitKeys === 1 && !SCOPE_PARAMS.some((k) => seen.has(k))
+    : true;
 }
 
 /**
  * isAllowedApiPath(path) -> true only for GET-able /api/v1/vehicles, /api/v1/vehicles/{id} (no query),
  * /api/v1/issues/by/vehicle, /api/v1/accounts and /api/v1/vehiclegroups (the lists only; /accounts/{id}
  * and /vehiclegroups/{id}/... are rejected). A query
- * string, when present, must use only that path's QUERY_KEYS.
+ * string, when present, must use only that path's QUERY_KEYS. /vehicles takes at most one per-unit search
+ * key (UNIT_SEARCH_PARAMS, plain unit value) and never together with accountId / vehicleGroupId.
  */
 function isAllowedApiPath(path) {
   const s = String(path || '');
@@ -235,6 +258,7 @@ module.exports = {
   HOST, BASE_URL, PORTAL_URL, API_PREFIX, PARTITION, PAGE_SIZE,
   VEHICLES_PATH, ISSUES_BY_VEHICLE_PATH, VEHICLE_ID_RE, vehiclesPath, vehiclePath, issuesByVehiclePath,
   ACCOUNTS_PATH, accountsPath, VEHICLE_GROUPS_PATH, vehicleGroupsPath, SCOPE_PARAMS,
+  UNIT_SEARCH_PARAMS, vehiclesUnitPath,
   WS_URL, WS_PATH, WS_TOKEN_PARAM, WS_MINT_PATH, WS_MINT_CONFIRMED, WS_TOKEN_SOURCE,
   WS_PING, WS_PONG, WS_PING_MS, WS_MAX_RECONNECTS, WS_EVENT_TYPES, WS_ALERT_TYPES, APERIA_WS_ENABLED,
   FORBIDDEN_PATH_RES, FORBIDDEN_ENDPOINTS, WRITE_METHODS, ALLOWED_METHODS,
