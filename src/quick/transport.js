@@ -38,6 +38,7 @@ const READY_POLL_MS = 500;
 const READY_TIMEOUT_MS = 45000;
 const AUTH_WALL_MS = 20000;
 const INJECT_TIMEOUT_MS = 10000;
+const ATTACH_TIMEOUT_MS = 10000;
 const BRIDGE_CHECK_MS = 5000;
 const SOCKET_WAIT_MS = 15000;
 const IDLE_CLOSE_MS = 900000;
@@ -203,6 +204,8 @@ function createQuickTransport(deps = {}) {
       warn(`[quick] load failed code=${Number(code) || 0} host=${_hostOf(url)}`);
     });
     wc.on('did-finish-load', () => {
+      // about:blank priming loads before the script is registered; only check real pages.
+      if (!/^https:/i.test(_urlOf(win))) return;
       if (W.bridgeTimer) d.clearTimeout(W.bridgeTimer);
       W.bridgeTimer = d.setTimeout(async () => {
         W.bridgeTimer = null;
@@ -220,21 +223,45 @@ function createQuickTransport(deps = {}) {
     return W;
   }
 
-  async function _attach(W) {
-    const dbg = W.win.webContents.debugger;
-    const seedMode = W.kind === 'seed';
+  /** Race p against a d.setTimeout timer that rejects TIMEOUT; the timer is always cleared. */
+  async function _capped(p, ms) {
+    let timer = null;
     try {
+      return await Promise.race([p, new Promise((_res, rej) => { timer = d.setTimeout(() => rej(_err('TIMEOUT')), ms); })]);
+    } finally {
+      if (timer) d.clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Attach the debugger and register the bridge script for every new document.
+   * Primes a never-navigated webContents with about:blank: CDP commands do not settle before a first load (electron#14810).
+   * On any failure the window is torn down (debugger detached, window destroyed, hidden/seed cleared)
+   * and QUICK_DEBUGGER_ATTACH_FAILED is thrown, so the next attempt starts clean.
+   */
+  async function _attach(W) {
+    const seedMode = W.kind === 'seed';
+    let stage = 'attach';
+    try {
+      const dbg = W.win.webContents.debugger;
       const attached = typeof dbg.isAttached === 'function' ? dbg.isAttached() : W.attached;
       if (!attached) dbg.attach('1.3');
       W.attached = true;
-      await dbg.sendCommand('Page.enable');
-      await dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
+      stage = 'prime';
+      if (!_urlOf(W.win)) await _capped(Promise.resolve().then(() => W.win.loadURL('about:blank')), ATTACH_TIMEOUT_MS);
+      stage = 'enable';
+      await _capped(dbg.sendCommand('Page.enable'), ATTACH_TIMEOUT_MS);
+      stage = 'inject';
+      await _capped(dbg.sendCommand('Page.addScriptToEvaluateOnNewDocument', {
         source: bridgeSource(seedMode ? { name: W.name, seed: true } : { name: W.name, maxActive: 2, seed: false }),
-      });
+      }), ATTACH_TIMEOUT_MS);
       W.detached = false;
-    } catch {
-      if (!W.bridgeLogged) { W.bridgeLogged = true; error('[quick] debugger attach failed (QUICK_BRIDGE_MISSING)'); }
-      throw _err('QUICK_BRIDGE_MISSING');
+    } catch (e) {
+      const reason = e && e.code === 'TIMEOUT' ? 'timeout' : _errName(e);
+      error(`[quick] debugger attach failed stage=${stage} reason=${reason} (QUICK_DEBUGGER_ATTACH_FAILED)`);
+      if (W === hidden) _destroyHidden();
+      else { _destroyWin(W); if (W === seed) seed = null; }
+      throw _err('QUICK_DEBUGGER_ATTACH_FAILED');
     }
   }
 
@@ -262,6 +289,7 @@ function createQuickTransport(deps = {}) {
     if (!W) return;
     W.gone = true;
     if (W.bridgeTimer) { d.clearTimeout(W.bridgeTimer); W.bridgeTimer = null; }
+    try { const g = W.win.webContents.debugger; if (g && typeof g.isAttached === 'function' && g.isAttached()) g.detach(); } catch { /* ignore */ }
     try { if (!W.win.isDestroyed || !W.win.isDestroyed()) W.win.destroy(); } catch { /* ignore */ }
   }
 
@@ -622,7 +650,7 @@ function createQuickTransport(deps = {}) {
       // 2. Seed window.
       const S = _createWindow('seed');
       seed = S;
-      await _attach(S);
+      try { await _attach(S); } catch (e) { return failed((e && e.code) || 'QUICK_DEBUGGER_ATTACH_FAILED'); }
       await _seedThenLoad(S.win, () => S.win.loadURL(chatUrl));
       // 3. Wait for one user message.
       const t0 = d.now();
@@ -785,6 +813,7 @@ module.exports = {
   READY_TIMEOUT_MS,
   AUTH_WALL_MS,
   INJECT_TIMEOUT_MS,
+  ATTACH_TIMEOUT_MS,
   IDLE_CLOSE_MS,
   CONNECT_TIMEOUT_MS,
 };

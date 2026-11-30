@@ -7,7 +7,7 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 const {
   createQuickTransport, QUICK_HOST_RE, SSO_HOST_RE, NAV_ALLOW_HOSTS, isQuickHost, navAllowed, DEFAULT_CHAT_URL,
-  IDLE_CLOSE_MS,
+  IDLE_CLOSE_MS, ATTACH_TIMEOUT_MS,
 } = require('../src/quick/transport');
 const { sanitizeTemplate, validateStoredTemplate } = require('../src/quick/template');
 
@@ -32,7 +32,7 @@ function makeEnv(o = {}) {
   };
   const defaultSession = { tag: 'defaultSession' };
   const env = {
-    logs, order, wins, keepWarm: false, sockOpen: true, bridge: true,
+    logs, order, wins, keepWarm: false, sockOpen: true, bridge: true, attachThrows: o.attachThrows === true,
     land: (u) => u,
   };
   env.page = {
@@ -73,14 +73,26 @@ function makeEnv(o = {}) {
           return undefined;
         }),
         debugger: {
-          attach: vi.fn((v) => { order.push('attach:' + v); }),
-          sendCommand: vi.fn(async (m, p) => {
+          attach: vi.fn((v) => {
+            if (self.dbgAttached || env.attachThrows) throw new Error('Debugger is already attached to the target');
+            self.dbgAttached = true;
+            order.push('attach:' + v);
+          }),
+          isAttached: vi.fn(() => self.dbgAttached),
+          detach: vi.fn(() => { self.dbgAttached = false; if (self.dh.detach) self.dh.detach({}, 'test'); }),
+          // Like Electron (electron#14810): CDP commands never settle before the first load.
+          sendCommand: vi.fn((m, p) => {
+            if (self.url === '' || o.cdpHang === m) return new Promise(() => {});
+            if (o.cdpReject === m) return Promise.reject(new TypeError('x'));
             if (m === 'Page.addScriptToEvaluateOnNewDocument') { self.bridgeSrc = p.source; order.push('addScript:' + self.kind); }
+            return Promise.resolve();
           }),
           on: vi.fn((ev, fn) => { self.dh[ev] = fn; }),
         },
       };
+      this.dbgAttached = o.preAttached === true;
       this.loadURL = vi.fn((u) => {
+        if (u === 'about:blank') { order.push('blank:' + self.kind); self.url = 'about:blank'; return Promise.resolve(); }
         order.push('loadURL:' + self.kind);
         self.url = env.land(u, self);
         return Promise.resolve();
@@ -232,7 +244,7 @@ describe('template presence and hidden window', () => {
     });
     expect(w.webContents.setWindowOpenHandler).toHaveBeenCalled();
     expect(w.webContents.setWindowOpenHandler.mock.calls[0][0]()).toEqual({ action: 'deny' });
-    expect(e.order.slice(0, 5)).toEqual(['new:hidden', 'attach:1.3', 'addScript:hidden', 'inject', 'loadURL:hidden']);
+    expect(e.order.slice(0, 6)).toEqual(['new:hidden', 'attach:1.3', 'blank:hidden', 'addScript:hidden', 'inject', 'loadURL:hidden']);
     expect(w.webContents.debugger.sendCommand.mock.calls.map((c) => c[0])).toEqual(['Page.enable', 'Page.addScriptToEvaluateOnNewDocument']);
     const name = w.bridgeSrc.match(/"name":"([^"]+)"/)[1];
     expect(name).toMatch(/^__fleetQuick_[0-9a-f]{16}$/);
@@ -318,10 +330,11 @@ describe('template presence and hidden window', () => {
     p.catch(() => {});
     await vi.advanceTimersByTimeAsync(45500);
     expect(await codeOf(p)).toBe('QUICK_LOAD_FAILED');
-    e.wins[0].dh.detach();
+    e.wins[0].webContents.debugger.detach();
     e.sockOpen = true;
     await e.t.warm();
     expect(e.wins[0].webContents.debugger.attach).toHaveBeenCalledTimes(2);
+    expect(e.wins[0].loadURL.mock.calls.filter((c) => c[0] === 'about:blank')).toHaveLength(1);
     expect(e.wins).toHaveLength(1);
   });
 
@@ -639,7 +652,7 @@ describe('cookie seeding (AC35)', () => {
     const injectCookies = vi.fn(async () => { throw new TypeError('nope'); });
     const e = setup({ injectCookies });
     await e.t.warm();
-    expect(e.wins[0].loadURL).toHaveBeenCalled();
+    expect(e.wins[0].loadURL).toHaveBeenCalledWith(DEFAULT_CHAT_URL);
     const dbg = e.logs.filter(([l, m]) => l === 'debug' && m.includes('cookie inject skipped'));
     expect(dbg.map(([, m]) => m)).toEqual(['[quick] cookie inject skipped reason=TypeError']);
     expect(e.logs.filter(([l]) => l === 'warn')).toHaveLength(0);
@@ -650,17 +663,115 @@ describe('cookie seeding (AC35)', () => {
     const e = setup({ injectCookies });
     const p = e.t.warm();
     await vi.advanceTimersByTimeAsync(9900);
-    expect(e.wins[0].loadURL).not.toHaveBeenCalled();
+    expect(e.wins[0].loadURL).not.toHaveBeenCalledWith(DEFAULT_CHAT_URL);
     await vi.advanceTimersByTimeAsync(200);
     await p;
-    expect(e.wins[0].loadURL).toHaveBeenCalled();
+    expect(e.wins[0].loadURL).toHaveBeenCalledWith(DEFAULT_CHAT_URL);
     expect(e.logs.filter(([l, m]) => l === 'debug' && m === '[quick] cookie inject skipped reason=timeout')).toHaveLength(1);
     expect(e.logs.filter(([l]) => l === 'warn')).toHaveLength(0);
   });
 });
 
+const CAPTURED = { payload: { thread_id: 'T-CAPTURED', wsid: 'WSIDVALUE', private_mode: true, agent_id: 'a1', foo: 'bar' }, sessionKeys: ['wsid'] };
+
+describe('debugger attach', () => {
+  const attachErrors = (e) => e.logs.filter(([l, m]) => l === 'error' && m.includes('debugger attach failed')).map(([, m]) => m);
+
+  it("attaches with '1.3' once, primes about:blank, then Page.enable → addScript before the chat loadURL", async () => {
+    const e = setup();
+    await e.t.warm();
+    const w = e.wins[0];
+    const dbg = w.webContents.debugger;
+    expect(dbg.attach).toHaveBeenCalledTimes(1);
+    expect(dbg.attach).toHaveBeenCalledWith('1.3');
+    expect(dbg.isAttached).toHaveBeenCalled();
+    expect(w.loadURL.mock.calls[0][0]).toBe('about:blank');
+    expect(dbg.sendCommand.mock.calls.map((c) => c[0])).toEqual(['Page.enable', 'Page.addScriptToEvaluateOnNewDocument']);
+    expect(e.order.indexOf('blank:hidden')).toBeLessThan(e.order.indexOf('addScript:hidden'));
+    expect(e.order.indexOf('addScript:hidden')).toBeLessThan(e.order.indexOf('loadURL:hidden'));
+    expect(w.loadURL).toHaveBeenLastCalledWith(DEFAULT_CHAT_URL);
+    expect(e.t.ready()).toBe(true);
+  });
+
+  it('double attach guarded: an already-attached debugger is not attached again', async () => {
+    const e = setup({ preAttached: true });
+    await e.t.warm();
+    const dbg = e.wins[0].webContents.debugger;
+    expect(dbg.attach).not.toHaveBeenCalled();
+    expect(dbg.sendCommand.mock.calls.map((c) => c[0])).toContain('Page.addScriptToEvaluateOnNewDocument');
+    expect(e.t.ready()).toBe(true);
+  });
+
+  it('thrown attach (warm) → QUICK_DEBUGGER_ATTACH_FAILED, window torn down, retry starts clean', async () => {
+    const e = setup({ attachThrows: true });
+    expect(await codeOf(e.t.warm())).toBe('QUICK_DEBUGGER_ATTACH_FAILED');
+    expect(e.wins[0].destroyed).toBe(true);
+    expect(e.t.state().window).toBe('none');
+    expect(e.t.ready()).toBe(false);
+    expect(attachErrors(e)).toEqual(['[quick] debugger attach failed stage=attach reason=Error (QUICK_DEBUGGER_ATTACH_FAILED)']);
+    expect(e.logs.some(([, m]) => m.includes('QUICK_BRIDGE_MISSING'))).toBe(false);
+    e.attachThrows = false;
+    await e.t.warm();
+    expect(e.wins).toHaveLength(2);
+    expect(e.wins[1].destroyed).toBe(false);
+    expect(e.t.ready()).toBe(true);
+  });
+
+  it('hung CDP command times out instead of deadlocking; the next ensureReady opens a new window', async () => {
+    const e = setup({ cdpHang: 'Page.enable' });
+    const p = e.t.warm();
+    p.catch(() => {});
+    await vi.advanceTimersByTimeAsync(ATTACH_TIMEOUT_MS + 100);
+    expect(await codeOf(p)).toBe('QUICK_DEBUGGER_ATTACH_FAILED');
+    expect(attachErrors(e)).toEqual(['[quick] debugger attach failed stage=enable reason=timeout (QUICK_DEBUGGER_ATTACH_FAILED)']);
+    expect(e.wins[0].destroyed).toBe(true);
+    const p2 = e.t.ensureReady();
+    p2.catch(() => {});
+    await flush();
+    expect(e.wins).toHaveLength(2);
+  });
+
+  it('rejected addScript → QUICK_DEBUGGER_ATTACH_FAILED stage=inject reason=TypeError, window destroyed', async () => {
+    const e = setup({ cdpReject: 'Page.addScriptToEvaluateOnNewDocument' });
+    expect(await codeOf(e.t.warm())).toBe('QUICK_DEBUGGER_ATTACH_FAILED');
+    expect(attachErrors(e)).toEqual(['[quick] debugger attach failed stage=inject reason=TypeError (QUICK_DEBUGGER_ATTACH_FAILED)']);
+    expect(e.wins[0].destroyed).toBe(true);
+    expect(e.wins[0].webContents.debugger.detach).toHaveBeenCalled();
+  });
+
+  it('thrown seed attach (Connect) → {ok:false, code} with a connect failed line; retry succeeds on a fresh seed', async () => {
+    const e = setup();
+    e.attachThrows = true;
+    expect(await e.t.connect({})).toEqual({ ok: false, code: 'QUICK_DEBUGGER_ATTACH_FAILED' });
+    expect(e.wins[0].destroyed).toBe(true);
+    expect(e.t.state().connecting).toBe(false);
+    expect(e.logs.some(([l, m]) => l === 'warn' && m.startsWith('[quick] connect failed code=QUICK_DEBUGGER_ATTACH_FAILED'))).toBe(true);
+    e.attachThrows = false;
+    e.page.captured = () => CAPTURED;
+    expect(await e.t.connect({})).toMatchObject({ ok: true });
+    expect(e.wins[1].opts.show).toBe(true);
+    expect(e.wins[1].destroyed).toBe(true);
+  });
+
+  it('did-finish-load on about:blank does not trip the bridge check', async () => {
+    const e = setup({ injectCookies: vi.fn(() => new Promise(() => {})) });
+    e.bridge = false;
+    const p = e.t.warm();
+    p.catch(() => {});
+    await flush();
+    expect(e.wins[0].url).toBe('about:blank');
+    e.wins[0].webContents.emit('did-finish-load');
+    await vi.advanceTimersByTimeAsync(5600);
+    expect(e.t.state().window).toBe('loading');
+    expect(e.logs.some(([l, m]) => l === 'error' && m.includes('bridge missing'))).toBe(false);
+    e.bridge = true;
+    await vi.advanceTimersByTimeAsync(5000);
+    await p;
+    expect(e.t.ready()).toBe(true);
+  });
+});
+
 describe('Connect', () => {
-  const CAPTURED = { payload: { thread_id: 'T-CAPTURED', wsid: 'WSIDVALUE', private_mode: true, agent_id: 'a1', foo: 'bar' }, sessionKeys: ['wsid'] };
 
   it('success: hidden closed first, visible seed, seed closed before probe, fresh stored with probedWith, probe window kept', async () => {
     const e = setup();
@@ -676,7 +787,7 @@ describe('Connect', () => {
     expect(seedW.opts).toMatchObject({ show: true, skipTaskbar: false, width: 1100, height: 800, title: 'Connect Amazon Quick — send any one message' });
     expect(seedW.opts.webPreferences.session).toBe(e.defaultSession);
     expect(seedW.bridgeSrc).toContain('"seed":true');
-    expect(e.order.slice(0, 6)).toEqual(['destroy:hidden', 'new:seed', 'attach:1.3', 'addScript:seed', 'inject', 'loadURL:seed']);
+    expect(e.order.slice(0, 7)).toEqual(['destroy:hidden', 'new:seed', 'attach:1.3', 'blank:seed', 'addScript:seed', 'inject', 'loadURL:seed']);
     expect(e.order.indexOf('destroy:seed')).toBeLessThan(e.order.indexOf('new:hidden'));
     expect(e.wins).toHaveLength(3);
     // probe args
