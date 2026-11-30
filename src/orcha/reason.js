@@ -97,7 +97,7 @@ async function reason(opts) {
     // opts.isolated === true routes to the isolated tool-less lane (fleet-autopilot); unset keeps today's path.
     const askOpts = { requestId: opts.requestId, priority: opts.priority, source: opts.source || ('reason:' + label), isolated: opts.isolated === true };
     raw = await rwt((sig) => relay.ask(prompt, Object.assign({ signal: sig }, askOpts)),
-      { timeoutMs, signal: opts.signal, timeoutMessage: 'reason-timeout', source: askOpts.source });
+      { timeoutMs, signal: opts.signal, timeoutMessage: 'reason-timeout', source: askOpts.source, stagger: opts.stagger });
   } catch (e) {
     logger.warn('[' + label + '] AI call failed: ' + (e && e.message));
     return { ok: false, data: null, raw: '', aiUsed: false, error: (e && e.message) || 'ai-failed' };

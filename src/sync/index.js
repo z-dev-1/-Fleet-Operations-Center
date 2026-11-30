@@ -710,7 +710,7 @@ function createSyncEngine(ctx) {
             let posted = 0, staged = 0;
             for (const row of targets) {
               try {
-                const decision = await reconcile.reconcileUnit(row, { cfg });
+                const decision = await reconcile.reconcileUnit(row, { cfg, background: true });
                 if (!decision) continue;
                 // Stash for the canonical-state pass (reuse, don't re-reason).
                 if (decision.equipmentId) _reconcileDecisions[decision.equipmentId] = decision;

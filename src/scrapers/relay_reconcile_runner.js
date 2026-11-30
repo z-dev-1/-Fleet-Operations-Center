@@ -98,7 +98,7 @@ async function _run(opts, d, cfg, startedAt) {
   for (const t of picked) {
     try {
       called++;
-      const decision = await d.reconcile.reconcileUnit(t.row, { cfg, priority: 'low' });
+      const decision = await d.reconcile.reconcileUnit(t.row, { cfg, priority: 'low', background: true });
       if (!decision || decision.aiUnavailable) continue;
       _state.cache.set(t.id, { decision, at: d.now(), workRequestId: _wr(t.row), inputFp: t.fp });
       stored++;

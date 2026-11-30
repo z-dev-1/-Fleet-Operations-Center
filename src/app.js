@@ -691,6 +691,7 @@ function _startAutoSync() {
 
   // ── 5e-ii. Fleet Brain — persistent Orcha connection ───────────────────
   try {
+    try { require('./orcha/startup-stagger').markStart(); } catch (_) {}
     const fleetBrain = require('./orcha/fleet-brain');
     fleetBrain.init();
     log.info('Fleet Brain initialized — persistent Orcha session active');
