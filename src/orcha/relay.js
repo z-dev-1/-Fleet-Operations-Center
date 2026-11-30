@@ -929,10 +929,17 @@ const NO_DOWN_CODES = new Set(['AKI_PROMPT_TOO_LONG', 'QUICK_PROMPT_TOO_LONG', '
   'QUICK_CONNECTING', 'QUICK_COOLDOWN', 'QUICK_DEMUX_LOST', 'QUICK_NO_ELECTRON',
   'QUICK_UNTRUSTED_SOURCE']);
 
-function _quickAsk(prompt, ctx, o) {
-  const f = _quick();
+// Push the saved settings.ai.quick flags into the lane. Called before every
+// ask, test and warm so the first window load uses the saved chatUrl and
+// Test Quick sends with the saved agentId / privateMode.
+function _quickConfigure(f) {
+  f = f || _quick();
   _quickLane.configure({ concurrency: f.concurrency, timeoutMs: f.timeoutMs, agentId: f.agentId,
     privateMode: f.privateMode, chatUrl: f.chatUrl });
+}
+
+function _quickAsk(prompt, ctx, o) {
+  _quickConfigure();
   return _quickLane.ask(prompt, {
     signal: ctx.signal,
     requestId: ctx.requestId,
@@ -2103,7 +2110,7 @@ function testQuick() {
   try { configured = !!_quickLane.stats().configured; } catch (_) { configured = false; }
   if (!configured) return Promise.resolve({ ok: false, error: _quickLane.availabilityCode() || 'QUICK_NOT_CONFIGURED' });
   return Promise.resolve()
-    .then(() => _quickLane.test('Reply with exactly PONG', { timeoutMs: 90000 }))
+    .then(() => { _quickConfigure(); return _quickLane.test('Reply with exactly PONG', { timeoutMs: 90000 }); })
     .then((text) => { _markLaneHealthy('quick'); return { ok: true, response: String(text).trim().slice(0, 80) }; })
     .catch((e) => ({ ok: false, error: (e && e.code) || 'error' }));
 }
@@ -2158,8 +2165,9 @@ function quickRoutable() {
 }
 
 function warmQuick() {
-  if (QUICK_MODES.has(_aiPreference) && _quick().enabled) {
-    try { const p = _quickLane.warm(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) { /* ignore */ }
+  const f = _quick();
+  if (QUICK_MODES.has(_aiPreference) && f.enabled) {
+    try { _quickConfigure(f); const p = _quickLane.warm(); if (p && typeof p.catch === 'function') p.catch(() => {}); } catch (_) { /* ignore */ }
   }
 }
 

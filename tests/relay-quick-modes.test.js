@@ -718,6 +718,21 @@ describe('Quick API exports', () => {
     relay.warmQuick();
     expect(warm).not.toHaveBeenCalled();
   });
+  it('warmQuick and testQuick push the saved flags (chatUrl, agentId, privateMode) before the first window load', async () => {
+    qt = installQuick({ ready: false });
+    T.setQuickFlags({ enabled: true, chatUrl: URL_OK, agentId: 'agent-1', privateMode: false });
+    relay.setPreference('quick');
+    await flush();
+    expect(qt.warm).toHaveBeenCalled();
+    expect(qt.configure).toHaveBeenCalledWith({ agentId: 'agent-1', privateMode: false, chatUrl: URL_OK });
+    const firstWarm = qt.warm.mock.invocationCallOrder[0];
+    expect(qt.configure.mock.invocationCallOrder[0]).toBeLessThan(firstWarm);
+    const p = relay.testQuick();
+    await flush();
+    expect(qt.asks[0].req).toMatchObject({ agentId: 'agent-1', privateMode: false });
+    qt.asks[0].ok('PONG');
+    await p;
+  });
   it('quickRoutable matrix', () => {
     expect(relay.quickRoutable()).toBe(false);
     relay.setPreference('quick');
