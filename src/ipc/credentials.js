@@ -33,6 +33,13 @@ function _validateKey(key) {
   if (!KEY_RE.test(key)) throw new ConfigError("invalid key chars","key");
 }
 
+// Main-process-only keys: renderer IPC may not write or delete them
+// (the Quick template is written only by src/quick/transport.js).
+const RESERVED_KEYS = new Set(['quickChatTemplate']);
+function _rejectReserved(key) {
+  if (RESERVED_KEYS.has(key)) throw new ConfigError('reserved key', 'key');
+}
+
 const VENDOR_CRED_KEYS = {
   paccar:    { user: "vendor.paccar.username",    pass: "vendor.paccar.password"    },
   volvo:     { user: "vendor.volvo.username",     pass: "vendor.volvo.password"     },
@@ -127,10 +134,10 @@ async function getForHostname(hostname) {
 function registerCredentialIPC() {
   handle("credentials:list", async () => creds.list());
   handle("credentials:has", async (_e, key) => { const all = await creds.list(); return all.includes(key); });
-  handle("credentials:set", async (_e, key, val) => { _validateKey(key); await creds.set(key, typeof val==="string"?val:JSON.stringify(val)); logger.info("set:",key); return {ok:true}; });
+  handle("credentials:set", async (_e, key, val) => { _validateKey(key); _rejectReserved(key); await creds.set(key, typeof val==="string"?val:JSON.stringify(val)); logger.info("set:",key); return {ok:true}; });
   handle("credentials:get", async (_e, key) => { requireString(key,"key"); const v=await creds.get(key); return v===null?null:{ exists: true, key }; });
-  handle("credentials:save", async (_e, e) => { if (!e||typeof e!=="object") throw new ConfigError("entry must be object","entry"); _validateKey(e.key); await creds.set(e.key, typeof e.value==="string"?e.value:JSON.stringify(e.value)); logger.info("saved:",e.key); return {ok:true,key:e.key}; });
-  handle("credentials:delete", async (_e, key) => { requireString(key,"key"); await creds.delete(key); logger.info("deleted:",key); return {ok:true}; });
+  handle("credentials:save", async (_e, e) => { if (!e||typeof e!=="object") throw new ConfigError("entry must be object","entry"); _validateKey(e.key); _rejectReserved(e.key); await creds.set(e.key, typeof e.value==="string"?e.value:JSON.stringify(e.value)); logger.info("saved:",e.key); return {ok:true,key:e.key}; });
+  handle("credentials:delete", async (_e, key) => { requireString(key,"key"); _rejectReserved(key); await creds.delete(key); logger.info("deleted:",key); return {ok:true}; });
   handle("credentials:get-for-url", async (_e, url) => { requireString(url,"url"); try { const h=new URL(url).hostname; const f=await getForHostname(h); return f?{exists:true,hostname:h,label:f.label}:null; } catch(_){return null;} });
 
   // FEATURE (2026-07-22): opens a real, visible vendor portal window and
@@ -313,4 +320,4 @@ function registerCredentialIPC() {
   logger.info("Credentials IPC handlers registered");
 }
 
-module.exports = { registerCredentialIPC, getForHostname, VENDOR_CRED_KEYS, VENDOR_TEST_URLS };
+module.exports = { registerCredentialIPC, getForHostname, VENDOR_CRED_KEYS, VENDOR_TEST_URLS, RESERVED_KEYS, _rejectReserved };

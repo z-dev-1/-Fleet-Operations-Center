@@ -35,4 +35,30 @@ describe('ai/status queue depth', () => {
       relay.queueStats = orig;
     }
   });
+  it('lanes.quick is off / down / up and never changes the roll-up', () => {
+    const relay = require('../src/orcha/relay');
+    const origStatus = relay.getStatus, origMode = relay.isQuickMode;
+    const run = (quickUp, quickMode) => {
+      relay.getStatus = () => ({ backends: { orcha: false, claude: false, quick: quickUp } });
+      relay.isQuickMode = () => quickMode;
+      return status.snapshot();
+    };
+    try {
+      let s = run(false, false);
+      expect(s.lanes.quick).toEqual({ status: 'off' });
+      expect(s.board['Amazon Quick']).toBe('Off');
+      s = run(false, true);
+      expect(s.lanes.quick).toEqual({ status: 'down' });
+      expect(s.board['Amazon Quick']).toBe('Down');
+      const offRollup = s.overall.status;
+      s = run(true, true);
+      expect(s.lanes.quick).toEqual({ status: 'up' });
+      expect(s.board['Amazon Quick']).toBe('Healthy');
+      // Quick alone cannot turn "AI down" green: roll-up is unchanged.
+      expect(s.overall.status).toBe(offRollup);
+    } finally {
+      relay.getStatus = origStatus;
+      relay.isQuickMode = origMode;
+    }
+  });
 });

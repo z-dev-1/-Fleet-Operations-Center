@@ -21,6 +21,7 @@ const logger = require('../utils/logger')('ipc:ai');
 const fs     = require('fs');
 const { handle, requireString, requireStringMax, requireArrayMax } = require('./_safe');
 const { ConfigError } = require('../utils/errors');
+const { fleetChatAsk } = require('../ai/fleet-chat-route');
 
 // Module-scope handle to the app ctx (set in registerAIHandlers). Lets the
 // standalone processOrchaAction() — which has no ctx of its own — reach the
@@ -1393,16 +1394,9 @@ function registerAIHandlers(ctx) {
       + unavail.slice(0, 40).map(r => r.equipmentId + ' | ' + (r.vendor || 'no vendor') + ' | ' + (r.lifecycleReason || '') + ' | ' + (r.domicileSite || '') + ' | Down: ' + (r.workDuration || '?')).join('\n')
       + '\n';
     prompt = ORCHA_DIRECTIVE + fleetSummary + '\n\nUser: ' + prompt;
-    try {
-      const text = await sendOrchaChat(prompt);
-      return { ok: true, text, path: 'chat' };
-    } catch (e) {
-      logger.warn('Fleet Chat fallback to askOrcha:', e.message);
-      const result = await askOrcha(prompt);
-      // askOrcha may return a string or an object — normalise
-      if (typeof result === 'string') return { ok: true, text: result, path: 'fallback' };
-      return { ...result, path: 'fallback' };
-    }
+    // Quick modes (Quick enabled + connected) route through the relay; every
+    // other case keeps the persistent Orcha chat with askOrcha fallback.
+    return fleetChatAsk(prompt, { relay, sendOrchaChat, askOrcha, logger });
     }));
   });
 
@@ -1524,6 +1518,9 @@ function registerAIHandlers(ctx) {
 
   // Test the Claude Code path directly
   handle('ai:test-claude', () => relay.testClaude());
+
+  // Amazon Quick lane: Test / Connect / Forget / Status (sender-guarded).
+  require('./ai-quick').registerQuickIPC(handle, relay, require('../orcha/awareness/screen-context'));
 
   // Daily Notes - open Relay + Offsite windows side-by-side (with auto-login)
   handle('daily-notes:open-windows', async (_e, opts) => {

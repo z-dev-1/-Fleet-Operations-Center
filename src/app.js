@@ -85,6 +85,8 @@ app.on('before-quit', () => {
   // preventDefault(): tray Quit / app:quit use app.exit(0), and the Ctrl+R
   // restart emits before-quit then calls app.exit(0) right after.
   try { const p = require.resolve('./workers/supervisor'); if (require.cache[p]) require.cache[p].exports.onBeforeQuit(); } catch (_) {}
+  // Amazon Quick lane: destroy the hidden Quick window (pending asks reject QUICK_WINDOW_GONE).
+  try { require('./orcha/relay').shutdownQuick(); } catch (_) {}
 });
 app.on('will-quit', () => { try { const p = require.resolve('./workers/supervisor'); if (require.cache[p]) require.cache[p].exports.onWillQuit(); } catch (_) {} });
 
@@ -707,6 +709,9 @@ function _startAutoSync() {
     try { require('./aperia/auto-auth').start(_ctx); } catch (e) { log.warn('[aperia] auto-auth start failed (non-fatal): ' + (e && e.name)); }
     // Tire Alerts on by default once Aperia is connected (unless the user switched them off).
     try { require('./aperia/alerts-auto').start(_ctx); } catch (e) { log.warn('[aperia] alerts-auto start failed (non-fatal): ' + (e && e.name)); }
+    // Amazon Quick lane: the only startup warm, 20 s after the main window.
+    // warmQuick() is a no-op unless a Quick mode is selected and Quick is enabled.
+    { const t = setTimeout(() => { try { require('./orcha/relay').warmQuick(); } catch (_) {} }, 20000); if (t && t.unref) t.unref(); }
   } else {
     log.info('First launch — showing setup wizard');
     _windowApi.showSetupWizard();
@@ -879,6 +884,12 @@ function _startAutoSync() {
   if (process.env.FLEET_DEV_APERIA_PROBE === '1') {
     try { require('./dev/dev-aperia-probe').start({ log }); }
     catch (e) { log.warn('[aperia-probe] could not start: ' + (e && e.name)); }
+  }
+
+  // DEV-ONLY Amazon Quick lane live smoke (dev aid): FLEET_DEV_QUICK_SMOKE=1. Inert unless set.
+  // Runs testQuick, parallel asks, a long answer and data-lookup prompts; logs outcomes only.
+  if (process.env.FLEET_DEV_QUICK_SMOKE === '1') {
+    try { require('./dev/dev-quick-smoke').start({ log }); } catch (_) {}
   }
 
   // One-shot READ-ONLY RCA API self-test (dev aid): FLEET_RCA_SELFTEST=<wrUuid>.

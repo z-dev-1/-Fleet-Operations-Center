@@ -227,6 +227,7 @@ function _snapAI() {
   const lanes = [];
   if (backends.orcha) lanes.push('Orcha');
   if (backends.claude) lanes.push('Claude');
+  if (backends.quick) lanes.push('Quick');
   let status, detail;
   if (anyUp) {
     status = (backends.orcha && backends.claude) ? STATUS.GREEN : STATUS.GREEN;

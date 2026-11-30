@@ -52,6 +52,8 @@ function _lanes() {
     // Bedrock is a last-resort fallback; presence of the SDK path is the only
     // honest signal without making a live call.
     bedrock: { status: _safe(() => { require('../scrapers/bedrock'); return 'fallback'; }, 'unknown') },
+    // Amazon Quick lane: 'off' unless a Quick mode is selected. Not part of anyUp.
+    quick: { status: backends.quick ? 'up' : (_safe(() => require('../orcha/relay').isQuickMode(), false) ? 'down' : 'off') },
   };
 }
 
@@ -255,6 +257,7 @@ function snapshot(opts) {
       'Orcha WS': lanes.orcha.status === 'up' ? 'Healthy' : (lanes.orcha.status === 'unknown' ? 'Unknown' : 'Down'),
       'Claude Code': lanes.claude.status === 'up' ? 'Healthy' : (lanes.claude.status === 'unknown' ? 'Unknown' : 'Down'),
       'Bedrock': lanes.bedrock.status === 'fallback' ? 'Available' : 'Unknown',
+      'Amazon Quick': lanes.quick.status === 'up' ? 'Healthy' : (lanes.quick.status === 'off' ? 'Off' : 'Down'),
       'Tool Registry': components.toolRegistry,
       'Memory': components.memory,
       'Trace Store': components.traceStore,

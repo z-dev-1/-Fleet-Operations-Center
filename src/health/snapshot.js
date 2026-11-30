@@ -219,13 +219,16 @@ function _aiSection(deps, now) {
   const akiLane = (q.akiLane && typeof q.akiLane === 'object' && !Array.isArray(q.akiLane))
     ? Object.assign({ state: _str(q.akiLane.state, 20) || 'unknown' }, _nums(q.akiLane) || {})
     : null;
+  const quickLane = (q.quickLane && typeof q.quickLane === 'object' && !Array.isArray(q.quickLane))
+    ? Object.assign({ state: _str(q.quickLane.state, 20) || 'unknown' }, _nums(q.quickLane) || {})
+    : null;
   const out = {
     at: memo.at,
     overall: {
       status: _str(overall.status, 20) || 'unknown',
       reasons: Array.isArray(overall.reasons) ? overall.reasons.slice(0, MAX_REASONS).map((r) => _clip(r, 120)) : [],
     },
-    lanes: { fleetBrain: laneStr(lanes.fleetBrain), orcha: laneStr(lanes.orcha), claude: laneStr(lanes.claude), bedrock: laneStr(lanes.bedrock) },
+    lanes: { fleetBrain: laneStr(lanes.fleetBrain), orcha: laneStr(lanes.orcha), claude: laneStr(lanes.claude), bedrock: laneStr(lanes.bedrock), quick: laneStr(lanes.quick) },
     queue: {
       active: _num(q.active), waiting: _num(q.waiting), max: _num(q.max), reserve: _num(q.reserve),
       oldestWaitMs: _num(q.oldestWaitMs), byPriority,
@@ -235,6 +238,7 @@ function _aiSection(deps, now) {
     flags: _nums(q.flags, 1),
   };
   if (akiLane) out.akiLane = akiLane;
+  if (quickLane) out.quickLane = quickLane;
   return out;
 }
 

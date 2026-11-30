@@ -368,6 +368,10 @@ expose('ai', {
   getAIConfig:      ()             => ipcRenderer.invoke('ai:get-ai-config'),
   saveAIConfig:     (cfg)          => ipcRenderer.invoke('ai:save-ai-config', cfg),
   testClaude:       ()             => ipcRenderer.invoke('ai:test-claude'),
+  testQuick:        ()             => ipcRenderer.invoke('ai:test-quick'),
+  connectQuick:     ()             => ipcRenderer.invoke('ai:quick-connect'),
+  forgetQuick:      ()             => ipcRenderer.invoke('ai:quick-forget'),
+  quickStatus:      ()             => ipcRenderer.invoke('ai:quick-status'),
   onAIStatusChanged:(cb)           => on('ai:status-changed', cb),
   // S28-Sprint1: dismiss anomaly alert
   dismissAlert:     (alertId)      => ipcRenderer.invoke('orcha:dismiss-alert', alertId),

@@ -169,7 +169,7 @@ describe('health snapshot — shape', () => {
   it('ai: lanes, queue, latency from gateway (no bySource), claudePool, flags', () => {
     const { deps } = mkDeps();
     const a = health.buildSnapshot(deps).ai;
-    expect(a.lanes).toEqual({ fleetBrain: 'up', orcha: 'up', claude: 'down', bedrock: 'fallback' });
+    expect(a.lanes).toEqual({ fleetBrain: 'up', orcha: 'up', claude: 'down', bedrock: 'fallback', quick: 'unknown' });
     expect(a.overall).toEqual({ status: 'up', reasons: ['one AI lane unavailable'] });
     expect(a.queue.byPriority.high).toEqual({ active: 0, waiting: 1 });
     expect(a.queue).toMatchObject({ active: 1, waiting: 2, max: 4, reserve: 1, oldestWaitMs: 1500 });
@@ -193,6 +193,27 @@ describe('health snapshot — shape', () => {
       toolsUsed: 3, enabled: true, allowUntrusted: false });
     expect(a.akiLane.secret).toBeUndefined();
     expect(a.akiLane.lastErrorCode).toBeUndefined();
+    expect('quickLane' in a).toBe(false);
+  });
+
+  it('ai: quickLane mapped (state + numbers/booleans only) and lanes.quick passed through', () => {
+    const { deps } = mkDeps();
+    const base = deps.relay.queueStats;
+    deps.relay = { queueStats: () => Object.assign(base(), {
+      quickLane: { state: 'warming', active: true, busy: 0, queued: 1, max: 2, calls: 3, ok: 2, failed: 1,
+        enabled: true, allowUntrusted: false, configured: true, demux: true, lastErrorCode: 'QUICK_TIMEOUT',
+        threadMode: 'fresh', capturedAt: '2026-11-01T00:00:00Z', secret: 'x' },
+    }) };
+    const baseAi = deps.aiStatus.snapshot;
+    deps.aiStatus = { snapshot: () => { const s = baseAi(); s.lanes = Object.assign({}, s.lanes, { quick: { status: 'down' } }); return s; } };
+    const a = health.buildSnapshot(deps).ai;
+    expect(a.lanes.quick).toBe('down');
+    expect(a.quickLane).toMatchObject({ state: 'warming', active: true, busy: 0, queued: 1, max: 2, calls: 3, ok: 2, failed: 1,
+      enabled: true, allowUntrusted: false, configured: true, demux: true });
+    expect(a.quickLane.secret).toBeUndefined();
+    expect(a.quickLane.lastErrorCode).toBeUndefined();
+    expect(a.quickLane.threadMode).toBeUndefined();
+    expect(a.quickLane.capturedAt).toBeUndefined();
   });
 
   it('auth: whitelisted fields only, no nextRetryAt / aapProbe / lastRecovery', () => {
