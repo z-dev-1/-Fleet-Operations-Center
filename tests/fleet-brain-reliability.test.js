@@ -204,6 +204,49 @@ describe('fleet-brain: reconnect after give-up', () => {
     expect(fleetBrain.getStatus().probing).toBe(false);
   });
 
+  it('seam: probe ticks drive the real supervisor (60 s throttle) to one hung restart, then fleet-brain switches back', async () => {
+    const sup = require('../src/orcha/orcha-supervisor');
+    sup._resetForTests();
+    let procs = ['Orcha.exe', 'orcha-agent.exe'];
+    let portUp = false;
+    const kills = [];
+    const spawns = [];
+    const deps = {
+      portOpen: async () => portUp,
+      orchaProcs: async () => procs.slice(),
+      killProcs: async (names) => { kills.push(names); procs = []; },
+      findLauncher: () => 'C:\\fake\\orcha-launch.cmd',
+      findAgentExe: () => 'C:\\fake\\orcha-agent.exe',
+      spawn: (cmd, args) => { spawns.push([cmd, args]); procs = ['Orcha.exe']; return { unref() {} }; },
+      sleep: async () => {},
+      now: () => Date.now(),
+    };
+    const statuses = [];
+    T.setEnsureLocalOrcha(() => { sup.ensureRunning(4799, { deps }).then((s) => statuses.push(s)); });
+    try {
+      await giveUp();
+      const probe = vi.fn(async () => portUp);
+      T.setProbe(probe);
+      for (let i = 0; i < 900 && !kills.length; i++) await vi.advanceTimersByTimeAsync(1000);
+      expect(kills).toEqual([sup.ORCHA_IMAGE_NAMES]);
+      expect(spawns).toHaveLength(1);
+      expect(spawns[0][1]).toEqual(['/d', '/c', 'C:\\fake\\orcha-launch.cmd']);
+      expect(statuses).toContain('booting');
+      expect(statuses).toContain('restarted');
+      expect(probe.mock.calls.length).toBeGreaterThan(0);
+      expect(fleetBrain.getStatus().wsGaveUp).toBe(true);
+
+      portUp = true;
+      mode = 'manual';
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(fleetBrain.getStatus().wsGaveUp).toBe(false);
+      expect(kills).toHaveLength(1);
+      expect(spawns).toHaveLength(1);
+    } finally {
+      sup._resetForTests();
+    }
+  });
+
   it('stale frames from a retired socket are ignored', async () => {
     mode = 'manual';
     fleetBrain.init();
