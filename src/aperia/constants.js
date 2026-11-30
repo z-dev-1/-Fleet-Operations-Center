@@ -36,6 +36,9 @@ const SCOPE_ID_RE = /^\d{1,12}$/;
 // "unitParams" in aperia_scope_pref.json (scope-pref.unitParams()), limited to these names.
 const UNIT_SEARCH_PARAMS = Object.freeze(['fleetVehicleId', 'fleetVehicleIds', 'search']);
 const UNIT_VALUE_RE = /^[A-Za-z0-9._-]{1,40}$/;
+// Per-unit searches read page 0 only at this size: an ignored param returns the whole fleet, and an exact
+// unit match has at most a few rows.
+const UNIT_PAGE_SIZE = 10;
 
 function _page(n) { const p = Number(n); return Number.isInteger(p) && p >= 0 ? p : 0; }
 
@@ -62,13 +65,13 @@ function vehiclesPath(page, scope) {
 }
 
 /**
- * vehiclesUnitPath(page, param, unit) -> '/api/v1/vehicles?page=N&size=500&<param>=<unit>' | null when the
+ * vehiclesUnitPath(page, param, unit) -> '/api/v1/vehicles?page=N&size=10&<param>=<unit>' | null when the
  * param is not a UNIT_SEARCH_PARAMS name or the unit is not a plain unit id.
  */
 function vehiclesUnitPath(page, param, unit) {
   const u = String(unit == null ? '' : unit).trim();
   if (!UNIT_SEARCH_PARAMS.includes(param) || !UNIT_VALUE_RE.test(u)) return null;
-  return VEHICLES_PATH + '?page=' + _page(page) + '&size=' + PAGE_SIZE + '&' + param + '=' + encodeURIComponent(u);
+  return VEHICLES_PATH + '?page=' + _page(page) + '&size=' + UNIT_PAGE_SIZE + '&' + param + '=' + encodeURIComponent(u);
 }
 
 /** accountsPath(page) -> '/api/v1/accounts?page=N&size=500' (rows in `accounts`). */
@@ -258,7 +261,7 @@ module.exports = {
   HOST, BASE_URL, PORTAL_URL, API_PREFIX, PARTITION, PAGE_SIZE,
   VEHICLES_PATH, ISSUES_BY_VEHICLE_PATH, VEHICLE_ID_RE, vehiclesPath, vehiclePath, issuesByVehiclePath,
   ACCOUNTS_PATH, accountsPath, VEHICLE_GROUPS_PATH, vehicleGroupsPath, SCOPE_PARAMS,
-  UNIT_SEARCH_PARAMS, vehiclesUnitPath,
+  UNIT_SEARCH_PARAMS, UNIT_PAGE_SIZE, vehiclesUnitPath,
   WS_URL, WS_PATH, WS_TOKEN_PARAM, WS_MINT_PATH, WS_MINT_CONFIRMED, WS_TOKEN_SOURCE,
   WS_PING, WS_PONG, WS_PING_MS, WS_MAX_RECONNECTS, WS_EVENT_TYPES, WS_ALERT_TYPES, APERIA_WS_ENABLED,
   FORBIDDEN_PATH_RES, FORBIDDEN_ENDPOINTS, WRITE_METHODS, ALLOWED_METHODS,

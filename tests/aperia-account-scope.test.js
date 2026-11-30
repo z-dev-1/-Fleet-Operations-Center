@@ -407,6 +407,22 @@ describe('per-unit fallback for units the scoped searches miss', () => {
     expect(client.scopeStatus()).toMatchObject({ state: 'scoped', notInAperia: 1 });
   });
 
+  it('per-unit searches read page 0 only: an ignored param reporting many pages is never paged through', async () => {
+    // Ignored params return the full fleet split over 18 pages; one "narrowing" param reports 3 matches on
+    // 2 pages (more than page 0 holds) -> also unverified. Only page 0 is requested per probe.
+    const intercept = (p) => {
+      if (!UNIT_RE.test(p)) return null;
+      const q = new URLSearchParams(p.split('?')[1]);
+      if (q.has('search')) return { ok: true, value: { vehicles: [pii(VEHICLES[4])], totalElements: 3, totalUnfilteredElements: 9000, totalPages: 2 } };
+      return { ok: true, value: { vehicles: VEHICLES.slice(0, 2).map(pii), totalElements: 9000, totalUnfilteredElements: 9000, totalPages: 18 } };
+    };
+    const { transport, ctx } = setup({ intercept });
+    expect((await client.buildIndex(ctx)).ok).toBe(true);
+    expect(unitCalls(transport)).toEqual(C.UNIT_SEARCH_PARAMS.map((k) => C.vehiclesUnitPath(0, k, 'A1')));
+    expect(unitCalls(transport).every((p) => /[?&]page=0&/.test(p) && p.includes('&size=' + C.UNIT_PAGE_SIZE + '&'))).toBe(true);
+    expect(fullPulls(transport)).toEqual([C.vehiclesPath(0)]);
+    expect(unitLines()).toEqual([expect.objectContaining({ perUnitParam: null, fallbackFull: true, probes: C.UNIT_SEARCH_PARAMS.length })]);
+  });
   it('a fleetVehicleId mismatch is rejected: on the probe (next candidate tried) and on a unit search (full pull, param dropped)', async () => {
     const s1 = setup({ unitParam: 'fleetVehicleId', unitMismatch: () => true });
     await client.buildIndex(s1.ctx);
@@ -519,7 +535,7 @@ describe('per-unit fallback for units the scoped searches miss', () => {
 
 describe('per-unit search paths and the unitParams pref', () => {
   it('vehiclesUnitPath + isAllowedApiPath: one unit key on /vehicles only, plain value, never with a scope param', () => {
-    expect(C.vehiclesUnitPath(0, 'fleetVehicleId', '322599')).toBe('/api/v1/vehicles?page=0&size=500&fleetVehicleId=322599');
+    expect(C.vehiclesUnitPath(0, 'fleetVehicleId', '322599')).toBe('/api/v1/vehicles?page=0&size=10&fleetVehicleId=322599');
     for (const k of C.UNIT_SEARCH_PARAMS) expect(C.isAllowedApiPath(C.vehiclesUnitPath(0, k, 'B12195'))).toBe(true);
     expect(C.vehiclesUnitPath(0, 'vin', '322599')).toBe(null);
     expect(C.vehiclesUnitPath(0, 'search', 'a b')).toBe(null);

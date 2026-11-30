@@ -8,7 +8,7 @@
  *     pullAccounts() -> { ok, rows:[{id,name,vehiclesCount}] }   (all /api/v1/accounts pages)
  *     pullGroups()   -> { ok, rows:[{id,name,accountId,accountName,vehiclesCount}] } (all /api/v1/vehiclegroups pages)
  *     pullVehicles(q|null, expectCount) -> { ok, rows, verified } (q = { accountId }; null = the full pull)
- *     pullUnit(param, unit) -> { ok, rows, totalElements, totalUnfiltered } (one per-unit /vehicles search)
+ *     pullUnit(param, unit) -> { ok, rows, totalElements, totalUnfiltered } (one per-unit /vehicles search, page 0 only)
  *     unitParams -> the per-unit param try order (scope-pref.unitParams(); default C.UNIT_SEARCH_PARAMS)
  *     scope = { sig, builtAt, accounts:[{domicile,id,name,vehiclesCount,learned}],
  *               groups:[{name,domicile,operator,id,vehiclesCount}], unmatched, unresolvedGroups, notInAperia,
@@ -59,10 +59,12 @@ function _endsWithOp(name, op) {
 /**
  * _unitCheck(r, unit) -> 'found' | 'none' | 'unverified' for one per-unit search response. Verified only when
  * the server filter applied (totalElements < totalUnfilteredElements) and every returned row's
- * fleetVehicleId equals the unit (normUnit). 'none' = filter applied, 0 rows (not in Aperia).
+ * fleetVehicleId equals the unit (normUnit). 'none' = filter applied, 0 rows (not in Aperia). Only page 0
+ * is read, so more matches than page-0 rows (an exact unit match never spans pages) is 'unverified'.
  */
 function _unitCheck(r, unit) {
   if (!Number.isInteger(r.totalUnfiltered) || !(r.totalElements < r.totalUnfiltered)) return 'unverified';
+  if (r.totalElements > r.rows.length) return 'unverified';
   if (r.rows.some((row) => normUnit(row.fleetVehicleId) !== unit)) return 'unverified';
   return r.rows.length ? 'found' : 'none';
 }

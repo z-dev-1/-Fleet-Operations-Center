@@ -74,8 +74,9 @@ async function _get(apiPath, ctx) {
 function _aborted(signal) { return !!(signal && signal.aborted); }
 
 /**
- * _allPages(pathFn, parse, {ctx, signal}) -> { ok:true, rows, totalPages, totalElements, totalUnfiltered } | { ok:false, code }
- * totalUnfiltered: page 0's totalUnfilteredElements (null when absent).
+ * _allPages(pathFn, parse, {ctx, signal, maxPages}) -> { ok:true, rows, totalPages, totalElements, totalUnfiltered } | { ok:false, code }
+ * totalUnfiltered: page 0's totalUnfilteredElements (null when absent). maxPages (default C.MAX_PAGES)
+ * caps the pages read; the per-unit search uses 1.
  */
 async function _allPages(pathFn, parse, opts) {
   const o = opts || {};
@@ -83,7 +84,7 @@ async function _allPages(pathFn, parse, opts) {
   let totalPages = 1;
   let totalElements = 0;
   let totalUnfiltered = null;
-  for (let page = 0; page < Math.min(totalPages, C.MAX_PAGES); page++) {
+  for (let page = 0; page < Math.min(totalPages, o.maxPages || C.MAX_PAGES); page++) {
     if (_aborted(o.signal)) return { ok: false, code: 'APERIA_CANCELLED', cancelled: true };
     const r = await _get(pathFn(page), o.ctx);
     if (!r || !r.ok) return { ok: false, code: (r && r.code) || 'APERIA_INTERNAL' };
@@ -148,8 +149,9 @@ async function _scopedPages(kind, ctx, signal) {
     pullAccounts: () => _allPages(C.accountsPath, P.parseAccountsPage, o),
     pullGroups: () => _allPages(C.vehicleGroupsPath, P.parseVehicleGroupsPage, o),
     pullVehicles: (q, expectCount) => _pull('vehicles', q, o, expectCount),
+    // Page 0 only (small size): an ignored param returns the whole fleet, so never page through it.
     pullUnit: (param, unit) => (C.vehiclesUnitPath(0, param, unit)
-      ? _allPages((pg) => C.vehiclesUnitPath(pg, param, unit), P.parseVehiclesPage, o)
+      ? _allPages((pg) => C.vehiclesUnitPath(pg, param, unit), P.parseVehiclesPage, { ctx, signal, maxPages: 1 })
       : Promise.resolve({ ok: false, code: 'APERIA_INVALID_INPUT' })),
     unitParams: _unitParams(),
   });
