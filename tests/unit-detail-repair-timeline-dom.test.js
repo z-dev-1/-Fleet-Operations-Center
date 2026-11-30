@@ -160,6 +160,38 @@ describe('unit-detail Repair Timeline (structured + legacy modes)', () => {
     expect(blocks[0].querySelectorAll('.dp-wo-cause__label').map((n) => n.textContent)).toEqual(['Reason:', 'Status:', 'Work Done:']);
   });
 
+  it('review #5 (320170): the "Ready for pickup" pill is hidden while the completion rule says not complete; shown with a credible completion', async () => {
+    const tag = () => doc.querySelector('.dp-wo-card .dp-ai-tag--status');
+    const st320170 = { topLine: '3 days OOS \u00b7 Awaiting tow / at yard \u00b7 ETR Unknown', next: 'correct AAP status', situation: { text: 'Repair stage: Awaiting tow / at yard.' },
+      weOwe: [{ key: 'correct', text: 'correct AAP status' }], towPending: true, completion: null,
+      lines: { header: 'Waiting on: Uptime Center (tow assignment) since 11/26 \u00b7 We owe: correct AAP status', lastOurs: '' }, location: null };
+    const u = (id) => unitOf(id, { savedRepairStatus: 'Ready for pickup', savedPrimaryComponent: 'CHASSIS' });
+    const id = nextId();
+    let release;
+    const gate = new Promise((r) => { release = r; });
+    useFleet(fakeFleet({ rtGet: vi.fn(async () => { await gate; return payload(id, [ev(1)], { status: st320170 }); }) }));
+    await mount(u(id));
+    expect(tag().hidden).toBe(false);                     // cold open, no payload yet: today's card
+    release();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(tag().hidden).toBe(true);
+    expect(doc.querySelector('.dp-wo-card .dp-ai-tag--component').hidden).toBe(false);
+    expect(doc.querySelector('.dp-wo-cause-block').textContent).toContain('Awaiting tow / at yard');
+    // a cached payload paints synchronously with the pill already hidden
+    doc.body.innerHTML = m.renderRepairPane(u(id));
+    expect(tag().hidden).toBe(true);
+    // credible completion (321908-shaped): the pill stays
+    const id2 = nextId();
+    useFleet(fakeFleet({ rtGet: server(id2, [ev(1)], { status: Object.assign({}, st320170, { towPending: false, completion: { at: AT, source: 'decisiv' } }) }).get }));
+    await mount(u(id2));
+    expect(tag().hidden).toBe(false);
+    // a non-completion status is never hidden
+    const id3 = nextId();
+    useFleet(fakeFleet({ rtGet: server(id3, [ev(1)], { status: st320170 }).get }));
+    await mount(unitOf(id3, { savedRepairStatus: 'Repair in progress' }));
+    expect(tag().hidden).toBe(false);
+  });
+
   it('"Reason: Unknown" instead of a missing line', async () => {
     const id = nextId();
     useFleet(fakeFleet());

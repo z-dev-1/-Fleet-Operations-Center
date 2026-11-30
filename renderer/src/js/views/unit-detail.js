@@ -35,7 +35,7 @@ import { isSafeHistoryUrl, isAmazonHost as _isAmazonHost, isSafeIdLinkUrl, wireI
 import { renderFollowUpText, relayActionDraftUnit, sanitizeFollowUpItem, followUpComposerFacts, buildFollowUpSlotPrompt, parseFollowUpSlots } from './relay-actions.js';
 import { GATE_SENTENCES } from './autopilot-logic.js';
 import { openCommentModal } from './relay-actions.js';
-import { causeBlockHtml, eventItemHtml, eventListHtml, legacyItemsHtml, legacyGroupHtml, moreButtonHtml, correctionDraftText } from './repair-timeline-logic.js';
+import { causeBlockHtml, aiStatusTagHidden, eventItemHtml, eventListHtml, legacyItemsHtml, legacyGroupHtml, moreButtonHtml, correctionDraftText } from './repair-timeline-logic.js';
 export { isSafeHistoryUrl, isSafeIdLinkUrl, wireIdLinks } from './id-links.js';
 
 let _panel    = null;
@@ -872,7 +872,11 @@ function _rtToLegacy(st) {
   if (prev === 'structured' || st.lastTimeline != null) {
     _rtPaintLegacy(st, st.lastTimeline != null ? st.lastTimeline : (st.unit.repairTimeline || ''));
   }
-  if (prev === 'structured') _rtOuter(document.querySelector('.dp-wo-cause-block'), causeBlockHtml(st.unit, null));
+  if (prev === 'structured') {
+    _rtOuter(document.querySelector('.dp-wo-cause-block'), causeBlockHtml(st.unit, null));
+    var aiTag = document.querySelector('.dp-wo-card .dp-ai-tag--status');
+    if (aiTag) aiTag.hidden = false;
+  }
 }
 function _rtSchedule(st) {
   if (st.dead) return;
@@ -906,6 +910,8 @@ function _rtApply(st, p) {
   var tl = document.querySelector('.dp-orcha-timeline');
   if (!tl) return;
   _rtOuter(document.querySelector('.dp-wo-cause-block'), causeBlockHtml(st.unit, p));
+  var aiTag = document.querySelector('.dp-wo-card .dp-ai-tag--status');
+  if (aiTag) aiTag.hidden = aiStatusTagHidden(st.unit.savedRepairStatus, p);
   var list = tl.querySelector('.dp-rt-list');
   if (st.mode !== 'structured' || !list) {
     st.mode = 'structured';
@@ -2564,7 +2570,7 @@ export function renderRepairPane(unit){
         stale+
       '</div>'+
       ((unit.savedRepairStatus||unit.savedPrimaryComponent)?'<div class="dp-wo-card__ai-tags">'+
-        (unit.savedRepairStatus?'<span class="dp-ai-tag dp-ai-tag--status">\uD83D\uDD27 '+esc(unit.savedRepairStatus)+'</span>':'')+
+        (unit.savedRepairStatus?'<span class="dp-ai-tag dp-ai-tag--status"'+(aiStatusTagHidden(unit.savedRepairStatus,_rtPaintPayload)?' hidden':'')+'>\uD83D\uDD27 '+esc(unit.savedRepairStatus)+'</span>':'')+
         (unit.savedPrimaryComponent?'<span class="dp-ai-tag dp-ai-tag--component">\u2699\uFE0F '+esc(unit.savedPrimaryComponent)+'</span>':'')+
       '</div>':'')+
       ((unit.issueSummary||unit.issueDetails)?'<div class="dp-wo-card__desc">'+(unit.issueSummary?'<span class="dp-orcha-badge">\uD83E\uDDE0</span> '+esc((unit.issueSummary||'').split('TIMELINE:')[0].split('\\n')[0].substring(0,200)):esc(unit.issueDetails))+'</div>':'')+

@@ -165,6 +165,15 @@ export function causeBlockHtml(unit, rt, opts) {
   '</div>';
 }
 
+// The WR card's AI repair-status pill (unit.savedRepairStatus) must not claim completion while the
+// shared completion rule says the repair is not complete (tow pending or no credible completion):
+// the structured status of the open episode has completion null.
+export const COMPLETION_TAG_RE = /ready\s+for\s+pick\s*-?\s*up|\brepairs?\s+complete|\bcompleted?\b|\brepaired\b|\basset\s+(?:is\s+)?ready\b/i;
+export function aiStatusTagHidden(text, rt) {
+  const st = rt && rt.episode && rt.status;
+  return !!(st && st.completion == null && COMPLETION_TAG_RE.test(_s(text)));
+}
+
 // ── Events (design §15.2) ────────────────────────────────────────────────────
 const CLASS_KEYS = { 'Confirmed': 'confirmed', 'Completed action': 'action', 'Reported': 'reported', 'Inferred': 'inferred',
   'Calculated': 'calculated', 'Conflicting': 'conflicting', 'Manual': 'manual', 'Proposed': 'inferred' };
