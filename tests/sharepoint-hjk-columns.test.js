@@ -192,7 +192,10 @@ function unzip(buf) {
   return out;
 }
 const SHEET = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:N1"/><sheetData>' +
-  '<row r="1"><c r="A1" t="inlineStr"><is><t>CARRIER</t></is></c><c r="B1" t="inlineStr"><is><t>UNIT NUMBER</t></is></c><c r="C1" t="inlineStr"><is><t>BODY TYPE</t></is></c></row>' +
+  // Full A–N tracker header (the push finds the header by per-cell labels and needs a real header row).
+  '<row r="1">' + ['CARRIER', 'UNIT NUMBER', 'BODY TYPE', 'MAKE', 'LIFECYCLE STATE', 'REPAIR STATUS', 'PRIMARY COMPONENT',
+    'RELAY GARAGE', 'OFFSITE SHOP EVENT', 'SALESFORCE CASE', 'REPAIR UPDATES', 'ASSIGNED VENDOR', 'DATE DOWNED', '# DAYS UNAVAILABLE']
+    .map((t, i) => '<c r="' + 'ABCDEFGHIJKLMN'[i] + '1" t="inlineStr"><is><t>' + t + '</t></is></c>').join('') + '</row>' +
   '</sheetData></worksheet>';
 
 describe('H / I / J land as clickable hyperlinks in the sheet', () => {
