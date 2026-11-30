@@ -136,14 +136,29 @@ async function getDigest() {
 
 function buildRowValues(unit) {
   // Extract just manufacturer name (not "Volvo Day Cab" -> "VOLVO")
-  let make = (unit.model || unit.make || unit.manufacturer || '').toUpperCase();
+  // MAKE = manufacturer name (VOLVO, FREIGHTLINER, …). API-mode rows carry model='VNL64T300'
+  // and make/manufacturer='VOLVO'; model was wrongly checked first. Model is only a last resort.
+  let make = (unit.make || unit.manufacturer || unit.model || '').toUpperCase();
   // Strip body type from make if appended
   make = make.replace(/\s*(DAY\s*CAB|SLEEPER|BOX\s*TRUCK|TRACTOR|STANDARD)\s*/gi, '').trim();
   // Convert date: "Jun 11, 2026 09:05AM -04:00 (11 days ago)" -> "6/11/2026"
   let dateDown = '';
   let daysUnavail = '';
   const rawDate = unit.created || '';
-  if (rawDate) {
+  // API-mode rows carry ISO 8601 ("2026-11-26T15:45:50.489Z"); the legacy parser below only knew
+  // "Jun 11, 2026 09:05AM -04:00 (…)", so M got the raw ISO text and N stayed blank.
+  if (rawDate && /^\d{4}-\d{2}-\d{2}T/.test(String(rawDate))) {
+    const d = new Date(rawDate);
+    if (!isNaN(d.getTime())) {
+      try {
+        const p = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: 'numeric', day: 'numeric' }).formatToParts(d);
+        const g = (t) => (p.find((x) => x.type === t) || {}).value;
+        dateDown = g('month') + '/' + g('day') + '/' + g('year');
+      } catch (_) { dateDown = (d.getMonth() + 1) + '/' + d.getDate() + '/' + d.getFullYear(); }
+      daysUnavail = String(Math.max(0, Math.floor((Date.now() - d.getTime()) / (1000 * 60 * 60 * 24))));
+    }
+  }
+  if (rawDate && !dateDown) {
     const monMap = {jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};
     const dm = rawDate.match(/^(\w+)\s+(\d+),?\s+(\d{4})\s+(\d+):(\d+)(AM|PM)/i);
     if (dm) {

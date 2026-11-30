@@ -12,6 +12,60 @@
  * Backward-compatible: also accepts old { filePath, sheetName, units, headerRow, digest } format.
  */
 
+/**
+ * __spFindHeaderRow(wsXml, sharedStrings, hint) -> { row, groups } | { row: 0 }
+ * Finds the tracker header row by matching the expected column LABELS cell by cell
+ * (CARRIER, UNIT NUMBER, BODY TYPE, MAKE, …) in rows 1-60. Each cell counts for at most one
+ * label, so a merged title/banner cell above the header (one cell holding words like
+ * "CARRIER UNIT TRACKER") can never be mistaken for the header — the old check concatenated
+ * the whole row's text, which let such rows match. A row qualifies with CARRIER + UNIT and at
+ * least 5 labels. The configured headerRow is preferred when it qualifies; otherwise the first
+ * qualifying row wins. No qualifying row -> { row: 0 } (caller skips the sheet; never guesses).
+ */
+function __spFindHeaderRow(wsXml, sharedStrings, hint) {
+  const ss = sharedStrings || [];
+  const LABELS = [
+    ['carrier', /^CARRIER\b/], ['unit', /^UNIT\b/], ['body', /^BODY\s*TYPE/], ['make', /^MAKE\b/],
+    ['life', /^LIFECYCLE/], ['rstatus', /^REPAIR\s*STATUS/], ['comp', /^PRIMARY\s*COMPONENT/],
+    ['relay', /^RELAY\s*GARAGE/], ['offsite', /^OFFSITE/], ['sf', /^SALESFORCE/],
+    ['updates', /^REPAIR\s*UPDATES/], ['vendor', /^(ASSIGNED\s*)?VENDOR\b/], ['down', /^DATE\s*DOWN/],
+    ['days', /DAYS\s*UNAVAIL/],
+  ];
+  const dec = (s) => String(s || '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+  function cellText(cx) {
+    const t = (cx.match(/\bt="([^"]+)"/) || [])[1] || '';
+    const vv = cx.match(/<v>([\s\S]*?)<\/v>/);
+    if (t === 's' && vv) return ss[parseInt(vv[1], 10)] || '';
+    const parts = []; const tRe = /<t[^>]*>([\s\S]*?)<\/t>/g; let tm;
+    while ((tm = tRe.exec(cx)) !== null) parts.push(tm[1]);
+    if (parts.length) return dec(parts.join(''));
+    return vv ? dec(vv[1]) : '';
+  }
+  function rowGroups(cellsXml) {
+    const got = new Set();
+    const cRe = /<c\b[^>]*?(?:\/>|>([\s\S]*?)<\/c>)/g; let cm;
+    while ((cm = cRe.exec(cellsXml)) !== null) {
+      const txt = cellText(cm[0]).toUpperCase().replace(/[#:]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (!txt) continue;
+      for (const [k, re] of LABELS) { if (!got.has(k) && re.test(txt)) { got.add(k); break; } }
+    }
+    return got;
+  }
+  const ok = (g) => g.has('carrier') && g.has('unit') && g.size >= 5;
+  const hintN = parseInt(hint, 10);
+  let first = 0; let firstGroups = 0;
+  const scanRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g; let m;
+  while ((m = scanRe.exec(wsXml)) !== null) {
+    const rn = parseInt(m[1], 10);
+    if (rn > 60) break;
+    const g = rowGroups(m[2]);
+    if (!ok(g)) continue;
+    if (rn === hintN) return { row: rn, groups: g.size };
+    if (!first) { first = rn; firstGroups = g.size; }
+  }
+  return first ? { row: first, groups: firstGroups } : { row: 0 };
+}
+
 async function spPushWorksheet(config) {
   const SP = 'https://amazon.sharepoint.com';
   const results = { pushed: 0, updated: 0, removed: 0, errors: 0, log: [] };
@@ -354,31 +408,13 @@ async function spPushWorksheet(config) {
     if (!Number.isFinite(_hr) || _hr < 1) _hr = 16;
 
     (function _autoFindHeaderRow() {
-      function rowSigText(cellsXml) {
-        let txt = '';
-        const cRe = /<c\b[^>]*?(?:\/>|>([\s\S]*?)<\/c>)/g; let ccm;
-        while ((ccm = cRe.exec(cellsXml)) !== null) {
-          const cx = ccm[0]; const ta = (cx.match(/\bt="([^"]+)"/) || [])[1] || '';
-          const vv = cx.match(/<v>([\s\S]*?)<\/v>/);
-          if (ta === 's' && vv) txt += ' ' + (sharedStrings[parseInt(vv[1], 10)] || '');
-          else { const im = cx.match(/<t[^>]*>([\s\S]*?)<\/t>/); if (im) txt += ' ' + im[1]; else if (vv) txt += ' ' + vv[1]; }
-        }
-        return txt.toUpperCase();
-      }
-      let found = 0;
-      const scanRe = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g; let scm;
-      while ((scm = scanRe.exec(wsXml)) !== null) {
-        const rNum = parseInt(scm[1], 10);
-        if (rNum > 60) break;
-        const tu = rowSigText(scm[2]);
-        if (tu.includes('CARRIER') && tu.includes('UNIT') && (tu.includes('BODY TYPE') || tu.includes('REPAIR UPDATES') || tu.includes('LIFECYCLE'))) { found = rNum; break; }
-      }
-      if (found) {
-        if (found !== _hr) log('[' + sheetLabel + '] [HEADER] auto-located at row ' + found + ' (config hint ' + _hr + ')');
-        else log('[' + sheetLabel + '] [HEADER] confirmed at row ' + found);
-        _hr = found;
+      const hit = __spFindHeaderRow(wsXml, sharedStrings, _hr);
+      if (hit.row) {
+        if (hit.row !== _hr) log('[' + sheetLabel + '] [HEADER] auto-located at row ' + hit.row + ' (' + hit.groups + ' labels; config hint ' + _hr + ')');
+        else log('[' + sheetLabel + '] [HEADER] confirmed at row ' + hit.row + ' (' + hit.groups + ' labels)');
+        _hr = hit.row;
       } else {
-        log('[' + sheetLabel + '] ERROR: header band not found in rows 1-60. Skipping sheet.');
+        log('[' + sheetLabel + '] ERROR: header row (CARRIER / UNIT NUMBER / BODY TYPE / MAKE … as separate cells) not found in rows 1-60. Skipping sheet.');
         results.errors++; sheetCfg._skip = true;
       }
     })();
@@ -771,6 +807,8 @@ async function spVerifyWorkbook(config) {
       rec.found = true;
       const wsXml = new TextDecoder().decode(await inflate(wsEnt.compData, wsEnt.method));
       let hr = parseInt(s.headerRow, 10); if (!Number.isFinite(hr) || hr < 1) hr = 16;
+      // Use the same label-based header finder as the push so read-back counts the same rows.
+      { const hit = __spFindHeaderRow(wsXml, sharedStrings, hr); if (hit.row) hr = hit.row; rec.headerRow = hr; }
 
       // Map unit id -> row and capture col E (lifecycle) for that row.
       const idToRow = {}; const rowLifecycle = {};
