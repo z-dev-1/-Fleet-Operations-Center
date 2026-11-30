@@ -1238,6 +1238,10 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
           rows, count: rows.length, unavailableCount: ds.unavailableCount,
           scrapedAt: now, syncedAt: now, stale: false, source: 'aap-api',
         };
+        // Repair timeline location (design §16): copy the stored class onto each down row as
+        // row.rtLocation before the save (synchronous, one indexed read per down row; no extra save).
+        try { require('../repair-timeline/location').stampRows(rows); }
+        catch (e) { logger.warn('[repair-timeline] location stamp skipped (non-fatal): ' + e.message); }
         store.save('fleetData', payload);
         if (ctx) ctx.lastData = payload;
         pushData(payload);   // TABLE PAINTS NOW — instant, no Uptake wait.
@@ -1282,7 +1286,14 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
           telemetry.track('stageRefresh.run',
             () => require('../orcha/stage_refresh').refreshStages({ pushData, ctx }),
             { skip: (r) => !!(r && r.ran === false) })
-            .catch((e) => logger.warn('[stage-refresh] error (non-fatal): ' + e.message));
+            .catch((e) => logger.warn('[stage-refresh] error (non-fatal): ' + e.message))
+            // Repair timeline (design §13): note watch, builds, location, AI summaries, once per
+            // cycle after the stage refresh. cycle.run returns { ran:false } when disabled,
+            // overlapping or inside its 4.5-minute gap. No own timer.
+            .then(() => telemetry.track('repairTimeline.cycle',
+              () => require('../repair-timeline/cycle').run({ pushData, ctx }),
+              { skip: (r) => !!(r && r.ran === false) }))
+            .catch((e) => logger.warn('[repair-timeline] cycle error (non-fatal): ' + e.message));
         } catch (e) { logger.warn('[stage-refresh] hook error (non-fatal): ' + e.message); }
       } catch (e) {
         if (!_apiLoadGuard.isCurrent(_loadToken)) {

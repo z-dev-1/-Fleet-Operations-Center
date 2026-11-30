@@ -206,6 +206,44 @@ function putUnitState(unitId, s, now) {
     .run(rev, s.inputsFp || null, s.statusJson === undefined ? ex.statusJson : s.statusJson, s.builtAt || now, now, unitId);
   return rev;
 }
+// The location / note-watch / AI columns of rt_unit_state (FEAT-003). A unit that was never built
+// gets a rev-0 row first; putUnitState never touches these columns.
+function _ensureUnitRow(unitId, now) {
+  engine.prepare('INSERT INTO rt_unit_state (unit_id, rev, updated_at) VALUES (?, 0, ?) ON CONFLICT(unit_id) DO NOTHING').run(unitId, now);
+}
+function setLocationState(unitId, obj, now) {
+  _ensureUnitRow(unitId, now);
+  engine.prepare('UPDATE rt_unit_state SET location_json = ?, updated_at = ? WHERE unit_id = ?').run(_str(obj), now, unitId);
+}
+function setNotewatchState(unitId, obj, now) {
+  _ensureUnitRow(unitId, now);
+  engine.prepare('UPDATE rt_unit_state SET notewatch_json = ?, updated_at = ? WHERE unit_id = ?').run(_str(obj), now, unitId);
+}
+function setSituationState(unitId, obj, now) {
+  _ensureUnitRow(unitId, now);
+  engine.prepare('UPDATE rt_unit_state SET situation_json = ?, updated_at = ? WHERE unit_id = ?').run(_str(obj), now, unitId);
+}
+/** setEventAiContext(eventId, text, now) -> true when the context changed (AI note condensation, §12). */
+function setEventAiContext(eventId, text, now) {
+  const r = engine.prepare("UPDATE rt_event SET context = ?, context_method = 'ai', updated_at = ? WHERE event_id = ? AND NOT (context = ? AND context_method = 'ai')")
+    .run(text, now, eventId, text);
+  return !!(r && r.changes);
+}
+/** Units with an open episode (the cycle builds them so a return to service closes it). */
+function openEpisodeUnits() {
+  return engine.prepare('SELECT DISTINCT unit_id FROM rt_episode WHERE closed_at IS NULL').all().map((r) => r.unit_id);
+}
+
+// ── rt_geocode (0.001 degree cells, 30-day cache) ──────────────────────────
+function getGeocode(cell) {
+  const r = engine.prepare('SELECT cell, city, state, at FROM rt_geocode WHERE cell = ?').get(cell);
+  return r ? { cell: r.cell, city: r.city || '', state: r.state || '', at: r.at } : null;
+}
+function putGeocode(cell, city, state, at) {
+  engine.prepare('INSERT INTO rt_geocode (cell, city, state, at) VALUES (?, ?, ?, ?) ON CONFLICT(cell) DO UPDATE SET city = excluded.city, state = excluded.state, at = excluded.at')
+    .run(cell, city || '', state || '', at);
+}
+
 /** bumpRev(unitId, now) -> new rev (user hide / edit). */
 function bumpRev(unitId, now) {
   const ex = getUnitState(unitId);
@@ -300,6 +338,7 @@ module.exports = {
   episodesOf, getEpisode, upsertEpisode,
   getEvent, getEventByRef, eventsOfEpisode, listEvents, countEvents, upsertEvent, setHidden, setUserHeadline,
   getUnitState, putUnitState, bumpRev,
+  setLocationState, setNotewatchState, setSituationState, setEventAiContext, openEpisodeUnits, getGeocode, putGeocode,
   noteManualMeta, manualMetaOf, maxManualMetaCreated,
   ledgerRows, commitmentRows, currentApCase,
   retention, _resetForTests,

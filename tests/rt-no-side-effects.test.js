@@ -57,6 +57,32 @@ describe('runtime', () => {
     expect(apSnapshot()).toBe(ap);
     expect(store.load('fleetData', {}).rows.map((r) => r.repairTimeline)).toEqual([u39582.row().repairTimeline, u320170.row().repairTimeline]);
   });
+  it('a full cycle (note watch, builds, location, AI) leaves every JSON store and ap_* table byte-identical when no new note arrives', async () => {
+    const cycle = require('../src/repair-timeline/cycle');
+    cycle._resetForTests();
+    for (const fx of [u39582, u320170]) seedAp(fx);
+    store.save('notesStore', { [u39582.UNIT]: u39582.notesStore(), [u320170.UNIT]: u320170.notesStore() });
+    store.save('fleetData', { rows: [u39582.row(), u320170.row()] });
+    store.save('relayWritesPending', { items: [{ id: 'x' }] });
+    store.save('decisivCaseCache', { [u39582.decisivCase().estimateId]: u39582.decisivCase() });
+    const files = fileBytes();
+    const ap = apSnapshot();
+    const decisiv = { isWarm: () => false, getActivityLogsIfWarm: async () => { throw Object.assign(new Error('cold'), { code: 'DECISIV_NOT_WARM' }); } };
+    const reason = async () => ({ ok: true, data: { situation: 'Repair continues.', notes: {} } });
+    const quiet = { info() {}, warn() {}, debug() {} };
+    const r = await cycle.run({ deps: {
+      now: () => u39582.NOW, notify: () => {}, log: quiet,
+      noteWatchDeps: { decisiv, log: quiet, runCanonicalPass: () => { throw new Error('no canonical pass expected'); } },
+      locationDeps: { aperiaSession: { status: () => ({ state: 'signed-out' }) }, reverseGeocodeGps: async () => null, log: quiet },
+      aiDeps: { reason, log: quiet },
+    } });
+    expect(r).toMatchObject({ ran: true, built: 2 });
+    expect(r.ai.called).toBe(2);
+    const after = fileBytes();
+    for (const f of Object.keys(files)) expect(after[f], f).toBe(files[f]);
+    expect(Object.keys(after).sort()).toEqual(Object.keys(files).sort());
+    expect(apSnapshot()).toBe(ap);
+  });
 });
 
 describe('static', () => {
@@ -77,11 +103,23 @@ describe('static', () => {
     const sch = require('../src/repair-timeline/schema');
     for (const t of Object.keys(sch.MIGRATED_COLUMNS_BY_TABLE)) expect(t).toMatch(/^rt_/);
   });
-  it('no JSON store write and no AI / network module in the timeline modules', () => {
+  it('no JSON store write and no AI / network module in the timeline modules, except the design-assigned ones', () => {
+    // Design §13 / §12 / §16: only note-watch.js saves fleetData (the note splice) and reads Decisiv
+    // (warm windows only), only ai-summary.js calls reason(), only location.js reads Aperia.
+    const ALLOW = {
+      'src/repair-timeline/note-watch.js': { saves: ["save('fleetData'"], mods: ['scrapers/decisiv_api'] },
+      'src/repair-timeline/ai-summary.js': { saves: [], mods: ['orcha/reason'] },
+      'src/repair-timeline/location.js': { saves: [], mods: ['aperia/client'] },
+    };
     for (const f of files) {
       const src = fs.readFileSync(path.join(ROOT, f), 'utf8');
-      expect(src, f).not.toMatch(/\.(save|update|updateAsync|remove)\(\s*['"]/);
-      expect(src, f).not.toMatch(/require\(['"][^'"]*(orcha\/reason|orcha\/relay|scrapers\/decisiv_api|aperia\/client|writes\/)[^'"]*['"]\)/);
+      const allow = ALLOW[f] || { saves: [], mods: [] };
+      for (const m of src.match(/\.(save|update|updateAsync|remove)\(\s*['"][^'"]*['"]/g) || []) {
+        expect(allow.saves.some((a) => m.startsWith('.' + a)), f + ': ' + m).toBe(true);
+      }
+      for (const m of src.matchAll(/require\(['"][^'"]*(orcha\/reason|orcha\/relay|scrapers\/decisiv_api|aperia\/client|writes\/)[^'"]*['"]\)/g)) {
+        expect(allow.mods, f + ': ' + m[0]).toContain(m[1]);
+      }
     }
   });
   it('the guarded files are unchanged from the base commit', () => {

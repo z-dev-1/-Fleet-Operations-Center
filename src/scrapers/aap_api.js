@@ -863,6 +863,15 @@ function _epochToIso(ms) {
   if (!n || Number.isNaN(n)) return '';
   try { return new Date(n).toISOString(); } catch (_) { return ''; }
 }
+// Location fix time -> ISO: a number (or numeric string) < 1e12 is epoch seconds, else epoch ms;
+// any other string must Date.parse. Missing / unparseable -> '' (the fix then counts as stale).
+function _locIso(v) {
+  if (v == null || v === '') return '';
+  const num = typeof v === 'number' ? v : (/^\d+(\.\d+)?$/.test(String(v).trim()) ? Number(v) : NaN);
+  const ms = Number.isFinite(num) ? (num < 1e12 ? num * 1000 : num) : Date.parse(String(v));
+  if (!Number.isFinite(ms) || ms <= 0) return '';
+  try { return new Date(ms).toISOString(); } catch (_) { return ''; }
+}
 function _daysDownFrom(ms) {
   const n = Number(ms);
   if (!n || Number.isNaN(n)) return '';
@@ -1398,6 +1407,20 @@ async function buildFleetDataset(opts = {}) {
           || row.domicileSite || '';
       }
     } catch (_) { /* geofence best-effort */ }
+    // Repair timeline location (design §16): the raw AAP fix, set on every row (no domicile
+    // fallback), from fields the bulk search already returns. No extra call.
+    try {
+      const asset = assetSummary.asset || {};
+      const ll = assetSummary.latestLocation || asset.latestLocation || {};
+      const g0 = Array.isArray(ll.geoFences) && ll.geoFences.length ? ll.geoFences[0] : null;
+      row.assetGeofence = String((g0 && (typeof g0 === 'string' ? g0 : (g0.name || g0.geofenceName))) || ll.yardBuildingID || '');
+      row.assetGeofenceAt = _locIso(ll.latestLocationTimestamp ?? ll.timestamp ?? ll.locationTimestamp
+        ?? asset.latestLocationTimestamp ?? assetSummary.latestLocationTimestamp);
+      const gp = ll.geoPoint || null;
+      const lat = gp ? Number(gp.latitude ?? gp.lat) : NaN;
+      const lng = gp ? Number(gp.longitude ?? gp.lng) : NaN;
+      row.assetLatLng = gp && Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+    } catch (_) { /* location best-effort */ }
 
     rows.push(row);
   }
@@ -3296,6 +3319,7 @@ module.exports = {
   getLocationLatest,
   reverseGeocodeGps,            // GPS -> street address (AAP's own HERE lookup)
   _offSiteFromGeocode,          // exported for tests
+  _locIso,                      // exported for tests (repair timeline location fix time)
   getEscalationOptions,         // live escalation teams for a fleet
   updateEscalations,            // POST /workRequest/updateEscalations
   _parseEscalationOptions,      // exported for tests

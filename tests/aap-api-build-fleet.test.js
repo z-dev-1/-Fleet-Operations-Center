@@ -657,6 +657,47 @@ describe('buildFleetDataset multi open WOs', () => {
   });
 });
 
+// Repair timeline location (design §16, plan item 11): the raw AAP fix on every row, outside the
+// `if (!row.geofence)` branch, from fields the bulk asset search already returns.
+describe('buildFleetDataset asset location fields (repair timeline)', () => {
+  const AT = Date.parse('2026-11-29T14:05:00Z');
+  const withLoc = (aaid, unit, ll, extra) => Object.assign(mkAsset({ aaid, unit }), { latestLocation: ll }, extra || {});
+  it('assetGeofence / assetGeofenceAt (epoch s, epoch ms, ISO, fallback keys) / assetLatLng; geofence unchanged; no new request', async () => {
+    const assets = [
+      withLoc('aaid-l1', 'L1', { geoFences: [{ name: 'ABE40' }], latestLocationTimestamp: AT / 1000, geoPoint: { latitude: 40.66, longitude: -75.49 } }),
+      withLoc('aaid-l2', 'L2', { geoFences: [{ geofenceName: 'Dealer Lot' }], timestamp: AT }),
+      withLoc('aaid-l3', 'L3', { yardBuildingID: 'YB-7', locationTimestamp: new Date(AT).toISOString(), geoPoint: { lat: 41.42, lng: -75.63 } }),
+      withLoc('aaid-l4', 'L4', { geoFences: ['Plain Name'] }, { latestLocationTimestamp: String(AT) }),
+      withLoc('aaid-l5', 'L5', { geoFences: [{ name: 'TST1-YARD' }] }),
+      withLoc('aaid-l6', 'L6', {}),
+    ];
+    assets[4].asset.latestLocationTimestamp = 'not a date';
+    const { page } = useRouter(fleetSpec({ assets: { domicileSite: { 0: assets } }, unplanned: [[]], planned: [[]] }));
+    const u = byUnit(await aap.buildFleetDataset(Object.assign({ woFallback: false }, BASE)));
+    const iso = new Date(AT).toISOString();
+    expect(u.L1).toMatchObject({ assetGeofence: 'ABE40', assetGeofenceAt: iso, assetLatLng: { lat: 40.66, lng: -75.49 }, geofence: 'ABE40' });
+    expect(u.L2).toMatchObject({ assetGeofence: 'Dealer Lot', assetGeofenceAt: iso, assetLatLng: null });
+    expect(u.L3).toMatchObject({ assetGeofence: 'YB-7', assetGeofenceAt: iso, assetLatLng: { lat: 41.42, lng: -75.63 }, geofence: 'YB-7' });
+    expect(u.L4).toMatchObject({ assetGeofence: 'Plain Name', assetGeofenceAt: iso });
+    expect(u.L5).toMatchObject({ assetGeofence: 'TST1-YARD', assetGeofenceAt: '' });
+    expect(u.L6).toMatchObject({ assetGeofence: '', assetGeofenceAt: '', assetLatLng: null, geofence: 'TST1' });   // domicile fallback stays on geofence only
+    expect(page.requests.filter((r) => r.method === 'GET' && /\/assets\//.test(r.path))).toHaveLength(0);
+  });
+  it('_locIso: seconds below 1e12, ms otherwise, ISO strings parse, junk -> empty', () => {
+    expect(aap._locIso(1764425100)).toBe('2025-11-29T14:05:00.000Z');
+    expect(aap._locIso(1764425100000)).toBe('2025-11-29T14:05:00.000Z');
+    expect(aap._locIso('2025-11-29T09:05:00-05:00')).toBe('2025-11-29T14:05:00.000Z');
+    expect(aap._locIso('')).toBe('');
+    expect(aap._locIso(null)).toBe('');
+    expect(aap._locIso('soon')).toBe('');
+    expect(aap._locIso(0)).toBe('');
+  });
+  it('BULK_FIELDS is unchanged (latestLocationTimestamp was already requested)', () => {
+    const src = fs.readFileSync(new URL('../src/scrapers/aap_api.js', import.meta.url), 'utf8');
+    expect(src).toContain("'geoFences', 'yardBuildingID', 'latestLocationTimestamp', 'geoPoint'];");
+  });
+});
+
 describe('corrected getter URLs', () => {
   it('getServiceMoves / getMaintenanceSchedules / getDvirs request the verified paths', async () => {
     const { page } = useRouter({});

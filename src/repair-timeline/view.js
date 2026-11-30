@@ -104,7 +104,9 @@ function get(x) {
   const offset = _clampInt(x.offset, 0, 1000, 0);
   const limit = _clampInt(x.limit, 1, 50, offset ? 20 : 5);
   const readOnly = ep.closedAt != null;
-  const status = state && state.status && state.status.episodeId === ep.episodeId ? state.status : null;
+  let status = state && state.status && state.status.episodeId === ep.episodeId ? state.status : null;
+  // The AI wording (ai-summary.js) is shown only while the deterministic sentences it was made from are current.
+  if (status && state.situation) status = Object.assign({}, status, { situation: require('./ai-summary').situationFor(status, state.situation) });
   const names = { dealer: SRC.shortParty(x.row && x.row.dealerName) || 'Dealer', vendor: SRC.shortParty(x.row && x.row.vendor) || 'Vendor' };
   const events = S.listEvents(unitId, ep.episodeId, { offset, limit }).map((e) => eventPayload(e, { notesEntry: x.notesEntry, names, readOnly }));
   const diag = S.listEvents(unitId, ep.episodeId, { offset: 0, limit: 1000 }).filter((e) => e.kind === 'diagnosis')[0];

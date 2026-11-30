@@ -18,6 +18,7 @@ const EP = require('./episodes');
 const SRC = require('./sources');
 const DD = require('./dedupe');
 const OW = require('./owner');
+const LOC = require('./location');
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -75,7 +76,7 @@ function inputsFp(x) {
     v: BUILD_V, tv: T.TEMPLATE_V, row: pick, dc: x.dc || null, dtna: x.dtna ? x.dtna.lastCommentAt || (x.dtna.comments || []).length : null,
     ledger: [(x.ledgerAll || []).length, ledgerMax], commitments: (x.commitments || []).length,
     manual: ne.manualEntries || [], hidden: ne.hiddenEntries || [], archive: (ne.timelineArchive || []).map((a) => a && a.closedAt),
-    meta: x.metaMax || 0, raw: !!x.raw, emails: x.emailEntries || 0, canon: x.canon || null, day: _localDayHour(x.now),
+    meta: x.metaMax || 0, raw: !!x.raw, emails: x.emailEntries || 0, canon: x.canon || null, day: _localDayHour(x.now), loc: x.loc || null,
   }));
 }
 
@@ -84,6 +85,13 @@ function _lifecycleCand(pe, row, ep) {
   const slots = kind === 'lifecycle_oos' ? { reason: _s(row.lifecycleReason) } : (kind === 'lifecycle_active' ? { days: pe.days } : {});
   const ref = kind === 'lifecycle_active' ? pe.sourceRef + ':' + (ep.reopenCount || 0) : pe.sourceRef;
   return { kind, at: pe.at, atPrecision: 'minute', source: 'aap', sourceRef: ref, verification: 'Confirmed', owner: '', actorSide: 'ours', slots, evidence: { channel: 'aap' } };
+}
+
+// Confirmed location transitions (location.js, design §16) -> events. Owner Dealer only on arrival.
+function _locationCand(t) {
+  return { kind: t.kind, at: t.at, atPrecision: 'minute', source: 'location', sourceRef: 'loc:' + t.kind + ':' + t.at, verification: 'Confirmed',
+    owner: t.kind === 'arrived_dealer' ? 'dealer' : '', actorSide: 'system',
+    slots: { fix: t.source || '', dealer: t.dealer || '', city: t.city || '', site: t.site || '' }, evidence: { channel: 'location' } };
 }
 
 function _completionCands(col, row, dc, now) {
@@ -233,6 +241,7 @@ function statusOf(x) {
     completion: completion ? { at: completion.at, source: completion.source } : null,
     towPending: !!(col.towPending.pending && !leftYard), notesReadAt: notesRead.length ? Math.max(...notesRead) : null,
     lastWo: _s(row.serviceState) + '|' + _s(row.subState),
+    location: _isObj(row.rtLocation) ? { cls: _s(row.rtLocation.cls), source: _s(row.rtLocation.source), fixAt: _ms(row.rtLocation.fixAt) } : null,
   };
 }
 
@@ -269,6 +278,7 @@ function buildUnit(row, ctx) {
   const fp = inputsFp({
     row: r, notesEntry, dc, dtna, ledgerAll, commitments: commitAll, metaMax: S.maxManualMetaCreated(unitId), raw: !!raw,
     emailEntries, canon: canon ? { d: canon.decisionRequired, q: canon.decisionQuestion, p: canon.phase } : null, now,
+    loc: state && state.location && Array.isArray(state.location.transitions) ? state.location.transitions.map((t) => t && (t.kind + ':' + t.at)).join() : null,
   });
   if (!c.force && !raw && state && state.inputsFp === fp) return { ok: true, available: true, changed: false, skipped: true, rev: state.rev };
 
@@ -291,6 +301,7 @@ function buildUnit(row, ctx) {
   });
   const cands = col.candidates.slice();
   for (const pe of plan.events) cands.push(_lifecycleCand(pe, r, ep));
+  for (const t of LOC.transitionsOf(state && state.location, ep.episodeId)) cands.push(_locationCand(t));
   const dcEtr = _dcEtr(dc);
   if (dcEtr && !cands.some((x) => x.chain === 'etr')) {
     const at = _ms(dc.updatedAt) || _ms(dc.scrapedAt) || now;

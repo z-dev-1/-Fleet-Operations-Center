@@ -179,4 +179,4 @@ function registerRepairTimelineIPC(ctx, deps) {
   handle('repair-timeline:note-manual', (_e, unitId, entryText) => h.noteManual(unitId, entryText));
 }
 
-module.exports = { registerRepairTimelineIPC, createHandlers };
+module.exports = { registerRepairTimelineIPC, createHandlers, notifyRev: _notify };
