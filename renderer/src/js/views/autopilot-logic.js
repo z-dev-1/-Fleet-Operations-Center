@@ -680,6 +680,7 @@ export const GATE_SENTENCES = Object.freeze({
   NOTHING_DUE: 'nothing needs to be asked right now',
   NO_NEW_OFFSITE_FACTS: 'there are no new off-site facts for Relay',
   RELAY_CURRENT: 'Relay already has the latest off-site facts',
+  AWAITING_TOW: 'the unit is waiting on the tow to the dealer',
   STAGED: 'a Vendor follow-up item is staged below',
 });
 

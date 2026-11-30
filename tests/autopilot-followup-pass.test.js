@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 vi.setConfig({ testTimeout: 30000 });
 const F = require('./helpers/autopilot-fakes.cjs');
 const RAD = require('../src/writes/relay-action-draft');
+import * as U320170 from './fixtures/repair-timeline/u320170.js';
 
 const MIN = 60000;
 const H = 60 * MIN;
@@ -485,5 +486,21 @@ describe('Part C: the board read (followUpBoard, gate summary) and settings appl
     pass();
     expect(env.ctl.followUpGateFor('U100')).toMatchObject({ decision: 'stage' });
     expect(one().status).toBe('pending');
+  });
+});
+
+describe('repair timeline §11.2: AWAITING_TOW closes a pending COMPLETE_FLAG on the next pass (320170)', () => {
+  it('a completeFlag staged while the record read "ready" closes once the unit reads as awaiting its tow', () => {
+    const NOW2 = U320170.NOW;
+    const ready = { ...U320170.row({ assetType: 'tractor', offsiteStage: 'ready', offsiteStageSince: '2026-11-29T15:00:00.000Z' }) };
+    setup({ clock: F.clock(NOW2), world: F.mkWorld({ rows: [ready], lastOkAt: NOW2 - H }) });
+    env.ctl.followUpPassOnce({ now: NOW2 });
+    const flag = fus('320170').find((r) => r.action === 'completeFlag');
+    expect(flag).toMatchObject({ status: 'pending', gate: 'REPAIR_COMPLETE', episode_key: '2face927-fdc4-41e0-8150-929d0d2255eb:none' });
+    env.world.rows = [U320170.row({ assetType: 'tractor' })];
+    env.ctl.followUpPassOnce({ now: NOW2 + 60000 });
+    expect(F.cs.followUpById(flag.followup_id)).toMatchObject({ status: 'closed', close_reason: 'AWAITING_TOW' });
+    expect(env.ctl.followUpGateFor('320170')).toMatchObject({ decision: 'watch', gate: 'AWAITING_TOW' });
+    expect(fus('320170').filter((r) => r.status === 'pending' && r.action === 'completeFlag')).toEqual([]);
   });
 });

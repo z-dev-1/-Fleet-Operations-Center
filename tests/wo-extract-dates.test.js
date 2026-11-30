@@ -190,6 +190,20 @@ describe('markers and consumed spans (§6.3 rule (a))', () => {
     expect(D.MISS_MARKER_RE.flags).toBe('dgi');
     expect(D.MET_MARKER_RE.flags).toBe('dgi');
   });
+  it('repair timeline §11.2: a tow-request template or our ask is no repair-complete met; parts mets unchanged', () => {
+    const tpl = 'Current Case \u2014 FAS HAS CONFIRMED WITH POC THAT UNIT IS READY FOR PICK UP\nAmazon POC: AMAZON POC\n'
+      + 'Location: ABE40 @ 1132 N Irving St, Allentown, PA 18109\nUnit: 320170\nUnit ready: YES\nUnit Drive-able: NO\n'
+      + 'Compliant: The air bags bolt is broken. Please assign to Transedge.';
+    expect(D.findMarkers(tpl, { at: '2026-11-26T16:02:00Z' }).met).toEqual([]);
+    const ask = 'NOTE: ETR OF 11/26 HAS PASSED WITH NO UPDATE \u2014 PLEASE CONFIRM WHETHER REPAIRS ARE COMPLETE, UNIT IS READY FOR PICKUP, OR PROVIDE A REVISED ETR IF WORK REMAINS.';
+    expect(D.findMarkers(ask, { at: '2026-11-29T01:09:00Z' }).met).toEqual([]);
+    expect(D.findMarkers('Could you let us know if the unit is ready for pick up', {}).met).toEqual([]);
+    const real = D.findMarkers('Good afternoon, The repairs are complete, the truck passed the road test and is ready for pickup.', { at: '2026-11-27T21:42:00Z' }).met;
+    expect(real.map((m) => m.chain)).toEqual(['repairCompletion']);
+    expect(D.findMarkers('I can confirm repairs are complete.', {}).met.map((m) => m.chain)).toEqual(['repairCompletion']);
+    expect(D.findMarkers('Can you send the invoice? Unit is ready for pick up.', {}).met.map((m) => m.chain)).toEqual(['repairCompletion']);
+    expect(D.findMarkers(tpl + '\nAll parts have arrived.', {}).met.map((m) => m.chain)).toEqual(['parts']);
+  });
 });
 
 describe('explicitRepairMiss (fleet-dbr shared marker)', () => {

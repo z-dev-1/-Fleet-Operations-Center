@@ -293,8 +293,9 @@ describe('Vendor follow-up logic (§B13)', () => {
   it('GATE_SENTENCES covers every gate code plus STAGED; findingsSections adds the superseded suffix only with a gate', () => {
     for (const g of ['NOT_OFFSITE', 'NO_EPISODE_EVIDENCE', 'WE_OWE_REPLY', 'WE_OWE_DECISION', 'WE_OWE_APPROVAL', 'REPAIR_COMPLETE', 'RECORD_READY_UNVERIFIED',
       'NO_REPLY_REF', 'DEALER_FRESH', 'FAR_ETR_QUIET', 'COMMITMENT_PENDING', 'DUPLICATE_PENDING', 'DISMISSED', 'ANSWERED', 'OUR_NOTE_COOLDOWN', 'NOTHING_DUE',
-      'NO_NEW_OFFSITE_FACTS', 'RELAY_CURRENT']) expect(L.GATE_SENTENCES[g], g).toBeTruthy();
+      'NO_NEW_OFFSITE_FACTS', 'RELAY_CURRENT', 'AWAITING_TOW']) expect(L.GATE_SENTENCES[g], g).toBeTruthy();
     expect(L.GATE_SENTENCES.STAGED).toBe('a Vendor follow-up item is staged below');
+    expect(L.gateSentence('AWAITING_TOW')).toBe('the unit is waiting on the tow to the dealer');
     const rec = { actionsRequiringApproval: [{ action: 'Ask the dealer for an ETR', actionClass: 'vendor_follow_up' }, { action: 'Approve estimate', actionClass: 'estimate_approval' }] };
     expect(L.findingsSections(rec)[4].items).toEqual(['Ask the dealer for an ETR', 'Approve estimate']);
     expect(L.findingsSections(rec, { followUpGate: null })[4].items).toEqual(['Ask the dealer for an ETR', 'Approve estimate']);

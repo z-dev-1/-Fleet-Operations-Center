@@ -8,6 +8,7 @@ const require = createRequire(import.meta.url);
 const OT = require('../src/autopilot/offsite-truth');
 const X = require('../src/repair-intel/wo-extract');
 const RAD = require('../src/writes/relay-action-draft');
+import * as U320170 from './fixtures/repair-timeline/u320170.js';
 
 const H = 3600e3;
 const at = (d, h, m = 0) => new Date(2026, 10, d, h, m).getTime();   // November 2026, local
@@ -271,5 +272,33 @@ describe('derived times', () => {
     expect(r.lastOffsiteAt).toBe(Date.parse('2026-11-25T14:00:00Z'));
     const r2 = resolve(mkRow([], [], { asistNotes: notes + '\n2026-11-27 14:00 Agent (Originator: Uptime Center): DEALER UPDATE parts ordered' }));
     expect(r2.lastOffsiteAt).toBe(Date.parse('2026-11-27T14:00:00Z'));
+  });
+});
+
+describe('repair timeline §11.2: completion claims pass the shared rule (completionConflicts)', () => {
+  const met = (t, o) => off(Object.assign({ kind: 'etcMention', marker: 'met', chain: 'repairCompletion', value: null, at: iso(t) }, o));
+  it('no ready claim -> completionConflicts: []', () => {
+    expect(resolve(mkRow([off(parts('ordered', at(25, 9)))], [])).completionConflicts).toEqual([]);
+  });
+  it('320170: the tow-template met fact is not a ready stage; it is returned as a conflict', () => {
+    const row = U320170.row();
+    const r = OT.resolveOffsiteTruth({ row, now: U320170.NOW, episode: { startMs: Date.parse(row.created) } });
+    expect(r.fields.stage.value).toBe(null);
+    expect(r.completionConflicts).toEqual([{ at: Date.parse('2026-11-26T16:02:00Z'), side: 'dealer', reasons: ['TOW_TEMPLATE', 'TOW_PENDING', 'NO_ARRIVAL'] }]);
+  });
+  it('39351-shaped ask quoted in a dealer-side note -> no ready, ASK', () => {
+    const t = at(27, 9);
+    const note = iso(t).slice(0, 16).replace('T', ' ') + ' Pat Advisor (Example Truck Center): PLEASE CONFIRM WHETHER REPAIRS ARE COMPLETE, UNIT IS READY FOR PICKUP.';
+    const row = mkRow([met(t, { author: 'Pat Advisor' })], [], { asistNotes: note, offsiteStage: 'repair', offsiteStageSince: iso(at(20, 9)) });
+    const r = resolve(row);
+    expect(r.fields.stage.value).toBe('repair');
+    expect(r.completionConflicts).toEqual([{ at: Date.parse(iso(t).slice(0, 16) + ':00Z'), side: 'dealer', reasons: ['ASK'] }]);
+  });
+  it('a dealer "repairs are complete" note with the case in repair -> ready, no conflict', () => {
+    const t = at(27, 9);
+    const note = iso(t).slice(0, 16).replace('T', ' ') + ' Pat Advisor (Example Truck Center): The repairs are complete and the unit is ready for pickup.';
+    const r = resolve(mkRow([met(t, { author: 'Pat Advisor' })], [], { asistNotes: note, offsiteStage: 'repair', offsiteStageSince: iso(at(20, 9)) }));
+    expect(r.fields.stage).toMatchObject({ value: 'ready', source: 'offsite' });
+    expect(r.completionConflicts).toEqual([]);
   });
 });

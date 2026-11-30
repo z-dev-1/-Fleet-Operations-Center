@@ -489,6 +489,20 @@ async function _runOrchaDeepScanBody(mergedRows, opts, jobRef) {
   const REPAIR_DONE_RE = /\b(repair[s]?\s+(complete[d]?|finished|done)|ready\s+for\s+(pickup|release|return)|road[- ]?test(ed)?|release[d]?\s+(back\s+to|to)\s+(fleet|service|active)|complete[d]?\s+and\s+(ready|released)|flip(ped|ping)?\s+(to|back)\s+(a\/h|available|active)|unit\s+(returned|released|flipped)|work\s+complete[d]?)/i;
   const _today = new Date().toISOString().slice(0, 10);
   const _repairDoneUnits = [];
+  // Repair timeline §11.2 (MF-2): the notice needs a credible completion. The Decisiv case cache is
+  // read once per run; a sentence that only asks or reports a request is never a completed repair.
+  const CE = require('../autopilot/completion-evidence');
+  const FL = require('../autopilot/fu-ledger');
+  let _dcCache = {};
+  try { _dcCache = store.load('decisivCaseCache', {}) || {}; } catch (_) { _dcCache = {}; }
+  const _estIdOf = (row) => {
+    for (const u of [row.offsiteShopEventUrl, row.savedOffsiteUrl, row.asistSrUrl]) {
+      const m = String(u || '').match(/https?:\/\/(?:volvopg\.asist|pssmfleet|paccarpg)\.decisiv\.net\/fleet\/estimates\/(\d+)/i);
+      if (m) return m[1];
+    }
+    return '';
+  };
+  const _doneSentence = (s) => REPAIR_DONE_RE.test(s) && !CE.isAskSentence(s) && !/request(ed|ing)?|asked|awaiting|unconfirmed|whether/i.test(s);
 
   // ── Out-of-scope / needs dealer detection ─────────────────────────────────
   // Vendor says they can't do the work — unit needs re-routing. Immediate
@@ -510,9 +524,11 @@ async function _runOrchaDeepScanBody(mergedRows, opts, jobRef) {
     // Check last 2 timeline lines for completion language
     const tl = (row.repairTimeline || '').trim();
     const lastLines = tl ? tl.split('\n').filter(Boolean).slice(-2).join(' ') : '';
-    const timelineDone = REPAIR_DONE_RE.test(lastLines);
+    const timelineDone = lastLines.split(/(?<=[.!?;])\s+/).some(_doneSentence);
+    const credible = (statusDone || timelineDone)
+      && CE.completionCheck({ row, dcEntry: _dcCache[_estIdOf(row)] || null, notes: FL.parseNotes(row), now: Date.now() }).credible !== false;
 
-    if (statusDone || timelineDone) {
+    if (credible) {
       // De-dupe: only notify once per unit per day (uses notesStore field)
       const ns2 = notesStore[unitId] || {};
       if (ns2._repairDoneNotifDate === _today) continue;

@@ -14,6 +14,9 @@ const L = require('../src/autopilot/fu-ledger');
 const RAD = require('../src/writes/relay-action-draft');
 const api = require('../src/scrapers/decisiv_api');
 const F = require('./helpers/autopilot-fakes.cjs');
+import * as U320170 from './fixtures/repair-timeline/u320170.js';
+import * as TOWASSIGNED from './fixtures/repair-timeline/u320170-towassigned.js';
+import * as U321908 from './fixtures/repair-timeline/u321908.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const H = 3600e3;
@@ -362,10 +365,55 @@ describe('MF-9: DTNA case number ownership', () => {
   });
 });
 
+describe('repair timeline §11.2: AWAITING_TOW gate (320170, MF-1) and credible completion (321908)', () => {
+  const evAt = (row, o) => OF.evaluate(Object.assign({ row, canonicalUnit: {}, decisivCase: null, ledger: [], commitments: [], partsEtas: [],
+    caseReasons: [], aiVendorFollowUp: false, now: U320170.NOW, cfg: {} }, o || {}));
+  const actions = (e) => e.items.map((i) => i.action);
+  it('GATES has AWAITING_TOW', () => {
+    expect(OF.GATES.AWAITING_TOW).toBe('AWAITING_TOW');
+  });
+  it('u320170: watch / AWAITING_TOW, no COMPLETE_FLAG, episode key <WR>:none (the pending fu_9ba49916a12c57ad row\'s key)', () => {
+    const row = U320170.row();
+    const e = evAt(row);
+    expect(e).toMatchObject({ decision: 'watch', gate: 'AWAITING_TOW', watch: { reason: 'awaiting tow to dealer' } });
+    expect(actions(e)).not.toContain('completeFlag');
+    expect(e.resolver.fields.stage.value).not.toBe('ready');
+    expect(e.resolver.completionConflicts.length).toBeGreaterThan(0);
+    const pending = U320170.followups().find((f) => f.followup_id === 'fu_9ba49916a12c57ad');
+    expect(pending).toMatchObject({ action: 'completeFlag', status: 'pending' });
+    expect(e.episodeKey).toBe(pending.episode_key);
+    // Also when the canonical record (not AI-reconciled) says ready_for_pickup.
+    expect(evAt(row, { canonicalUnit: { status: 'ready_for_pickup', aiReconciled: false } }).gate).toBe('AWAITING_TOW');
+  });
+  it('MF-1: u320170-towassigned (Uptime "… will be towing unit") is still AWAITING_TOW', () => {
+    for (const row of [TOWASSIGNED.row(), TOWASSIGNED.rowOriginator()]) {
+      const e = evAt(row);
+      expect(e.gate).toBe('AWAITING_TOW');
+      expect(actions(e)).not.toContain('completeFlag');
+    }
+  });
+  it('tow pending + an Uptime question to us still stages dealerQuestion (G3b runs first)', () => {
+    const row = U320170.row();
+    row.asistNotes = row.asistNotes.replace('--- Estimate page comments ---\n', '--- Estimate page comments ---\n'
+      + '2026-11-28 15:00 Uptime Agent 98 (Originator: Uptime Center): Current Case \u2014 Dealer needs the PO, please advise how to proceed\n');
+    const e = evAt(row);
+    expect(e.gate).toBe('WE_OWE_REPLY');
+    expect(actions(e)).toEqual(['dealerQuestion']);
+  });
+  it('tow pending + a pending approval still returns WE_OWE_APPROVAL', () => {
+    expect(evAt(U320170.row({ estimatePendingCost: '500.00' })).gate).toBe('WE_OWE_APPROVAL');
+  });
+  it('u321908: credible dealer completion -> REPAIR_COMPLETE with a completeFlag, not AWAITING_TOW', () => {
+    const e = evAt(U321908.row(), { decisivCase: U321908.decisivCase(), now: U321908.NOW });
+    expect(e).toMatchObject({ decision: 'flag', gate: 'REPAIR_COMPLETE' });
+    expect(actions(e)[0]).toBe('completeFlag');
+    expect(e.resolver.fields.stage).toMatchObject({ value: 'ready', source: 'offsite' });
+  });
+});
 describe('MF-1: no SQL-looking text in the new autopilot modules', () => {
   // Copied verbatim from tests/autopilot-no-write.test.js item 4.
   const SQL_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
-  const FILES = ['offsite-truth', 'offsite-followup', 'fu-timing', 'fu-commitments', 'fu-ledger', 'fu-asks'];
+  const FILES = ['offsite-truth', 'offsite-followup', 'fu-timing', 'fu-commitments', 'fu-ledger', 'fu-asks', 'completion-evidence'];
   it('every captured table name starts with ap_ (there are none in the pure modules)', () => {
     for (const f of FILES) {
       const src = fs.readFileSync(path.join(ROOT, 'src/autopilot', f + '.js'), 'utf8');

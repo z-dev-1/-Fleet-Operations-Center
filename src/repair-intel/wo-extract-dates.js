@@ -15,6 +15,7 @@
  */
 
 const { etcKeywordNegated, explicitRepairMiss } = require('../dbr/fleet-dbr');
+const CE = require('../autopilot/completion-evidence');
 
 const DAY_MS = 86400000;
 
@@ -437,6 +438,13 @@ function _citedYmd(raw, atMs) {
   return y != null ? _ymdOf(y, +m[1], +m[2]) : null;
 }
 
+// The sentence around a match: from sentStart to the next terminator ('?' kept so an ask reads as one).
+function _sentenceAt(t, sentStart, end) {
+  let e = t.length;
+  for (let i = end; i < t.length; i++) { if ('.!?;\n'.includes(t[i])) { e = t[i] === '?' ? i + 1 : i; break; } }
+  return t.slice(sentStart, e);
+}
+
 // -> { miss: [...], met: [...], consumed: [{start,end}] }
 function findMarkers(text, opts = {}) {
   const t = _str(text);
@@ -475,6 +483,8 @@ function findMarkers(text, opts = {}) {
     if (MET_GUARD_RE.test(t.slice(Math.max(sentStart, start - 30), start))) continue;
     if (/^\s{0,2}\?/.test(t.slice(end, end + 3))) continue;
     const chain = /^(?:repair|unit)/i.test(m[0]) ? 'repairCompletion' : 'parts';
+    // Repair timeline §11.2: a tow-request template or our own ask is never a completed repair.
+    if (chain === 'repairCompletion' && (CE.isTowRequestTemplate(t) || CE.isAskSentence(_sentenceAt(t, sentStart, end)))) continue;
     met.push({ type: 'met', chain, citedDate: m[1] != null ? _citedYmd(m[1], at) : null, start, end });
   }
   return { miss, met, consumed };

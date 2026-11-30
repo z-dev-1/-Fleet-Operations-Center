@@ -3,6 +3,10 @@ import { createRequire } from 'module';
 const require = createRequire(import.meta.url);
 
 const canonical = require('../src/orcha/canonical_state');
+const FL = require('../src/autopilot/fu-ledger');
+import * as U320170 from './fixtures/repair-timeline/u320170.js';
+import * as TOWASSIGNED from './fixtures/repair-timeline/u320170-towassigned.js';
+import * as U321908 from './fixtures/repair-timeline/u321908.js';
 
 describe('canonical_state — deterministic baseline (computeCanonical)', () => {
   it('returns null when there is no equipmentId', () => {
@@ -711,5 +715,50 @@ describe('relay_reconcile_apply — reply_to_vendor is always confirm-gated', ()
     } finally {
       store.load = origLoad; store.save = origSave;
     }
+  });
+});
+
+// ── repair timeline §11.2 / §28.1: tow template and the ready guard ─────────
+describe('canonical_state — completion guard (320170 / 321908)', () => {
+  const READY_DECISION = { currentStatus: 'Uptime Center confirmed unit ready for pickup. Unit non-driveable; return tow coordination required.', nextStep: '', confidence: 0.7 };
+  const tplText = () => FL.parseNotes(U320170.row()).find((n) => /FAS HAS CONFIRMED/.test(n.text)).text;
+  const guardConflict = (rec) => rec.conflicts.find((c) => c.field === 'repairComplete');
+  it('the FAS tow template is a tow-out, never ready for pickup', () => {
+    expect(canonical._isTowOut(tplText())).toBe(true);
+    expect(canonical._isReadyForPickup(tplText())).toBe(false);
+    expect(canonical._isReadyForPickup('Case status set to Asset Ready')).toBe(true);
+  });
+  it('u320170 and u320170-towassigned: AI "ready" -> down + "Awaiting tow / at yard" with a not_credible conflict', () => {
+    for (const row of [U320170.row(), TOWASSIGNED.row(), TOWASSIGNED.rowOriginator()]) {
+      const rec = canonical.reconcileCanonical(row, { decision: READY_DECISION });
+      expect(rec.status).toBe('down');
+      expect(rec.situation).toBe('Awaiting tow / at yard');
+      expect(rec.flags).not.toContain('ready');
+      expect(guardConflict(rec)).toMatchObject({ field: 'repairComplete', resolution: 'not_credible' });
+      expect(guardConflict(rec).reason).toContain('TOW_PENDING');
+    }
+  });
+  it('the deterministic tier gets the same guard (text-only "ready" on the row)', () => {
+    const rec = canonical.computeCanonical(U320170.row({ issueSummary: 'Unit marked as repaired and ready for pick up' }));
+    expect(rec.status).toBe('down');
+    expect(rec.situation).toBe(canonical.AWAITING_TOW_SITUATION);
+    expect(guardConflict(rec)).toMatchObject({ resolution: 'not_credible', reason: 'TOW_PENDING, NO_ARRIVAL' });
+    expect(canonical.computeCanonical(U320170.row()).status).toBe('down');   // no "ready" text: unchanged
+  });
+  it('in_transit only when location or tow evidence shows the unit left the yard', () => {
+    expect(canonical.reconcileCanonical(U320170.row({ rtLocation: { cls: 'IN_TRANSIT', source: 'aap', fixAt: U320170.NOW } }), { decision: READY_DECISION }).status).toBe('in_transit');
+    expect(canonical.reconcileCanonical(U320170.row({ rtLocation: { cls: 'ELSEWHERE', leftYardAt: U320170.NOW - 3600e3 } }), { decision: READY_DECISION }).status).toBe('in_transit');
+    expect(canonical.reconcileCanonical(U320170.row({ rtLocation: { cls: 'AT_YARD', fixAt: U320170.NOW } }), { decision: READY_DECISION }).status).toBe('down');
+  });
+  it('u321908 (real dealer completion) stays ready_for_pickup with no guard conflict', () => {
+    const rec = canonical.reconcileCanonical(U321908.row(), { decision: { currentStatus: 'Dealer confirmed repairs complete, road test passed, unit ready for pickup.', confidence: 0.8 } });
+    expect(rec.status).toBe('ready_for_pickup');
+    expect(guardConflict(rec)).toBeUndefined();
+  });
+  it('a row with decisivCheckedInAt counts as arrived; an API stage Ready is never vetoed', () => {
+    expect(canonical.reconcileCanonical(U320170.row({ decisivCheckedInAt: '2026-11-27T14:00:00.000Z' }), { decision: READY_DECISION }).status).toBe('ready_for_pickup');
+    const api = U320170.row({ offsiteStage: 'ready', offsiteStageSince: '2026-11-29T15:00:00.000Z' });
+    expect(canonical.computeCanonical(api).status).toBe('ready_for_pickup');
+    expect(canonical._completionGuard(api, 'ready_for_pickup')).toBe(null);
   });
 });

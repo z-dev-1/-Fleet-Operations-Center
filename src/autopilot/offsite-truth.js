@@ -14,6 +14,7 @@
 
 const L = require('./fu-ledger');
 const T = require('./fu-timing');
+const CE = require('./completion-evidence');
 
 const HOUR = T.HOUR;
 const DAY = T.DAY;
@@ -106,7 +107,8 @@ function _dated(at, now) { return at != null && (!Number.isFinite(now) || at <= 
 
 /**
  * resolveOffsiteTruth({ row, decisivCase, dtnaCase, portalLabel, now, episode, cfg }) ->
- *   { fields: { stage, parts, etr }, lastOffsiteAt, lastRelayAt, lastRelayClaimAt, confirmAsks, overrides }
+ *   { fields: { stage, parts, etr }, lastOffsiteAt, lastRelayAt, lastRelayClaimAt, confirmAsks, overrides,
+ *     completionConflicts: [{ at, side, reasons }] }   // "ready" claims the completion rule rejected
  */
 function resolveOffsiteTruth(input) {
   const x = input || {};
@@ -120,6 +122,20 @@ function resolveOffsiteTruth(input) {
   const close = closeMs(x.cfg);
   const startMs = Number.isFinite(episode.startMs) ? episode.startMs : null;
   const currentAt = (t) => t != null && !(startMs != null && t < startMs - 3 * DAY) && _dated(t, now);
+  // Repair timeline §11.2: one parse per resolve; a "ready" claim must pass the shared completion rule.
+  const notes = L.parseNotes(row);
+  const dcEntry = Object.keys(dc).length ? dc : null;
+  const completionConflicts = [];
+  const claimTextOf = (f, at) => {
+    const who = _s(f.author).trim().toLowerCase();
+    const n = notes.find((p) => at != null && Math.abs(p.at - at) <= 60e3 && (!who || p.author.toLowerCase() === who));
+    return n ? n.text : _s(f.snippet || f.raw);
+  };
+  const credibleReady = (claim) => {
+    const chk = CE.completionCheck(Object.assign({ row, dcEntry, notes, now: now == null ? undefined : now }, claim));
+    if (!chk.credible) completionConflicts.push({ at: claim.claimAt == null ? null : claim.claimAt, side: claim.claimSide || null, reasons: chk.reasons });
+    return chk.credible;
+  };
 
   // Off-site claims first (the echo rule reads them).
   const off = { stage: { dated: [], undated: null }, parts: { dated: [], undated: null }, etr: { dated: [], undated: null } };
@@ -144,11 +160,13 @@ function resolveOffsiteTruth(input) {
     if (!F.offsiteF(f)) continue;
     const at = _ms(f.at);
     if (!_dated(at, now)) continue;
-    if (isRepairMet(f)) off.stage.dated.push({ value: 'ready', at, src: 'fact' });
+    if (isRepairMet(f) && credibleReady({ claimAt: at, claimSide: f.side, claimText: claimTextOf(f, at) })) off.stage.dated.push({ value: 'ready', at, src: 'fact' });
     if (f.kind === 'partStatus' && f.value && !f.negated) off.parts.dated.push({ value: _s(f.value), at, src: 'fact' });
     if (isEtrFact(f)) off.etr.dated.push({ value: _ymdOf(f.value), at, src: 'fact' });
   }
-  if (/repair completed/i.test(_s(dc.repairStatus))) off.stage.undated = off.stage.undated || { value: 'ready', src: 'repairStatus' };
+  if (/repair completed/i.test(_s(dc.repairStatus)) && credibleReady({ claimSide: 'dealer', claimText: _s(dc.repairStatus) })) {
+    off.stage.undated = off.stage.undated || { value: 'ready', src: 'repairStatus' };
+  }
   const dcEtr = _ymdOf(dc.etr);
   if (dcEtr) {
     const match = off.etr.dated.find((c) => c.value === dcEtr);
@@ -185,7 +203,7 @@ function resolveOffsiteTruth(input) {
       if (isEchoFact(f, field, value)) { echoFacts.push({ f, field }); return; }
       rel[field].push({ value, at, src: comment ? 'comment' : (struct ? 'structured' : 'history'), fact: f });
     };
-    if (comment && isRepairMet(f)) push('stage', 'ready');
+    if (comment && isRepairMet(f) && credibleReady({ claimAt: at, claimSide: f.side, claimSource: 'relay', claimText: _s(f.snippet || f.raw) })) push('stage', 'ready');
     if (f.kind === 'partStatus' && f.value && !f.negated) push('parts', _s(f.value));
     if (isEtrFact(f)) push('etr', _ymdOf(f.value));
   }
@@ -231,7 +249,7 @@ function resolveOffsiteTruth(input) {
       if (_dated(t, now)) bump(t);
     }
   }
-  for (const n of L.parseNotes(row)) {
+  for (const n of notes) {
     if (n.side === 'oem' && n.episode !== 'prior' && currentAt(n.at) && L.OEM_UPDATE_RE.test(n.text)) bump(n.at);
     if (n.side === 'dealer' && n.episode !== 'prior' && currentAt(n.at)) bump(n.at);
   }
@@ -257,7 +275,7 @@ function resolveOffsiteTruth(input) {
   let lastRelayClaimAt = null;
   for (const c of [].concat(rel.stage, rel.parts, rel.etr)) if (lastRelayClaimAt == null || c.at > lastRelayClaimAt) lastRelayClaimAt = c.at;
 
-  return { fields, lastOffsiteAt, lastRelayAt, lastRelayClaimAt, confirmAsks, overrides };
+  return { fields, lastOffsiteAt, lastRelayAt, lastRelayClaimAt, confirmAsks, overrides, completionConflicts };
 }
 
 const _RANK_SRC = { fleetStatus: 4, estimate: 3, stage: 2, note: 1, rowStatus: 0 };

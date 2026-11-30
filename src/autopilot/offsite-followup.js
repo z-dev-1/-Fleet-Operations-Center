@@ -16,6 +16,7 @@ const L = require('./fu-ledger');
 const T = require('./fu-timing');
 const CM = require('./fu-commitments');
 const A = require('./fu-asks');
+const CE = require('./completion-evidence');
 
 const DAY = T.DAY;
 const HOUR = T.HOUR;
@@ -26,7 +27,7 @@ const GATES = Object.freeze({
   RECORD_READY_UNVERIFIED: 'RECORD_READY_UNVERIFIED', NO_REPLY_REF: 'NO_REPLY_REF', DEALER_FRESH: 'DEALER_FRESH',
   FAR_ETR_QUIET: 'FAR_ETR_QUIET', COMMITMENT_PENDING: 'COMMITMENT_PENDING', DUPLICATE_PENDING: 'DUPLICATE_PENDING',
   DISMISSED: 'DISMISSED', ANSWERED: 'ANSWERED', OUR_NOTE_COOLDOWN: 'OUR_NOTE_COOLDOWN', NOTHING_DUE: 'NOTHING_DUE',
-  NO_NEW_OFFSITE_FACTS: 'NO_NEW_OFFSITE_FACTS', RELAY_CURRENT: 'RELAY_CURRENT',
+  NO_NEW_OFFSITE_FACTS: 'NO_NEW_OFFSITE_FACTS', RELAY_CURRENT: 'RELAY_CURRENT', AWAITING_TOW: 'AWAITING_TOW',
 });
 const INTERNAL_FACT_KEYS = Object.freeze([
   'serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName', 'destinationCity', 'destinationState',
@@ -383,6 +384,12 @@ function evaluate(input) {
 
   // G3
   if (approval.state === 'pending') return done({ gate: GATES.WE_OWE_APPROVAL, items: offsiteUpdate() });
+
+  // Repair timeline §11.2: a unit still waiting on its tow to the dealer is watched, never flagged complete.
+  const credibleCompletion = resolver.fields.stage.value === 'ready';
+  if (pred.offsite && !credibleCompletion && CE.towPending({ row, dcEntry: _isObj(x.decisivCase) && x.decisivCase.ok !== false ? x.decisivCase : null, notes: L.parseNotes(row), now }).pending) {
+    return done({ decision: 'watch', gate: GATES.AWAITING_TOW, watch: { reason: 'awaiting tow to dealer' }, items: offsiteUpdate() });
+  }
 
   // G4 / G4b (off-site only)
   if (pred.offsite) {

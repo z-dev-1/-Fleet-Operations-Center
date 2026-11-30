@@ -147,10 +147,35 @@ const READY_RE = /case\s+status\s+set\s+to\s+asset\s+ready|\basset\s+is\s+ready\
 function _isReadyForPickup(text) {
   const t = String(text || '');
   if (TOW_OUT_RE.test(t)) return false;        // inbound tow — NOT ready
+  if (_isTowTemplate(t)) return false;         // FAS tow-request template ("UNIT IS READY FOR PICK UP") — NOT ready
   return READY_RE.test(t);
 }
 // Does this text indicate the unit needs to be towed TO the dealer (inbound)?
-function _isTowOut(text) { return TOW_OUT_RE.test(String(text || '')); }
+function _isTowOut(text) { const t = String(text || ''); return TOW_OUT_RE.test(t) || _isTowTemplate(t); }
+// Repair timeline §11.2: the shared tow-request template rule (lazy, like convo_parse / repair_phase).
+function _isTowTemplate(t) {
+  try { return require('../autopilot/completion-evidence').isTowRequestTemplate(t); } catch (_) { return false; }
+}
+
+// Repair timeline §11.2 / §28.1: a text-only "ready_for_pickup" must pass the shared completion
+// rule (no-claim call). Not credible -> 'down' with "Awaiting tow / at yard" while the tow to the
+// dealer is pending, 'in_transit' only when location or tow evidence shows the unit left the yard.
+// Returns null when the status stands, else { status, situation, conflict }.
+const AWAITING_TOW_SITUATION = 'Awaiting tow / at yard';
+function _completionGuard(row, status) {
+  if (status !== 'ready_for_pickup' || _apiStage(row) === 'ready') return null;
+  let CE; let FL;
+  try { CE = require('../autopilot/completion-evidence'); FL = require('../autopilot/fu-ledger'); } catch (_) { return null; }
+  const r = row || {};
+  const notes = FL.parseNotes(r);
+  const now = Date.now();
+  const chk = CE.completionCheck({ row: r, dcEntry: null, notes, now });
+  if (chk.credible !== false) return null;
+  const conflict = { field: 'repairComplete', resolution: 'not_credible', reason: chk.reasons.join(', ') };
+  if (CE.leftYardEvidence(r, notes)) return { status: 'in_transit', situation: null, conflict };
+  const tow = CE.towPending({ row: r, dcEntry: null, notes, now });
+  return { status: 'down', situation: tow.pending ? AWAITING_TOW_SITUATION : null, conflict };
+}
 
 // ── Volvo / PACCAR dealer case stage (Decisiv API), 2026-10-28 ──────────────
 // row.offsiteStage (arrival|diagnosis|approval|repair|ready) + detail + since,
@@ -607,7 +632,9 @@ function computeCanonical(row) {
   const r = row || {};
   const equipmentId = _s(r.equipmentId);
   if (!equipmentId) return null;
-  const status = _stageOverride(r, _deriveStatus(r));
+  const status0 = _stageOverride(r, _deriveStatus(r));
+  const guard = _completionGuard(r, status0);
+  const status = guard ? guard.status : status0;
   const flags = _deriveFlags(r, status);
   const stale = flags.includes('stale');
   const source = _deriveSource(r);
@@ -617,7 +644,9 @@ function computeCanonical(row) {
   if (_s(r.lifecycleReason)) situationBits.push(_s(r.lifecycleReason));
   if (_s(r.vendor)) situationBits.push('@ ' + _s(r.vendor));
   if (_s(r.workDuration)) situationBits.push(_s(r.workDuration) + ' down');
-  const situation = situationBits.join(' - ').slice(0, 300);
+  const situation = guard && guard.situation ? guard.situation : situationBits.join(' - ').slice(0, 300);
+  const conflicts = _detectObviousConflicts(r, status, source);
+  if (guard) conflicts.push(guard.conflict);
   return {
     equipmentId,
     status,
@@ -654,7 +683,7 @@ function computeCanonical(row) {
     // Audit trail — the facts behind the conclusion, the freshest real update,
     // and any obvious cross-source disagreement (deterministic).
     evidence: _buildEvidence(r, status, source),
-    conflicts: _detectObviousConflicts(r, status, source),
+    conflicts,
     lastMeaningfulUpdate: _lastMeaningfulUpdate(r),
     // Uptake predictive-maintenance summary (null when the unit has no Uptake
     // data). Deterministic restatement of the merged row's riskScore/insights.
@@ -735,8 +764,10 @@ function reconcileCanonical(row, opts) {
   }
   // Fold the AI reconcile decision in. The Decisiv API stage still has the
   // final say on Ready (see _stageOverride).
-  const status = _stageOverride(row, _statusFromDecision(decision, base.status));
-  const situation = _s(decision.currentStatus) || base.situation;
+  const status0 = _stageOverride(row, _statusFromDecision(decision, base.status));
+  const guard = _completionGuard(row, status0);
+  const status = guard ? guard.status : status0;
+  const situation = (guard && guard.situation) || _s(decision.currentStatus) || base.situation;
   const nextStep = _s(decision.nextStep) || base.nextStep;
   const confidence = Number.isFinite(decision.confidence) ? decision.confidence : base.confidence;
   const stale = !!decision.isStale;
@@ -776,6 +807,7 @@ function reconcileCanonical(row, opts) {
   // Conflicts: prefer the AI's reasoned conflicts when it returned any (strictly
   // optional, sanitized, never-throw); otherwise keep the deterministic ones.
   const conflicts = _normalizeConflicts(decision.conflicts, source) || base.conflicts || [];
+  if (guard && !conflicts.some((c) => c && c.field === 'repairComplete')) conflicts.push(guard.conflict);
 
   // lastMeaningfulUpdate: the AI's missing-update IS the freshest substantive
   // thing when present; else keep the deterministic read.
@@ -1262,6 +1294,8 @@ module.exports = {
   _deriveFlags,
   _isReadyForPickup,
   _isTowOut,
+  _completionGuard,
+  AWAITING_TOW_SITUATION,
   READY_RE,
   TOW_OUT_RE,
   _deriveAvailability,

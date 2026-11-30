@@ -185,6 +185,19 @@ describe('_joinDecisivCase', () => {
     expect(runner._joinDecisivCase(rows, 'x', J_NOW)).toBe(0);
     expect(JSON.stringify(rows)).toBe(before);
   });
+  it('repair timeline §11.2: copies checkedInAt -> decisivCheckedInAt under the same 7-day / ok / owner rule', () => {
+    const rows = [row()];
+    expect(runner._joinDecisivCase(rows, { 20945735: rec({ checkedInAt: '2026-11-24T12:00:00.000Z' }) }, J_NOW)).toBe(1);
+    expect(rows[0].decisivCheckedInAt).toBe('2026-11-24T12:00:00.000Z');
+    for (const c of [rec({ checkedInAt: '2026-11-24T12:00:00.000Z', ok: false }), rec({ checkedInAt: '2026-11-24T12:00:00.000Z', scrapedAt: '2026-11-20T14:00:00Z' })]) {
+      const r = row();
+      runner._joinDecisivCase([r], { 20945735: c }, J_NOW);
+      expect('decisivCheckedInAt' in r).toBe(false);
+    }
+    const none = row();
+    runner._joinDecisivCase([none], { 20945735: rec({ checkedInAt: null }) }, J_NOW);
+    expect('decisivCheckedInAt' in none).toBe(false);
+  });
   it('runs inside the canonical pass and the joined fields are saved on fleetData', () => {
     const store = fakeStore({ fleetData: { rows: [Object.assign({ lifecycleState: 'Unavailable' }, row())] },
       canonicalState: { updatedAt: new Date(J_NOW - 60000).toISOString(), units: {} }, decisivCaseCache: { 20945735: rec() } });

@@ -224,7 +224,7 @@ function _joinDecisivCase(rows, cache, now) {
     const at = rec.scrapedAt ? Date.parse(rec.scrapedAt) : NaN;
     if (!Number.isFinite(at) || nowMs - at > DECISIV_JOIN_MAX_MS) continue;
     let touched = false;
-    for (const [from, to] of [['dealerCity', 'dealerCity'], ['dealerState', 'dealerState'], ['roNumber', 'decisivRoNumber']]) {
+    for (const [from, to] of [['dealerCity', 'dealerCity'], ['dealerState', 'dealerState'], ['roNumber', 'decisivRoNumber'], ['checkedInAt', 'decisivCheckedInAt']]) {
       const v = typeof rec[from] === 'string' ? rec[from].trim() : '';
       if (v && r[to] !== v) { r[to] = v; touched = true; }
     }
