@@ -228,6 +228,32 @@ describe('stampRows (synchronous, before the fleetData save)', () => {
     LOC.stampRows(later, { now: t + 30 * H, cfg });
     expect(later[0].rtLocation.cls).toBe('UNKNOWN');
   });
+  it('review #4: tow pending at a yard with no known coordinates (ROC5), GPS fix, empty geofence -> ELSEWHERE, never IN_TRANSIT; canonical stays down / Awaiting tow', async () => {
+    const canonical = require('../src/orcha/canonical_state');
+    const ROC = { lat: 43.1, lng: -77.6 };
+    const r = u320170.row({ domicileSite: 'ROC5', geofence: 'ROC5' });
+    const now0 = u320170.NOW - 2 * H;
+    B.buildUnit(r, { now: now0, stores: { notesStore: { [u320170.UNIT]: u320170.notesStore() } } });
+    const d = deps({ reverseGeocodeGps: vi.fn(async () => ({ locCity: 'Rochester', locState: 'NY' })) });
+    let t = now0;
+    for (let i = 0; i < 3; i++) {
+      await LOC.refresh({ rows: [Object.assign({}, r, gps(ROC, t - MIN))], now: t, cfg, stores, deps: d });
+      t += 5 * MIN;
+    }
+    expect(locOf(u320170.UNIT).cls).toBe('ELSEWHERE');
+    expect(locOf(u320170.UNIT).transitions || []).toEqual([]);
+    const rows = [u320170.row({ domicileSite: 'ROC5', geofence: 'ROC5' })];
+    LOC.stampRows(rows, { now: t, cfg });
+    expect(rows[0].rtLocation).toMatchObject({ cls: 'ELSEWHERE', leftYard: false, leftYardAt: null });
+    expect(CE.leftYardEvidence(rows[0], [])).toBe(false);
+    const decision = { currentStatus: 'Uptime Center confirmed unit ready for pickup. Unit non-driveable; return tow coordination required.', nextStep: '', confidence: 0.7 };
+    const rec = canonical.reconcileCanonical(rows[0], { decision });
+    expect(rec.status).toBe('down');
+    expect(rec.situation).toBe('Awaiting tow / at yard');
+    const res = B.buildUnit(rows[0], { now: t, stores: { notesStore: { [u320170.UNIT]: u320170.notesStore() } } });
+    expect(res.ok).toBe(true);
+    expect(rtStore.getUnitState(u320170.UNIT).status.stage).toBe('Awaiting tow / at yard');
+  });
   it('disabled by settings -> no stamp; never throws', () => {
     const rows = [u320170.row()];
     expect(LOC.stampRows(rows, { cfg: CFG.resolve({ location: { enabled: false } }) })).toBe(0);

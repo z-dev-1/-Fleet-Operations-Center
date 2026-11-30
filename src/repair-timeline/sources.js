@@ -203,6 +203,39 @@ function rawNotesText(rawNotes) {
   }
   return lines.join('\n');
 }
+// Meaningful Decisiv system notes (design §7.1, brief decision 5: "meaningful ones"). Everything that does
+// not match one of these is dropped (Follow-Up Time, viewed, assigned, attachment-only, One-click Connect,
+// VRE override, URL-only and any other automatic ping).
+const SYS_NOISE_RE = /follow-?up time has been set|one-click connect|^\s*vre override|^\s*(?:https?:\/\/\S+\s*)+$/i;
+const SYS_STATUS_RE = /\b(case|repair)\s+status\s+(?:has\s+been\s+|was\s+)?(?:set|changed|updated)\s+to\s*:?\s*([^\n.;]{1,60})/i;
+const SYS_SUBMIT_RE = /approval requested for the estimate(?:\s+version\s*(\d+))?|\bestimate\b[^\n.]{0,30}\bsubmitted\b/i;
+const SYS_APPROVE_RE = /\best(?:imate)?\.?\s+(?:v(?:ersion)?\s*\d+\s+)?(?:has been\s+|is\s+|was\s+)?approved\b/i;
+const SYS_REJECT_RE = /\best(?:imate)?\.?\s+(?:v(?:ersion)?\s*\d+\s+)?(?:has been\s+|is\s+|was\s+)?(?:rejected|declined|returned)\b/i;
+const SYS_READY_RE = /\basset\s+(?:is\s+)?ready\b/i;
+function _sysText(n) {
+  return [n.subject, n.body || n.message || n.text].map((x) => _one(_s(x).replace(/<[^>]+>/g, ' '))).filter(Boolean).join(' \u2014 ');
+}
+/** systemStatusOf(rawNote) -> { text, owner } for a meaningful system note, else null. Pure. */
+function systemStatusOf(n) {
+  if (!_isObj(n) || !(n.system_generated || n.platform_generated)) return null;
+  const text = _sysText(n);
+  if (!text || SYS_NOISE_RE.test(text)) return null;
+  const ctx = _s(n.context).toLowerCase();
+  const ver = Number.isFinite(Number(n.version)) && n.version != null ? ' V' + Number(n.version) : '';
+  const st = SYS_STATUS_RE.exec(text);
+  if (st) {
+    const value = _one(st[2]).replace(/[\s\u2014-]+$/, '');
+    if (!value) return null;
+    return { text: (st[1].toLowerCase() === 'case' ? 'Case' : 'Repair') + ' status set to ' + value, owner: /approval/i.test(value) && !/approved/i.test(value) ? 'amazon' : 'dealer' };
+  }
+  if (ctx === 'estimate_rejected' || SYS_REJECT_RE.test(text)) return { text: 'Estimate' + ver + ' returned', owner: 'dealer' };
+  if (ctx === 'estimate_approved' || SYS_APPROVE_RE.test(text)) return { text: 'Estimate' + ver + ' approved', owner: 'dealer' };
+  const sub = SYS_SUBMIT_RE.exec(text);
+  if (ctx === 'estimate_submitted' || sub) return { text: 'Estimate' + (sub && sub[1] ? ' V' + sub[1] : ver) + ' submitted for approval', owner: 'amazon' };
+  if (SYS_READY_RE.test(text)) return { text: 'Asset ready', owner: 'dealer' };
+  return null;
+}
+
 function _noteRef(n) {
   if (n.id != null) return 'dn:' + n.id;
   const stamp = new Date(n.at).toISOString().slice(0, 16);
@@ -460,6 +493,22 @@ function collect(input) {
     if (h.stage.toLowerCase() === 'ready') claims.push({ at: h.at, side: 'dealer', text: 'Asset Ready', source: 'decisiv', party: dealerShort, ref: 'st:ready:' + atMin, apiStage: true });
   }
 
+  // ── Meaningful Decisiv system notes (note-watch raw JSON only; stored events persist after this build) ──
+  const stages = cands.filter((c) => c.kind === 'stage_changed');
+  for (const n of Array.isArray(x.rawNotes) ? x.rawNotes : []) {
+    const ss = systemStatusOf(n);
+    if (!ss) continue;
+    const t = _ms(n.created_at || n.createdAt || n.date || n.at);
+    if (t == null || !inEpisodeMinute(t)) continue;
+    const text = redact(ss.text);
+    // A status change the API stage history already shows within the hour is that stage event.
+    const val = (/status set to (.+)$/i.exec(text) || [])[1];
+    if (val && stages.some((c) => Math.abs(c.at - t) <= HOUR
+      && [c.slots.detail, c.slots.stage].some((s) => _s(s).trim().toLowerCase() === val.trim().toLowerCase()))) continue;
+    const ref = n.id != null ? 'sys:' + n.id : 'sys:' + sha1(new Date(t).toISOString().slice(0, 16) + '|' + text).slice(0, 12);
+    cands.push(_cand('system_status', t, 'minute', 'decisiv', ref, 'Confirmed', ss.owner, 'system', { text }, { channel: 'decisiv' }));
+  }
+
   // ── DTNA case thread ──
   if (_isObj(x.dtnaCase)) {
     for (const m of FL.dtnaMessages(x.dtnaCase, { now, episode: { startMs: start } })) {
@@ -613,6 +662,6 @@ function manualCandidates(x) {
 
 module.exports = {
   COMMIT_GRACE_MS, D24_RE, D24_CALL_RE, CLAIM_RE,
-  collect, shortParty, emailSenderOf, emailCache, d24Commitment, rawNotesText, manualCandidates, manualRefOf, sigOf, norm, redact, localYmd,
+  collect, systemStatusOf, shortParty, emailSenderOf, emailCache, d24Commitment, rawNotesText, manualCandidates, manualRefOf, sigOf, norm, redact, localYmd,
   _ymdEnd,
 };

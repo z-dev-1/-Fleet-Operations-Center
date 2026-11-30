@@ -54,4 +54,54 @@ describe('coverage', () => {
     expect(events().filter((e) => e.kind === 'dealer_replied').length).toBe(120);
     expect(S.getUnitState('39582').rev).toBeGreaterThanOrEqual(rev);
   });
+  it('review #1: meaningful Decisiv system notes from the raw activity log become system_status events; noise is dropped', () => {
+    const at = (h) => new Date(OPEN + 2 * D + h * H).toISOString();
+    const sys = (id, h, subject, message, extra) => Object.assign({ id, created_at: at(h), from: { name: 'System', location: DEALER }, subject, message, system_generated: true }, extra || {});
+    const raw = [
+      sys(1, 1, 'Approval', 'Approval Requested for the estimate version 2'),
+      sys(2, 2, 'Approval', 'Est Approved $5,292.31', { context: 'estimate_approved', version: 2 }),
+      sys(3, 3, '', 'Case status set to Checked In'),
+      sys(4, 4, '', 'Repair status set to Hold (parts)'),
+      sys(5, 5, '', 'Asset is Ready'),
+      sys(6, 6, '', 'Follow-Up Time has been set out an hour'),
+      sys(7, 7, '', 'Case viewed by Dealer Advisor 2'),
+      sys(8, 8, '', 'Case assigned to Dealer Advisor 2'),
+      sys(9, 9, 'Attachment', 'photo.jpg attached'),
+      sys(10, 10, '', 'One-click Connect Number: 555-0100'),
+      sys(11, 11, '', 'VRE override applied'),
+      sys(12, 12, '', 'https://volvopg.asist.decisiv.net/fleet/estimates/20945735'),
+      sys(13, 13, 'Estimate', 'Estimate version 2 rejected', { context: 'estimate_rejected', version: 2 }),
+    ];
+    B.buildUnit(row(), ctx({ rawNotes: { '39582': raw } }));
+    const ss = events().filter((e) => e.kind === 'system_status').sort((a, b) => a.at - b.at);
+    expect(ss.map((e) => e.headline)).toEqual([
+      'Estimate V2 submitted for approval', 'Estimate V2 approved', 'Case status set to Checked In', 'Repair status set to Hold (parts)', 'Asset ready', 'Estimate V2 returned',
+    ]);
+    expect(ss.every((e) => e.source === 'decisiv' && e.verification === 'Confirmed' && e.actorSide === 'system')).toBe(true);
+    expect(ss.map((e) => e.headline).join(' ')).not.toMatch(/\$/);
+    expect(ss[0].owner).toBe('amazon');
+    // A system "status set to" the API stage history already shows within the hour is not a second event.
+    freshDb('cov-sys');
+    const stAt = OPEN + 2 * D + 4 * H;
+    B.buildUnit(row({ offsiteStageHistory: [{ stage: 'repair', status: 'Hold (parts)', at: new Date(stAt + 10 * 60e3).toISOString() }] }), ctx({ rawNotes: { '39582': [raw[3]] } }));
+    expect(events().filter((e) => e.kind === 'system_status')).toEqual([]);
+    expect(events().filter((e) => e.kind === 'stage_changed').length).toBe(1);
+    // Stored system_status events stay when a later build has no raw notes.
+    freshDb('cov-sys2');
+    B.buildUnit(row(), ctx({ rawNotes: { '39582': raw } }));
+    B.buildUnit(row(), ctx({ force: true }));
+    expect(events().filter((e) => e.kind === 'system_status').length).toBe(6);
+  });
+  it('review #2: a WO status change between two builds of the episode emits one wo_status event at the observed time', () => {
+    B.buildUnit(row({ serviceState: 'Scheduled', subState: 'Created' }), ctx());
+    expect(events().filter((e) => e.kind === 'wo_status')).toEqual([]);
+    const t2 = NOW + 2 * H;
+    B.buildUnit(row({ serviceState: 'In Progress', subState: 'Started' }), ctx({ now: t2 }));
+    const wo = events().filter((e) => e.kind === 'wo_status');
+    expect(wo.length).toBe(1);
+    expect(wo[0]).toMatchObject({ at: t2, source: 'aap', verification: 'Confirmed', headline: 'Work order Scheduled (Created) \u2192 In Progress (Started)' });
+    B.buildUnit(row({ serviceState: 'In Progress', subState: 'Started' }), ctx({ now: t2 + H, force: true }));
+    expect(events().filter((e) => e.kind === 'wo_status').length).toBe(1);
+    expect(S.getUnitState('39582').status.lastWo).toBe('In Progress|Started');
+  });
 });

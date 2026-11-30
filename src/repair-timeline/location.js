@@ -209,7 +209,10 @@ async function classify(fix, info, run) {
       if (_sameCity(geo, info)) return 'AT_DEALER';
     }
   }
-  return info.towPending ? 'IN_TRANSIT' : 'ELSEWHERE';
+  // Approval §28.1: IN_TRANSIT only once the unit is known to have left the yard (a confirmed AT_YARD it
+  // moved away from, or a left_yard already recorded). A yard without known coordinates cannot place the
+  // unit, so a tow-pending fix there stays ELSEWHERE and never reads as "left the yard".
+  return info.towPending && info.yardKnown ? 'IN_TRANSIT' : 'ELSEWHERE';
 }
 
 function _transitions(prev, next) {
@@ -314,7 +317,8 @@ async function refresh(x) {
         const wanted = CE.offsiteDealer(row) || tow.pending;
         fix = await _aperiaFix(row, loc, run, wanted);
       }
-      const info = { domicile, tokens: dealerTokens(dealer.names), city: dealer.city, state: dealer.state, knownSites, homeCoords: home, towPending: tow.pending };
+      const info = { domicile, tokens: dealerTokens(dealer.names), city: dealer.city, state: dealer.state, knownSites, homeCoords: home, towPending: tow.pending,
+        yardKnown: loc.cls === 'AT_YARD' || Number.isFinite(loc.leftYardAt) };
       const cls = await classify(fix, info, run);
       const confirmed = observe(loc, { cls, source: fix ? fix.source : '', fixAt: fix ? fix.at : null },
         { dealer: dealer.label, city: dealer.city, site: domicile });

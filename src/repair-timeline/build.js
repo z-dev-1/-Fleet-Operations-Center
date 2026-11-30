@@ -94,6 +94,25 @@ function _locationCand(t) {
     slots: { fix: t.source || '', dealer: t.dealer || '', city: t.city || '', site: t.site || '' }, evidence: { channel: 'location' } };
 }
 
+// AAP work-order status milestone (design §7.1 AAP row, brief decision 10): the row's WO status differs
+// from status_json.lastWo of the previous build of the same episode -> one event at the observed time.
+// The stored event persists; the next build compares against the new lastWo, so it is emitted once.
+function _woLabel(lastWo) {
+  const [st, sub] = _s(lastWo).split('|');
+  const a = _s(st).trim();
+  const b = _s(sub).trim();
+  return a && b && a.toLowerCase() !== b.toLowerCase() ? a + ' (' + b + ')' : (a || b);
+}
+function _woStatusCand(prev, row, ep, now) {
+  if (!_isObj(prev) || prev.episodeId !== ep.episodeId || typeof prev.lastWo !== 'string') return null;
+  const cur = _s(row.serviceState) + '|' + _s(row.subState);
+  const was = _woLabel(prev.lastWo);
+  const is = _woLabel(cur);
+  if (!was || !is || prev.lastWo === cur) return null;
+  return { kind: 'wo_status', at: now, atPrecision: 'minute', source: 'aap', sourceRef: 'wo:' + sha1(prev.lastWo + '>' + cur + '|' + now).slice(0, 12),
+    verification: 'Confirmed', owner: '', actorSide: 'system', slots: { old: was, new: is }, evidence: { channel: 'aap' } };
+}
+
 function _completionCands(col, row, dc, now) {
   const out = [];
   const yard = _s(row.geofence || row.domicileSite);
@@ -302,6 +321,8 @@ function buildUnit(row, ctx) {
   const cands = col.candidates.slice();
   for (const pe of plan.events) cands.push(_lifecycleCand(pe, r, ep));
   for (const t of LOC.transitionsOf(state && state.location, ep.episodeId)) cands.push(_locationCand(t));
+  const wo = _woStatusCand(state && state.status, r, ep, now);
+  if (wo) cands.push(wo);
   const dcEtr = _dcEtr(dc);
   if (dcEtr && !cands.some((x) => x.chain === 'etr')) {
     const at = _ms(dc.updatedAt) || _ms(dc.scrapedAt) || now;
