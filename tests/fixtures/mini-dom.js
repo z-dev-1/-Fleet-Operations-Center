@@ -131,6 +131,32 @@ export class MiniElement {
     for (const c of parsed.children) { const n = convert(c, this.ownerDocument); if (n) this.appendChild(n); }
   }
   get outerHTML() { return serialize(this); }
+  set outerHTML(html) {
+    const p = this.parentNode;
+    if (!p) return;
+    const tmp = new MiniElement('div', this.ownerDocument);
+    tmp.innerHTML = html;
+    const nodes = tmp.childNodes.slice();
+    for (const n of nodes) n.parentNode = p;
+    p.childNodes.splice(p.childNodes.indexOf(this), 1, ...nodes);
+    this.parentNode = null;
+  }
+  insertAdjacentHTML(pos, html) {
+    const tmp = new MiniElement('div', this.ownerDocument);
+    tmp.innerHTML = html;
+    const nodes = tmp.childNodes.slice();
+    const where = String(pos).toLowerCase();
+    if (where === 'afterbegin' || where === 'beforeend') {
+      for (const n of nodes) n.parentNode = this;
+      if (where === 'afterbegin') this.childNodes.unshift(...nodes); else this.childNodes.push(...nodes);
+      return;
+    }
+    const p = this.parentNode;
+    if (!p) return;
+    for (const n of nodes) n.parentNode = p;
+    const i = p.childNodes.indexOf(this);
+    p.childNodes.splice(where === 'beforebegin' ? i : i + 1, 0, ...nodes);
+  }
   // selectors
   matches(sel) { return matchSelector(this, sel); }
   querySelectorAll(sel) {

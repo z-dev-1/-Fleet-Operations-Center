@@ -34,6 +34,8 @@ import { dtnaStageButtonHtml } from './dtna-stage-actions.js';
 import { isSafeHistoryUrl, isAmazonHost as _isAmazonHost, isSafeIdLinkUrl, wireIdLinks, vendorWoOf } from './id-links.js';
 import { renderFollowUpText, relayActionDraftUnit, sanitizeFollowUpItem, followUpComposerFacts, buildFollowUpSlotPrompt, parseFollowUpSlots } from './relay-actions.js';
 import { GATE_SENTENCES } from './autopilot-logic.js';
+import { openCommentModal } from './relay-actions.js';
+import { causeBlockHtml, eventItemHtml, eventListHtml, legacyItemsHtml, legacyGroupHtml, moreButtonHtml, correctionDraftText } from './repair-timeline-logic.js';
 export { isSafeHistoryUrl, isSafeIdLinkUrl, wireIdLinks } from './id-links.js';
 
 let _panel    = null;
@@ -790,6 +792,211 @@ let _notesUnsub = null;
 function _teardownNotesSub() {
   if (typeof _notesUnsub === 'function') { try { _notesUnsub(); } catch (_) {} }
   _notesUnsub = null;
+}
+
+// ── Repair Timeline (structured events) — design §15.2-§15.6 ────────────────
+// One state object per renderRepairPane call (_rtCur); an older render's state is marked dead so its
+// late rtGet answers are dropped. Renderer payload cache: unitId -> { rev, payload }, max 20 entries,
+// oldest evicted, so a re-render paints the last payload synchronously before the refetch.
+const _RT_CACHE_MAX = 20;
+const _RT_DOM_MAX = 200;
+const _rtCache = new Map();
+let _rtCur = null;
+const _RT_EMPTY = '<div class="dp-empty-state dp-empty-state--tl"><span class="dp-empty-state__icon">\uD83E\uDDE0</span>No AI timeline yet \u2014 generates on next Orcha scan. Add a manual update below any time.</div>';
+
+function _rtCachePut(id, payload) {
+  _rtCache.delete(id);
+  _rtCache.set(id, { rev: payload.rev, payload: payload });
+  while (_rtCache.size > _RT_CACHE_MAX) _rtCache.delete(_rtCache.keys().next().value);
+}
+function _rtAvailable() { return !!(typeof window !== 'undefined' && window.fleet && typeof window.fleet.rtGet === 'function'); }
+function _rtUnitDown(unit) { return /unavail/i.test(String((unit && unit.lifecycleState) || '')); }
+function _rtNewState(unit) {
+  if (_rtCur) { _rtCur.dead = true; if (_rtCur.timer) clearTimeout(_rtCur.timer); }
+  var id = String((unit && unit.equipmentId) || '');
+  var avail = _rtAvailable();
+  var c = avail ? _rtCache.get(id) : null;
+  var usable = !!(c && c.payload && c.payload.available && c.payload.episode);
+  _rtCur = { unit: unit, unitId: id, mode: !avail ? 'legacy' : (usable ? 'structured' : 'pending'), payload: usable ? c.payload : null,
+    rev: usable ? (c.payload.rev || 0) : -1, ids: [], events: new Map(), loaded: 0, total: 0,
+    inflight: false, again: false, timer: null, lastTimeline: null, moreBusy: false, dead: false };
+  _rtWireDraftCorrection();
+  return _rtCur;
+}
+// Refs shown in an event's details (safe hosts only; repair-timeline-logic.js checks again).
+function _rtRefs(unit) {
+  var u = unit || {};
+  var out = [];
+  if (u.workRequestId) out.push({ label: 'WR ' + String(u.workRequestId).slice(0, 8), url: u.serviceUrl || '' });
+  var off = u.savedOffsiteUrl || u.offsiteShopEventUrl || u.asistSrUrl || '';
+  if (off) out.push({ label: (u.asistSource === 'dtna' ? 'DTNA case' : 'Decisiv case'), url: off });
+  return out;
+}
+function _rtCount(n) {
+  var countEl = document.querySelector('.dp-section-count');
+  if (countEl) countEl.textContent = n + ' events';
+}
+function _rtOuter(el, html) { if (el) el.outerHTML = html; }
+function _rtInsert(el, pos, html) { if (el) el.insertAdjacentHTML(pos, html); }
+function _rtStructuredBodyHtml(st, p) {
+  var evs = (Array.isArray(p.events) ? p.events : []).slice(0, _RT_DOM_MAX);
+  var legacy = Array.isArray(p.legacyLines) ? p.legacyLines : [];
+  st.ids = evs.map(function(e) { return e.id; });
+  st.events = new Map(evs.map(function(e) { return [e.id, JSON.stringify(e)]; }));
+  st.loaded = evs.length;
+  st.total = Number.isFinite(p.total) ? p.total : evs.length;
+  st.rev = p.rev || 0;
+  st.payload = p;
+  var count = st.total + legacy.length;
+  return {
+    html: (count ? '' : _RT_EMPTY) + '<div class="dp-rt-list">' + eventListHtml(evs, { refs: _rtRefs(st.unit) }) + '</div>' +
+      moreButtonHtml(st.loaded, st.total, _RT_DOM_MAX) + legacyGroupHtml(legacy),
+    count: count,
+  };
+}
+function _rtLegacyBodyHtml(text) {
+  var r = legacyItemsHtml(text);
+  return { html: r.count ? r.html : _RT_EMPTY, count: r.count };
+}
+// Legacy mode live push: today's markup through the shared builder (redacted display, raw data-entry).
+function _rtPaintLegacy(st, text) {
+  var tlEl = document.querySelector('.dp-orcha-timeline');
+  if (!tlEl) return;
+  var r = legacyItemsHtml(text);
+  tlEl.innerHTML = r.html;
+  _rtCount(r.count);
+}
+function _rtToLegacy(st) {
+  var prev = st.mode;
+  st.mode = 'legacy';
+  if (prev === 'structured' || st.lastTimeline != null) {
+    _rtPaintLegacy(st, st.lastTimeline != null ? st.lastTimeline : (st.unit.repairTimeline || ''));
+  }
+  if (prev === 'structured') _rtOuter(document.querySelector('.dp-wo-cause-block'), causeBlockHtml(st.unit, null));
+}
+function _rtSchedule(st) {
+  if (st.dead) return;
+  if (st.timer) clearTimeout(st.timer);
+  st.timer = setTimeout(function() { st.timer = null; _rtFetch(st); }, 300);
+}
+// One in-flight rtGet per render; a push during the call queues exactly one more.
+function _rtFetch(st) {
+  if (st.dead) return;
+  if (!_rtAvailable()) { _rtToLegacy(st); return; }
+  if (st.inflight) { st.again = true; return; }
+  st.inflight = true;
+  var limit = Math.min(50, Math.max(5, st.loaded || 0));
+  var p;
+  try { p = Promise.resolve(window.fleet.rtGet(st.unitId, limit > 5 ? { limit: limit } : {})); } catch (e) { p = Promise.reject(e); }
+  p.then(function(res) {
+    if (st.dead) return;
+    if (!res || res.ok === false || !res.available || !res.episode) {
+      if (res && res.ok !== false) _rtCache.delete(st.unitId);
+      _rtToLegacy(st);
+      return;
+    }
+    _rtCachePut(st.unitId, res);
+    _rtApply(st, res);
+  }).catch(function() { if (!st.dead) _rtToLegacy(st); })
+    .then(function() { st.inflight = false; if (st.again && !st.dead) { st.again = false; _rtFetch(st); } });
+}
+// Patch in place (design §15.3): same id order -> replace only the changed items (by data-ev);
+// otherwise replace the list. The whole .dp-wo-cause-block and the count are replaced every time.
+function _rtApply(st, p) {
+  var tl = document.querySelector('.dp-orcha-timeline');
+  if (!tl) return;
+  _rtOuter(document.querySelector('.dp-wo-cause-block'), causeBlockHtml(st.unit, p));
+  var list = tl.querySelector('.dp-rt-list');
+  if (st.mode !== 'structured' || !list) {
+    st.mode = 'structured';
+    var body = _rtStructuredBodyHtml(st, p);
+    tl.innerHTML = body.html;
+    _rtCount(body.count);
+    return;
+  }
+  var refs = _rtRefs(st.unit);
+  var evs = (Array.isArray(p.events) ? p.events : []).slice(0, _RT_DOM_MAX);
+  var newIds = evs.map(function(e) { return e.id; });
+  var hadLocal = !!list.querySelector('[data-rt-local]');
+  var sameOrder = !hadLocal && newIds.length <= st.ids.length && newIds.every(function(id, i) { return id === st.ids[i]; });
+  if (sameOrder) {
+    evs.forEach(function(e) {
+      var js = JSON.stringify(e);
+      if (st.events.get(e.id) === js) return;
+      var el = list.querySelector('[data-ev="' + e.id + '"]');
+      var wasOpen = !!(el && el.querySelector('.dp-rt-ev__more') && !el.querySelector('.dp-rt-ev__more').hidden);
+      _rtOuter(el, eventItemHtml(e, { refs: refs }));
+      if (wasOpen) {
+        var nel = list.querySelector('[data-ev="' + e.id + '"]');
+        var more = nel && nel.querySelector('.dp-rt-ev__more');
+        if (more) more.hidden = false;
+      }
+      st.events.set(e.id, js);
+    });
+  } else {
+    list.innerHTML = eventListHtml(evs, { refs: refs });
+    st.ids = newIds;
+    st.events = new Map(evs.map(function(e) { return [e.id, JSON.stringify(e)]; }));
+    st.loaded = evs.length;
+  }
+  var legacy = Array.isArray(p.legacyLines) ? p.legacyLines : [];
+  st.total = Number.isFinite(p.total) ? p.total : st.loaded;
+  st.rev = p.rev || 0;
+  st.payload = p;
+  _rtOuter(tl.querySelector('.dp-rt-more'), moreButtonHtml(st.loaded, st.total, _RT_DOM_MAX));
+  var lg = tl.querySelector('.dp-rt-legacy');
+  _rtOuter(lg, legacyGroupHtml(legacy, { open: !!(lg && lg.hasAttribute('open')) }));
+  if (st.total + legacy.length) { var es = tl.querySelector('.dp-empty-state--tl'); if (es) es.remove(); }
+  _rtCount(st.total + legacy.length);
+}
+// Show more: 20 per click, never more than 200 events in the DOM (design §15.4).
+function _rtShowMore(st, btn) {
+  if (!btn || btn.disabled || btn.hasAttribute('data-rt-cap') || st.mode !== 'structured' || st.moreBusy || !_rtAvailable()) return;
+  st.moreBusy = true;
+  btn.disabled = true;
+  var refs = _rtRefs(st.unit);
+  Promise.resolve().then(function() { return window.fleet.rtGet(st.unitId, { offset: st.loaded, limit: 20 }); }).then(function(res) {
+    if (st.dead) return;
+    if (!res || res.ok === false || !Array.isArray(res.events)) throw new Error((res && (res.error || res.code)) || 'no data');
+    var fresh = res.events.filter(function(e) { return !st.events.has(e.id); }).slice(0, Math.max(0, _RT_DOM_MAX - st.loaded));
+    var list = document.querySelector('.dp-rt-list');
+    if (list && fresh.length) _rtInsert(list, 'beforeend', eventListHtml(fresh, { refs: refs }));
+    fresh.forEach(function(e) { st.ids.push(e.id); st.events.set(e.id, JSON.stringify(e)); });
+    st.loaded += fresh.length;
+    if (Number.isFinite(res.total)) st.total = res.total;
+    if (!fresh.length) st.total = st.loaded;
+  }).catch(function(err) {
+    toast.show('warn', 'Could not load more: ' + ((err && err.message) || 'error'), 4000);
+  }).then(function() {
+    st.moreBusy = false;
+    if (!st.dead) _rtOuter(document.querySelector('.dp-rt-more'), moreButtonHtml(st.loaded, st.total, _RT_DOM_MAX));
+  });
+}
+function _rtToggleDetails(item, btn) {
+  var more = item.querySelector('.dp-rt-ev__more');
+  if (!more) return;
+  more.hidden = !more.hidden;
+  if (btn) btn.textContent = more.hidden ? 'details \u25be' : 'details \u25b4';
+  if (!more.hidden && !more._idWired) {
+    more._idWired = true;
+    wireIdLinks(more, function(u, o) { return (window.aap && window.aap.openUrl) ? window.aap.openUrl(u, o) : undefined; });
+  }
+}
+// "We owe: correct AAP status" -> Draft correction (D12): the existing Add Relay Comment modal,
+// pre-filled, visibility Internal only. The user reviews and posts; nothing is staged or auto-posted.
+function _rtWireDraftCorrection() {
+  if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function' || document._rtDraftWired) return;
+  document._rtDraftWired = true;
+  document.addEventListener('click', function(e) {
+    var b = e && e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-rt-draft-correction]') : null;
+    if (!b || !_rtCur) return;
+    var u = _rtCur.unit || {};
+    if (!u.workRequestId) { toast.show('warn', 'No Relay work request for this unit', 4000); return; }
+    Promise.resolve(openCommentModal(u, u.workRequestId, { modal: modal, bridge: window.relayWrites, toast: toast,
+      confirm: function(m) { return window.confirm(m); } }, { initialText: correctionDraftText(u) }))
+      .then(function() { var sel = document.querySelector('#ra-cm-visibility'); if (sel) sel.value = 'internal'; })
+      .catch(function(err) { toast.show('error', 'Could not open: ' + ((err && err.message) || 'unknown'), 4000); });
+  });
 }
 
 // S24-2: complete banner -- caseUrl deep-link + SR copy
@@ -2315,6 +2522,10 @@ export function dtnaPullButtonHtml(unit, offsiteUrl){
 
 // Exported for tests.
 export function renderRepairPane(unit){
+  // Repair Timeline state for this render (design §15.3/§15.6): structured when window.fleet.rtGet
+  // answers with an episode, else legacy (today's list). A cached payload paints synchronously.
+  var _rtSt = _rtNewState(unit);
+  var _rtPaintPayload = _rtSt.mode === 'structured' ? _rtSt.payload : null;
   // ── WR summary card ────────────────────────────────────────────────────────
   var hasRelay=unit.relaySynced&&(unit.vendor||unit.issueDetails||unit.workRequestId);
   var woCard='';
@@ -2341,8 +2552,9 @@ export function renderRepairPane(unit){
       unit.totalCost?['Total Cost',unit.totalCost]:null,
     ].filter(Boolean);
 
-    var cause=unit.cause?'<div class="dp-wo-cause"><span class="dp-wo-cause__label">Reason:</span> '+esc(unit.cause)+'</div>':'';
-    var correction=unit.correction?'<div class="dp-wo-cause"><span class="dp-wo-cause__label">Work Done:</span> '+esc(unit.correction)+'</div>':'';
+    // Reason → Status → Work Done in one .dp-wo-cause-block (design §4/§5); replaced whole on every
+    // structured payload so the Reason line upgrades to the dealer diagnosis.
+    var causeBlock=causeBlockHtml(unit, _rtPaintPayload);
 
     woCard='<div class="dp-wo-card">'+
       '<div class="dp-wo-card__header">'+
@@ -2356,7 +2568,7 @@ export function renderRepairPane(unit){
         (unit.savedPrimaryComponent?'<span class="dp-ai-tag dp-ai-tag--component">\u2699\uFE0F '+esc(unit.savedPrimaryComponent)+'</span>':'')+
       '</div>':'')+
       ((unit.issueSummary||unit.issueDetails)?'<div class="dp-wo-card__desc">'+(unit.issueSummary?'<span class="dp-orcha-badge">\uD83E\uDDE0</span> '+esc((unit.issueSummary||'').split('TIMELINE:')[0].split('\\n')[0].substring(0,200)):esc(unit.issueDetails))+'</div>':'')+
-      cause+correction+
+      causeBlock+
       (fields.length?'<div class="dp-wo-card__fields">'+fields.map(function(f){return woFieldHtml(f, unit);}).join('')+'</div>':'')+
       (unit.created||unit.completed?'<div class="dp-wo-card__dates">'+
         (unit.created?'<span>Opened '+fmtDate(unit.created)+'</span>':'')+
@@ -2384,32 +2596,23 @@ export function renderRepairPane(unit){
   // already avoids them by construction; this catches any that slip through).
   // Keeps vendor/company names, locations, case numbers, parts, dates. The raw
   // "Dealer comments (offsite)" block (_renderAsistContent) is left untouched.
-  var aiTimeline = redactForSharing(unit.repairTimeline || '');
-  var orchaNote = unit.savedNotes || '';
+  // legacyItemsHtml (repair-timeline-logic.js) is the single legacy item builder: redacted display,
+  // raw line in data-entry, only the length and '[no update logged]' filters (design §15.6).
   var timelineHtml = '';
 
   // The add button + input row + timeline container must ALWAYS render, even when
   // no AI timeline exists yet (e.g. Orcha deep-scan hasn't run, or an AI call failed
   // due to a token/quota limit). Manual entries are immutable truth and must be
   // addable at any time -- they should never be gated behind AI availability.
-  var tlEntries = aiTimeline ? aiTimeline.split('\n').filter(function(l){ var t=l.trim(); return t.length > 5 && !t.toLowerCase().includes('[no update logged]') && !(t.toLowerCase().includes('requested') && t.toLowerCase().includes('update') && t.toLowerCase().includes('vendor')); }) : [];
-  var tlEntriesHtml = tlEntries.length
-    ? tlEntries.map(function(entry) {
-        var m = entry.trim().match(/^(\d{2}\/\d{2})\s*[-\u2013]\s*(.+)$/);
-        if (m) {
-          return '<div class="dp-tl3-item dp-tl3-dot--ai" data-entry="' + encodeURIComponent(entry.trim()) + '">' +
-            '<span class="dp-tl3-date">' + esc(m[1]) + '</span>' +
-            '<span class="dp-tl3-dash"> \u2014 </span>' +
-            '<span class="dp-tl3-text">' + esc(m[2]) + '</span>' + '<span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span></div>';
-        }
-        return '<div class="dp-tl3-item dp-tl3-dot--ai" data-entry="' + encodeURIComponent(entry.trim()) + '"><span class="dp-tl3-text">' + esc(entry.trim()) + '</span>' + '<span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span></div>';
-      }).join('')
-    : '<div class="dp-empty-state dp-empty-state--tl"><span class="dp-empty-state__icon">\uD83E\uDDE0</span>No AI timeline yet \u2014 generates on next Orcha scan. Add a manual update below any time.</div>';
+  var tlBody = _rtPaintPayload ? _rtStructuredBodyHtml(_rtSt, _rtPaintPayload) : _rtLegacyBodyHtml(unit.repairTimeline || '');
 
-  timelineHtml =
-    '<div class="dp-section-title">\uD83E\uDDE0 Repair Timeline <span class="dp-section-count">' + tlEntries.length + ' events</span><button class="dp-tl-add-btn" id="dp-tl-add" title="Add entry">+</button></div>' +
+  // No WR card but the unit is down: the Reason / Status / Work Done block stands on its own above the timeline.
+  var standaloneCause = (!hasRelay && (_rtUnitDown(unit) || (_rtPaintPayload && _rtPaintPayload.episode))) ? causeBlock || causeBlockHtml(unit, _rtPaintPayload) : '';
+
+  timelineHtml = standaloneCause +
+    '<div class="dp-section-title">\uD83E\uDDE0 Repair Timeline <span class="dp-section-count">' + tlBody.count + ' events</span><button class="dp-tl-add-btn" id="dp-tl-add" title="Add entry">+</button></div>' +
     '<div id="dp-tl-input-row" class="dp-tl-input-row" style="display:none"><input id="dp-tl-input" class="dp-tl-input" type="text" placeholder="Type update... (saved immediately)"/><button id="dp-tl-submit" class="dp-tl-submit-btn">Add</button></div>' +
-    '<div class="dp-orcha-timeline">' + tlEntriesHtml + '</div>';
+    '<div class="dp-orcha-timeline">' + tlBody.html + '</div>';
 
   // FIX: was `unit.asistSrUrl||unit.savedOffsiteUrl||unit.offsiteShopEventUrl` --
   // asistSrUrl is the ORIGINAL Volvo ASIST service_request URL (e.g.
@@ -2477,26 +2680,23 @@ export function renderRepairPane(unit){
     '</div>':(dtnaBtn?'<div class="dp-section-title">Offsite Event</div><div class="dp-offsite-card">'+dtnaBtn+'</div>':'');
 
   
-  // Live timeline update: when AI or user adds to timeline, refresh instantly
+  // Live timeline update (design §15.3): one notes:updated listener, torn down first.
+  // Legacy mode rebuilds the list from data.timeline synchronously (redacted display, raw data-entry);
+  // structured mode never parses data.timeline: any push is a debounced refetch through rtGet.
   _teardownNotesSub();
   if (window.fleet && window.fleet.onNotesUpdated) {
     _notesUnsub = window.fleet.onNotesUpdated(function(data) {
-      if (data && data.unitId === unit.equipmentId && data.timeline) {
-        var tlEl = document.querySelector('.dp-orcha-timeline');
-        if (tlEl) {
-          var entries = data.timeline.split('\n').filter(function(l){ var t=l.trim(); return t.length > 5 && !t.toLowerCase().includes('[no update logged]') && !(t.toLowerCase().includes('requested') && t.toLowerCase().includes('update') && t.toLowerCase().includes('vendor')); });
-          tlEl.innerHTML = entries.map(function(entry) {
-            var m = entry.trim().match(/^(\d{2}\/\d{2})\s*[-\u2013]\s*(.+)$/);
-            if (m) return '<div class="dp-tl3-item dp-tl3-dot--ai" data-entry="' + encodeURIComponent(entry.trim()) + '"><span class="dp-tl3-date">' + esc(m[1]) + '</span><span class="dp-tl3-dash"> \u2014 </span><span class="dp-tl3-text">' + esc(m[2]) + '</span><span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span></div>';
-            return '<div class="dp-tl3-item dp-tl3-dot--ai" data-entry="' + encodeURIComponent(entry.trim()) + '"><span class="dp-tl3-text">' + esc(entry.trim()) + '</span><span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span></div>';
-          }).join('');
-          // Update count
-          var countEl = document.querySelector('.dp-section-count');
-          if (countEl) countEl.textContent = entries.length + ' events';
-        }
+      if (!data || data.unitId !== unit.equipmentId) return;
+      if (_rtSt.mode === 'legacy') {
+        if (data.timeline) _rtPaintLegacy(_rtSt, data.timeline);
+        return;
       }
+      if (data.timeline) _rtSt.lastTimeline = data.timeline;
+      if (data.rt && !data.timeline && _rtSt.mode === 'structured' && !(Number(data.rt.rev) > _rtSt.rev)) return;
+      if (data.timeline || data.rt) _rtSchedule(_rtSt);
     });
   }
+  _rtFetch(_rtSt);
 
   // Wire the + button and quick-add input
   setTimeout(function() {
@@ -2512,34 +2712,49 @@ export function renderRepairPane(unit){
       });
     }
     
-    function doAdd() {
-      if (!input || !input.value.trim()) return;
+    var adding = false;
+    async function doAdd() {
+      if (!input || !input.value.trim() || adding) return;
       var raw = input.value.trim();
       var now = new Date();
       var dateStr = (now.getMonth()+1).toString().padStart(2,'0') + '/' + now.getDate().toString().padStart(2,'0');
       var entry = dateStr + ' - ' + raw;
       
-      // Save immediately (truth - user typed it). No AI call in this path, so it
-      // works even when Orcha token quota is exhausted.
-      // BUG FIX: this called window.notes.addTimeline, but addTimeline has only
-      // ever been exposed on the window.fleet bridge (see preload.js) -- the
-      // guard below silently no-op'd every time, so a manually-added timeline
-      // entry was NEVER actually persisted to notesStore/fleetData. It only
-      // *looked* like it worked because the DOM is updated directly a few
-      // lines down regardless of whether the save call fired. On the next
-      // fleetData reload (sync, app restart) the "saved" entry would silently
-      // vanish, defeating the entire "manual entries are immutable truth"
-      // guarantee this feature exists to provide.
-      if (window.fleet && window.fleet.addTimeline) {
-        window.fleet.addTimeline(unit.equipmentId, entry);
+      // Save first (truth - user typed it), awaited (design §15.5). No AI call in this path, so it
+      // works even when Orcha token quota is exhausted. On failure the input keeps the text, a toast
+      // explains, and nothing is added to the DOM.
+      adding = true;
+      var res;
+      try {
+        res = (window.fleet && window.fleet.addTimeline)
+          ? await window.fleet.addTimeline(unit.equipmentId, entry)
+          : { ok: false, error: 'timeline storage unavailable' };
+      } catch (e) { res = { ok: false, error: (e && e.message) || 'error' }; }
+      adding = false;
+      if (!res || res.ok === false) {
+        toast.show('error', 'Not saved: ' + String((res && (res.error || res.code)) || 'unknown error'), 5000);
+        return;
+      }
+      // Time + author for the structured manual event (rt_manual_meta). The entry is already saved,
+      // so a failure here only costs the time of day.
+      if (window.fleet && typeof window.fleet.rtNoteManual === 'function') {
+        try { await window.fleet.rtNoteManual(unit.equipmentId, entry); } catch (_) {}
       }
       
       // Show immediately in UI
       var tlEl = document.querySelector('.dp-orcha-timeline');
-      if (tlEl) {
+      var listEl = _rtSt.mode === 'structured' ? document.querySelector('.dp-rt-list') : null;
+      if (listEl) {
+        var emptyRt = tlEl && tlEl.querySelector('.dp-empty-state--tl');
+        if (emptyRt) emptyRt.remove();
+        // A local manual event at the top; the refetch the notes:updated push triggers replaces it
+        // with the stored one (data-rt-local items are always dropped by the next payload).
+        _rtInsert(listEl, 'afterbegin', eventItemHtml({ kind: 'manual', at: now.getTime(), atPrecision: 'minute', source: 'manual',
+          sourceLabel: 'Manual \u00b7 Amazon', verification: 'Manual', actorSide: 'ours', headline: raw, entry: entry }, { local: true }));
+      } else if (tlEl) {
         var emptyState = tlEl.querySelector('.dp-empty-state--tl');
         if (emptyState) emptyState.remove();
-        tlEl.innerHTML += '<div class="dp-tl3-item dp-tl3-dot--ai" style="border-left-color:#f0a800" data-entry="' + encodeURIComponent(entry) + '"><span class="dp-tl3-date">' + dateStr + '</span><span class="dp-tl3-dash"> \u2014 </span><span class="dp-tl3-text">' + esc(raw) + '</span><span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span></div>';
+        tlEl.innerHTML += '<div class="dp-tl3-item dp-tl3-dot--ai" style="border-left-color:#f0a800" data-entry="' + encodeURIComponent(entry) + '"><span class="dp-tl3-date">' + dateStr + '</span><span class="dp-tl3-dash"> \u2014 </span><span class="dp-tl3-text">' + esc(redactForSharing(raw)) + '</span><span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span></div>';
       }
       var countEl = document.querySelector('.dp-section-count');
       if (countEl) countEl.textContent = ((parseInt(countEl.textContent, 10) || 0) + 1) + ' events';
@@ -2551,73 +2766,105 @@ export function renderRepairPane(unit){
     if (submitBtn) submitBtn.addEventListener('click', doAdd);
     if (input) input.addEventListener('keydown', function(e) { if (e.key === 'Enter') doAdd(); });
 
-    // ── Hide / edit a timeline entry ──────────────────────────────────────
+    // ── Hide / edit / details / Show more ─────────────────────────────────
     // Delegated on the container (not per-item) so it keeps working after
-    // live rebuilds (onNotesUpdated) replace tlEl.innerHTML wholesale -- a
-    // per-item listener would be silently lost on every such rebuild.
+    // live rebuilds and payload patches replace items -- a per-item listener
+    // would be silently lost on every such rebuild. Items with data-entry
+    // (legacy lines, manual / email events) go through the legacy notes IPC
+    // with the raw line; items with only data-ev (structured events) go
+    // through rtHideEvent / rtEditEvent (design §15.3).
     var tlContainerEl = document.querySelector('.dp-orcha-timeline');
     if (tlContainerEl && !tlContainerEl._hideEditWired) {
       tlContainerEl._hideEditWired = true;
       tlContainerEl.addEventListener('click', function(e) {
+        if (e.target.closest('.dp-rt-more')) { _rtShowMore(_rtSt, e.target.closest('.dp-rt-more')); return; }
         var item = e.target.closest('.dp-tl3-item');
         if (!item) return;
+        if (e.target.closest('.dp-rt-details-btn')) { _rtToggleDetails(item, e.target.closest('.dp-rt-details-btn')); return; }
+        var hasEntry = item.hasAttribute('data-entry');
+        var evId = item.getAttribute('data-ev') || '';
+        if (!hasEntry && !evId) return;
         var rawEntry = decodeURIComponent(item.dataset.entry || '');
+        var fleet = window.fleet || {};
 
         if (e.target.closest('.dp-tl3-hide-btn')) {
           if (!window.confirm('Hide this timeline entry? This cannot be undone from the UI.')) return;
-          if (window.fleet && window.fleet.hideTimeline) {
-            window.fleet.hideTimeline(unit.equipmentId, rawEntry).catch(function(){});
-          }
-          item.remove();
-          var cEl = document.querySelector('.dp-section-count');
-          if (cEl) cEl.textContent = Math.max(0, (parseInt(cEl.textContent, 10) || 1) - 1) + ' events';
+          // Hidden while the save runs; restored with a toast when it fails.
+          item.hidden = true;
+          var hideP = hasEntry
+            ? (fleet.hideTimeline ? fleet.hideTimeline(unit.equipmentId, rawEntry) : Promise.resolve({ ok: false, error: 'unavailable' }))
+            : (fleet.rtHideEvent ? fleet.rtHideEvent(unit.equipmentId, evId) : Promise.resolve({ ok: false, error: 'unavailable' }));
+          Promise.resolve(hideP).then(function(r) {
+            if (r && r.ok === false) throw new Error(r.error || r.code || 'not saved');
+            item.remove();
+            var cEl = document.querySelector('.dp-section-count');
+            if (cEl) cEl.textContent = Math.max(0, (parseInt(cEl.textContent, 10) || 1) - 1) + ' events';
+          }).catch(function(err) {
+            item.hidden = false;
+            toast.show('error', 'Not hidden: ' + ((err && err.message) || 'error'), 5000);
+          });
           return;
         }
 
         if (e.target.closest('.dp-tl3-edit-btn')) {
-          var textEl = item.querySelector('.dp-tl3-text');
-          var currentText = textEl ? textEl.textContent : rawEntry.replace(/^\d{2}\/\d{2}\s*[-\u2013]\s*/, '');
+          var currentText;
+          if (hasEntry) currentText = rawEntry.replace(/^\d{2}\/\d{2}\s*[-\u2013]\s*/, '');
+          else { var headEl = item.querySelector('.dp-rt-ev__head'); currentText = headEl ? headEl.textContent : ''; }
+          item._rtOrig = item.innerHTML;
           item.innerHTML =
-            '<input class="dp-tl-input dp-tl3-edit-input" type="text" value="' + esc(currentText) + '"/>' +
+            '<input class="dp-tl-input dp-tl3-edit-input" type="text" value="' + esc(currentText).replace(/"/g, '&quot;') + '"/>' +
             '<button class="dp-tl-submit-btn dp-tl3-edit-save">Save</button>' +
             '<button class="dp-tl-submit-btn dp-tl3-edit-cancel" style="background:transparent;color:var(--mut);margin-left:4px">Cancel</button>';
           var inputEl = item.querySelector('.dp-tl3-edit-input');
-          if (inputEl) { inputEl.focus(); inputEl.select(); inputEl.addEventListener('keydown', function(ke){ if (ke.key === 'Enter') item.querySelector('.dp-tl3-edit-save').click(); if (ke.key === 'Escape') item.querySelector('.dp-tl3-edit-cancel').click(); }); }
+          if (inputEl) { inputEl.value = currentText; inputEl.focus(); if (inputEl.select) inputEl.select(); inputEl.addEventListener('keydown', function(ke){ if (ke.key === 'Enter') item.querySelector('.dp-tl3-edit-save').click(); if (ke.key === 'Escape') item.querySelector('.dp-tl3-edit-cancel').click(); }); }
           return;
         }
 
         if (e.target.closest('.dp-tl3-edit-save')) {
           var inputEl2 = item.querySelector('.dp-tl3-edit-input');
-          var newVal = inputEl2 ? inputEl2.value.trim() : '';
-          if (!newVal) return;
-          if (window.fleet && window.fleet.editTimeline) {
-            window.fleet.editTimeline(unit.equipmentId, rawEntry, newVal).catch(function(){});
-          }
-          var dm = rawEntry.match(/^(\d{2}\/\d{2})\s*[-\u2013]\s*/);
-          var nowD = new Date();
-          var todayStr = dm ? dm[1] : ((nowD.getMonth()+1).toString().padStart(2,'0') + '/' + nowD.getDate().toString().padStart(2,'0'));
-          var newFullLine = todayStr + ' - ' + newVal;
-          item.dataset.entry = encodeURIComponent(newFullLine);
-          item.innerHTML = '<span class="dp-tl3-date">' + esc(todayStr) + '</span><span class="dp-tl3-dash"> \u2014 </span><span class="dp-tl3-text">' + esc(newVal) + '</span>' +
-            '<span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span>';
+          var newVal = inputEl2 ? String(inputEl2.value || '').trim() : '';
+          if (!newVal || item._rtSaving) return;
+          item._rtSaving = true;
+          var orig = item._rtOrig || '';
+          var editP = hasEntry
+            ? (fleet.editTimeline ? fleet.editTimeline(unit.equipmentId, rawEntry, newVal) : Promise.resolve({ ok: false, error: 'unavailable' }))
+            : (fleet.rtEditEvent ? fleet.rtEditEvent(unit.equipmentId, evId, newVal) : Promise.resolve({ ok: false, error: 'unavailable' }));
+          Promise.resolve(editP).then(function(r) {
+            item._rtSaving = false;
+            if (r && r.ok === false) throw new Error(r.error || r.code || 'not saved');
+            if (evId && hasEntry) {
+              // Manual / email event: the new text arrives as a new manual event on the refetch.
+              item.remove();
+              return;
+            }
+            if (evId) {
+              item.innerHTML = orig;
+              var h = item.querySelector('.dp-rt-ev__head');
+              if (h) h.textContent = redactForSharing((r && r.headline) || newVal);
+              return;
+            }
+            var dm = rawEntry.match(/^(\d{2}\/\d{2})\s*[-\u2013]\s*/);
+            var nowD = new Date();
+            var todayStr = dm ? dm[1] : ((nowD.getMonth()+1).toString().padStart(2,'0') + '/' + nowD.getDate().toString().padStart(2,'0'));
+            var newFullLine = todayStr + ' - ' + newVal;
+            item.setAttribute('data-entry', encodeURIComponent(newFullLine));
+            item.innerHTML = '<span class="dp-tl3-date">' + esc(todayStr) + '</span><span class="dp-tl3-dash"> \u2014 </span><span class="dp-tl3-text">' + esc(redactForSharing(newVal)) + '</span>' +
+              '<span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span>';
+          }).catch(function(err) {
+            item._rtSaving = false;
+            item.innerHTML = orig;
+            toast.show('error', 'Not saved: ' + ((err && err.message) || 'error'), 5000);
+          });
           return;
         }
 
         if (e.target.closest('.dp-tl3-edit-cancel')) {
-          var m3 = rawEntry.trim().match(/^(\d{2}\/\d{2})\s*[-\u2013]\s*(.+)$/);
-          if (m3) {
-            item.innerHTML = '<span class="dp-tl3-date">' + esc(m3[1]) + '</span><span class="dp-tl3-dash"> \u2014 </span><span class="dp-tl3-text">' + esc(m3[2]) + '</span>' +
-              '<span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span>';
-          } else {
-            item.innerHTML = '<span class="dp-tl3-text">' + esc(rawEntry) + '</span>' +
-              '<span class="dp-tl3-actions"><button class="dp-tl3-edit-btn" title="Edit">\u270f</button><button class="dp-tl3-hide-btn" title="Hide">\u2715</button></span>';
-          }
+          item.innerHTML = item._rtOrig || '';
           return;
         }
       });
     }
   }, 200);
-
 
   // Wire split-view button — opens inline webviews in main content area
   setTimeout(function() {
@@ -2967,7 +3214,8 @@ function renderActionsPane(unit){
 }
 
 // ── history pane ──────────────────────────────────────────────────────────────
-function renderHistoryPane(unit){
+// Exported for tests and the screenshot harness.
+export function renderHistoryPane(unit){
   // Breakdown History — one card per down->up repair cycle, newest first, each
   // with an AI analysis line + a quick AI summary of the unit's pattern at top.
   // Populated async by _wireHistoryPane via window.fleet.breakdownHistory().
@@ -3691,7 +3939,7 @@ function _wireRepairIntel(unit) {
 // analysis line each, with a quick AI summary of the unit's pattern at top.
 // All computed server-side by the breakdown-history:get IPC (buildBreakdowns +
 // cached AI); this just fetches and renders. Honest empty state when none.
-function _wireHistoryPane(unit) {
+export function _wireHistoryPane(unit) {
   var list    = document.getElementById('dp-breakdown-list');
   var summary = document.getElementById('dp-breakdown-summary');
   if (!list) return;
@@ -3712,6 +3960,9 @@ function _wireHistoryPane(unit) {
     var analysis = b.analysis
       ? '<div class="dp-bd-analysis"><span class="dp-bd-analysis-label">Analysis:</span> ' + esc(b.analysis) + '</div>'
       : '';
+    var tl = _histTimelineOf(b);
+    var toggle = tl ? '<button type="button" class="dp-hist-toggle" data-bd-tl="' + escAttr(String(b._idx)) + '" aria-expanded="false">Timeline (' + tl.count + ')</button>' +
+      '<div class="dp-bd-timeline" hidden></div>' : '';
     return '<div class="dp-bd-card' + (b.ongoing ? ' dp-bd-card--ongoing' : '') + '">' +
       '<div class="dp-bd-head">' +
         '<span class="dp-bd-dates"><span class="dp-bd-date">' + fmtDateShort(b.downDate) + '</span>' +
@@ -3722,16 +3973,101 @@ function _wireHistoryPane(unit) {
       '<div class="dp-bd-cause"><span class="dp-bd-field-label">Root cause:</span> ' + esc(b.rootCause || 'Repair') + '</div>' +
       (vend ? '<div class="dp-bd-meta">' + vend + '</div>' : '') +
       analysis +
+      toggle +
     '</div>';
+  }
+
+  // Timeline (N) toggle (design §14): a card matches an rt_episode opened within ±1 day of its
+  // downDate (read-only events, newest 5 + Show more); with none, the notesStore timelineArchive entry
+  // closed within ±2 days of backDate, shown as "Orcha (archived)" lines. Basic and read-only (D16, MF-12).
+  var DAY = 86400000;
+  var rtEps = [];
+  var archives = [];
+  function _ymdMs(ymd) { var p = String(ymd || '').split('-'); return p.length === 3 ? new Date(+p[0], +p[1] - 1, +p[2], 12).getTime() : NaN; }
+  function _histTimelineOf(b) {
+    var down = _ymdMs(b.downDate);
+    if (Number.isFinite(down)) {
+      var ep = rtEps.find(function(e) { return Number.isFinite(e.openedAt) && Math.abs(e.openedAt - down) <= 1.5 * DAY && e.count > 0; });
+      if (ep) return { kind: 'episode', episodeId: ep.episodeId, count: ep.count };
+    }
+    var back = _ymdMs(b.backDate);
+    if (Number.isFinite(back)) {
+      var ar = archives.find(function(a) { var c = new Date(a && a.closedAt).getTime(); return Number.isFinite(c) && Math.abs(c - back) <= 2.5 * DAY && a.timeline; });
+      if (ar) { var lines = legacyItemsHtml(ar.timeline).count; if (lines) return { kind: 'archive', timeline: ar.timeline, count: lines }; }
+    }
+    return null;
+  }
+  var _bds = [];
+  function _histPaint(box, tl, shown) {
+    if (tl.kind === 'archive') {
+      // Archived text is oldest first; show newest first.
+      var lines = String(tl.timeline).split('\n').filter(function(l) { return l.trim().length > 5; }).reverse();
+      box.innerHTML = '<div class="dp-rt-list">' + legacyItemsHtml(lines.slice(0, shown).join('\n'), { archived: true }).html + '</div>' +
+        (lines.length > shown ? '<button type="button" class="dp-rt-more" data-hist-more="1">Show more (' + (lines.length - shown) + ')</button>' : '');
+      box._histShown = Math.min(shown, lines.length);
+      return Promise.resolve();
+    }
+    if (!(window.fleet && typeof window.fleet.rtGet === 'function')) { box.innerHTML = '<div class="dp-empty">Timeline unavailable.</div>'; return Promise.resolve(); }
+    var offset = box._histShown || 0;
+    var opts = offset ? { episodeId: tl.episodeId, offset: offset, limit: 20 } : { episodeId: tl.episodeId };
+    return Promise.resolve(window.fleet.rtGet(unit.equipmentId, opts)).then(function(res) {
+      if (!res || res.ok === false || !Array.isArray(res.events)) throw new Error((res && (res.error || res.code)) || 'no data');
+      var total = Number.isFinite(res.total) ? res.total : offset + res.events.length;
+      var items = eventListHtml(res.events, { readOnly: true });
+      var lst = offset ? box.querySelector('.dp-rt-list') : null;
+      if (lst) lst.insertAdjacentHTML('beforeend', items);
+      else box.innerHTML = '<div class="dp-rt-list">' + items + '</div>';
+      box._histShown = offset + res.events.length;
+      var oldMore = box.querySelector('[data-hist-more]');
+      if (oldMore) oldMore.remove();
+      if (total > box._histShown && res.events.length && box._histShown < _RT_DOM_MAX) {
+        box.insertAdjacentHTML('beforeend', '<button type="button" class="dp-rt-more" data-hist-more="1">Show more (' + (total - box._histShown) + ')</button>');
+      }
+    }).catch(function(e) { if (!offset) box.innerHTML = '<div class="dp-empty" style="color:var(--red)">Timeline failed to load: ' + esc((e && e.message) || 'error') + '</div>'; else toast.show('warn', 'Could not load more', 4000); });
+  }
+  if (!list._rtHistWired) {
+    list._rtHistWired = true;
+    list.addEventListener('click', function(e) {
+      var card = e.target.closest('.dp-bd-card');
+      if (!card) return;
+      var box = card.querySelector('.dp-bd-timeline');
+      var tog = e.target.closest('[data-bd-tl]');
+      var b = tog ? _bds[parseInt(tog.getAttribute('data-bd-tl'), 10)] : null;
+      if (tog && box && b) {
+        var open = box.hidden;
+        box.hidden = !open;
+        tog.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (open && !box._histLoaded) { box._histLoaded = true; box._histTl = _histTimelineOf(b); box.innerHTML = '<div class="dp-empty">Loading\u2026</div>'; _histPaint(box, box._histTl, 5); }
+        return;
+      }
+      if (e.target.closest('[data-hist-more]') && box && box._histTl) {
+        var mb = e.target.closest('[data-hist-more]');
+        mb.disabled = true;
+        _histPaint(box, box._histTl, (box._histShown || 5) + 20);
+        return;
+      }
+      if (e.target.closest('.dp-rt-details-btn')) {
+        var it = e.target.closest('.dp-tl3-item');
+        if (it) _rtToggleDetails(it, e.target.closest('.dp-rt-details-btn'));
+      }
+    });
   }
 
   var fetch = (window.fleet && window.fleet.breakdownHistory)
     ? window.fleet.breakdownHistory(unit.equipmentId, unit).catch(function(e) { return { breakdowns: [], summary: '', error: (e && e.message) || 'error' }; })
     : Promise.resolve({ breakdowns: [], summary: '' });
+  var epsP = (window.fleet && typeof window.fleet.rtEpisodes === 'function')
+    ? Promise.resolve().then(function() { return window.fleet.rtEpisodes(unit.equipmentId); }).then(function(r) { rtEps = (r && Array.isArray(r.episodes)) ? r.episodes : []; }).catch(function() {})
+    : Promise.resolve();
+  var archP = (window.notes && typeof window.notes.getUnit === 'function')
+    ? Promise.resolve().then(function() { return window.notes.getUnit(unit.equipmentId); }).then(function(n) { archives = (n && Array.isArray(n.timelineArchive)) ? n.timelineArchive : []; }).catch(function() {})
+    : Promise.resolve();
 
-  fetch.then(function(res) {
-    res = res || {};
+  Promise.all([fetch, epsP, archP]).then(function(all) {
+    var res = all[0] || {};
     var bds = res.breakdowns || [];
+    bds.forEach(function(b, i) { if (b && typeof b === 'object') b._idx = i; });
+    _bds = bds;
     if (summary) {
       summary.innerHTML = res.summary
         ? '<div class="dp-bd-summary-text">' + esc(res.summary) + '</div>'
