@@ -179,6 +179,12 @@ describe('buildUserMessage', () => {
 });
 
 describe('validateStoredTemplate', () => {
+  it('accepts an optional boolean demux and rejects a non-boolean one', () => {
+    expect(validateStoredTemplate({ ...goodStored(), demux: false })).toEqual({ ok: true });
+    expect(validateStoredTemplate({ ...goodStored(), demux: true })).toEqual({ ok: true });
+    expect(validateStoredTemplate({ ...goodStored(), demux: 'no' })).toEqual({ ok: false, rule: 'demux' });
+  });
+
   it('passes a Connect-produced template', () => {
     expect(validateStoredTemplate(goodStored())).toEqual({ ok: true });
   });

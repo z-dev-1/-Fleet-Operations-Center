@@ -386,6 +386,8 @@ function installBridge(win, cfg, lib, codec) {
       out.sawDelta = a.sawDelta;
       out.threadSeen = a.threadSeen;
       out.threadChanged = a.threadChanged;
+      out.titleGenerated = a.titleGenerated;
+      out.idMatched = a.idMatched;
       out.types = Array.from(a.types);
       out.otherTypes = Array.from(a.otherTypes);
     }
@@ -474,6 +476,19 @@ function installBridge(win, cfg, lib, codec) {
         const name = rawTypeName(f);
         for (const a of active.values()) if (a.probe) addType(a.otherTypes, name);
       }
+      // title_generated marks a new conversation. Attributed only when exactly
+      // one ask is active, so it can never be credited to the wrong ask.
+      if (type === 'titlegenerated' && active.size === 1) {
+        const a = active.values().next().value;
+        if (a.probe) {
+          a.titleGenerated = true;
+          const th = codec.frameThread(codec.frameInner(f));
+          if (typeof th === 'string') {
+            a.threadSeen = true;
+            if (th !== a.capturedThread) a.threadChanged = true;
+          }
+        }
+      }
       return;
     }
     const rawInner = codec.frameInner(f);
@@ -495,6 +510,7 @@ function installBridge(win, cfg, lib, codec) {
     if (matches.length === 1) {
       const a = matches[0];
       for (const i of ids) a.ids.add(i);
+      a.idMatched = true;
       processFrame(a, type, inner);
       return;
     }
@@ -536,7 +552,7 @@ function installBridge(win, cfg, lib, codec) {
     const r = req && typeof req === 'object' ? req : {};
     const fail = (code) => {
       const out = { ok: false, code, demux, started: false, segments: 0, maxGapMs: 0 };
-      if (probe) Object.assign(out, { sawDelta: false, threadSeen: false, threadChanged: false, types: [], otherTypes: [] });
+      if (probe) Object.assign(out, { sawDelta: false, threadSeen: false, threadChanged: false, titleGenerated: false, idMatched: false, types: [], otherTypes: [] });
       return out;
     };
     if (active.size + waiting >= maxActive) return fail('QUICK_BUSY');
@@ -569,6 +585,7 @@ function installBridge(win, cfg, lib, codec) {
         ids: new Set(sent.ids), shared: sent.shared,
         capturedThread: probe ? r.capturedThread : undefined,
         started: false, sawDelta: false, threadSeen: false, threadChanged: false,
+        titleGenerated: false, idMatched: false,
         segments: 0, cur: '', curFull: '', completed: false, total: 0,
         lastDoneAt: null, maxGapMs: 0,
         types: new Set(), otherTypes: new Set(),
@@ -584,6 +601,8 @@ function installBridge(win, cfg, lib, codec) {
     /** Stores the template in a closure (never on window). */
     setTemplate(t) {
       template = t && typeof t === 'object' && t.payload && typeof t.payload === 'object' ? t : null;
+      // Connect measured that replies don't carry the ask's ids: run one at a time.
+      if (template && template.demux === false) demux = false;
       return !!template;
     },
     /** ask({id, text, agentId, privateMode, timeoutMs}) → result object (never rejects). */
@@ -593,6 +612,9 @@ function installBridge(win, cfg, lib, codec) {
      * The reply's thread value never leaves the page: main passes capturedThread
      * (already in main from sanitizeTemplate) into askProbe, and only the boolean
      * threadChanged comes back. Returns no reply text.
+     * Also returns titleGenerated (a title_generated frame arrived while this
+     * probe was the only active ask) and idMatched (a content frame matched this
+     * ask through its own ids).
      */
     askProbe(req) { return run(req, true); },
     cancel(id) {

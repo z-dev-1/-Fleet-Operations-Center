@@ -185,6 +185,23 @@ describe('demux', () => {
     expect(B.box.r).toMatchObject({ ok: true, text: 'bee' });
   });
 
+  it('a template with demux:false lowers demux; a template without the key never raises it', async () => {
+    const ctx = setup();
+    expect(ctx.b.state().demux).toBe(true);
+    expect(ctx.b.setTemplate({ ...tpl('fresh'), demux: false })).toBe(true);
+    expect(ctx.b.state().demux).toBe(false);
+    const A = startAsk(ctx, 'A');
+    ctx.ws.emit(ev('text_delta', { delta: 'one' }));
+    ctx.ws.emit(ev('message_complete', {}));
+    await tick(1500);
+    expect(A.box.r).toMatchObject({ ok: true, text: 'one', demux: false });
+    ctx.b.setTemplate(tpl('fresh'));
+    expect(ctx.b.state().demux).toBe(false);
+    const fresh = setup();
+    fresh.b.setTemplate({ ...tpl('fresh'), demux: true });
+    expect(fresh.b.state().demux).toBe(true);
+  });
+
   it('learns server ids from message_start', async () => {
     const ctx = setup();
     const A = startAsk(ctx, 'A');
@@ -643,7 +660,69 @@ describe('askProbe', () => {
     c.ws.emit(ev('text_delta', { delta: 'PONG' }));
     c.ws.emit(ev('message_complete', {}));
     await tick(1500);
-    expect(P3.r).toMatchObject({ ok: true, threadSeen: false, threadChanged: false });
+    expect(P3.r).toMatchObject({ ok: true, threadSeen: false, threadChanged: false, titleGenerated: false, idMatched: false });
+  });
+
+  it('real-log transcript: id-less frames plus title_generated → titleGenerated, no thread, no id match', async () => {
+    const ctx = setup();
+    const P = probe(ctx);
+    ctx.ws.emit(ev('runs_updated', {}));
+    ctx.ws.emit(ev('message_start', {}));
+    ctx.ws.emit(ev('text_delta', { delta: 'PONG' }));
+    ctx.ws.emit(ev('title_generated', { title: 't' }));
+    ctx.ws.emit(ev('text_complete', {}));
+    ctx.ws.emit(ev('message_complete', {}));
+    ctx.ws.emit(ev('turn_usage', {}));
+    await tick(1500);
+    expect(P.r).toMatchObject({
+      ok: true, started: true, sawDelta: true, threadSeen: false, threadChanged: false, titleGenerated: true, idMatched: false,
+    });
+    expect(P.r.otherTypes).toEqual(expect.arrayContaining(['title_generated', 'runs_updated', 'turn_usage']));
+    expect(P.r.types).toEqual(['messagestart', 'textdelta', 'textcomplete', 'messagecomplete']);
+  });
+
+  it('title_generated carrying a thread id feeds threadSeen / threadChanged', async () => {
+    const a = setup();
+    const P1 = probe(a);
+    a.ws.emit(ev('text_delta', { delta: 'PONG' }));
+    a.ws.emit(ev('title_generated', { thread_id: 'NEW-T' }));
+    a.ws.emit(ev('message_complete', {}));
+    await tick(1500);
+    expect(P1.r).toMatchObject({ ok: true, threadSeen: true, threadChanged: true, titleGenerated: true });
+
+    const b = setup({ threadMode: 'template' });
+    const P2 = probe(b, { threadMode: 'template' });
+    b.ws.emit(ev('text_delta', { delta: 'PONG' }));
+    b.ws.emit(ev('title_generated', { thread_id: 'CAPTURED' }));
+    b.ws.emit(ev('message_complete', {}));
+    await tick(1500);
+    expect(P2.r).toMatchObject({ ok: true, threadSeen: true, threadChanged: false, titleGenerated: true });
+  });
+
+  it('content frames carrying the probe traceId → idMatched', async () => {
+    const ctx = setup();
+    const P = probe(ctx);
+    const traceId = sentPayload(ctx.ws).payload.traceId;
+    ctx.ws.emit(ev('message_start', { traceId }));
+    ctx.ws.emit(ev('text_delta', { traceId, delta: 'PONG' }));
+    ctx.ws.emit(ev('message_complete', { traceId }));
+    await tick(1500);
+    expect(P.r).toMatchObject({ ok: true, idMatched: true, titleGenerated: false });
+  });
+
+  it('title_generated while a probe and a production ask are both active is not credited', async () => {
+    const ctx = setup();
+    const P = probe(ctx);
+    const probeTrace = sentPayload(ctx.ws).payload.traceId;
+    const A = startAsk(ctx, 'A');
+    ctx.ws.emit(ev('title_generated', { title: 't' }));
+    ctx.ws.emit(ev('text_delta', { traceId: probeTrace, delta: 'PONG' }));
+    ctx.ws.emit(ev('message_complete', { traceId: probeTrace }));
+    ctx.ws.emit(ev('text_delta', { traceId: A.p.traceId, delta: 'prod' }));
+    ctx.ws.emit(ev('message_complete', { traceId: A.p.traceId }));
+    await tick(1500);
+    expect(P.r).toMatchObject({ ok: true, titleGenerated: false, idMatched: true });
+    expect(A.box.r).toMatchObject({ ok: true, text: 'prod' });
   });
 
   it('started / sawDelta matrix', async () => {

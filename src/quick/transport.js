@@ -382,6 +382,7 @@ function createQuickTransport(deps = {}) {
     let ok;
     try { ok = await exec(W, expr(W) + '.setTemplate(' + JSON.stringify(tpl) + ')'); } catch { ok = false; }
     if (ok !== true) throw _err(W.gone ? 'QUICK_WINDOW_GONE' : 'QUICK_BRIDGE_ERROR');
+    if (tpl && tpl.demux === false) demux = false;
   }
 
   function _originMismatch(W) {
@@ -601,6 +602,8 @@ function createQuickTransport(deps = {}) {
       sawDelta: r.sawDelta === true,
       threadSeen: r.threadSeen === true,
       threadChanged: r.threadChanged === true,
+      titleGenerated: r.titleGenerated === true,
+      idMatched: r.idMatched === true,
       types: _typeList(r.types),
       otherTypes: _typeList(r.otherTypes),
     };
@@ -615,6 +618,14 @@ function createQuickTransport(deps = {}) {
    * The reply's thread value never leaves the page: main passes capturedThread
    * (already in main from sanitizeTemplate) into askProbe, and only the boolean
    * threadChanged comes back.
+   *
+   * Pass rule, modes tried fresh → omit → template: a probe is accepted on
+   * 'nokey' (no thread key), 'thread' (the reply named a different thread) or
+   * 'title' (title_generated arrived for this probe; never for template mode).
+   * If nothing signals, the first ok fresh/omit probe is accepted with signal
+   * 'none'. The stored demux is true only for a signalled probe whose reply
+   * frames matched the ask's own ids; otherwise asks run one at a time.
+   * QUICK_THREAD_UNSUPPORTED is raised only when template mode alone was ok.
    *
    * Resolves {ok:true, threadMode} or {ok:false, code}.
    */
@@ -640,7 +651,7 @@ function createQuickTransport(deps = {}) {
     const otherTypes = new Set();
     const keyInfo = () => `keys=${cand ? cand.keys.join(',') : ''} threadKey=${cand && cand.threadKey !== null ? 'yes' : 'no'} sessionKeys=${cand ? cand.sessionKeys.length : 0}`;
     const failed = (code) => {
-      warn(`[quick] connect failed code=${code} ${keyInfo()} tried=${tried.join(',')} types=${[...types].slice(0, 20).join(',')} otherTypes=${[...otherTypes].slice(0, 20).join(',')}`);
+      warn(`[quick] connect failed code=${code} ${keyInfo()} acceptedThreadSignal=none tried=${tried.join(',')} types=${[...types].slice(0, 20).join(',')} otherTypes=${[...otherTypes].slice(0, 20).join(',')}`);
       return { ok: false, code };
     };
     try {
@@ -688,6 +699,9 @@ function createQuickTransport(deps = {}) {
       const P = hidden;
       const modes = cand.threadKey !== null ? ['fresh', 'omit', 'template'] : ['omit'];
       let passed = null;
+      let signal = null;
+      let passedR = null;
+      let fallback = null;
       let anyOk = false;
       let anyStream = false;
       let stopCode = null;
@@ -695,17 +709,27 @@ function createQuickTransport(deps = {}) {
         const r = await _askProbe(P, { text: PROBE_TEXT, capturedThread, threadMode: mode, privateMode, agentId, timeoutMs: PROBE_TIMEOUT_MS });
         r.types.forEach((t) => types.add(t));
         r.otherTypes.forEach((t) => otherTypes.add(t));
-        tried.push(`${mode}:${r.ok ? 'ok' : r.code}${r.started ? '+started' : ''}${r.sawDelta ? '+delta' : ''}`);
+        tried.push(`${mode}:${r.ok ? 'ok' : r.code}${r.started ? '+started' : ''}${r.sawDelta ? '+delta' : ''}`
+          + `${r.threadChanged ? '+thread' : ''}${r.titleGenerated ? '+title' : ''}${r.idMatched ? '+ids' : ''}`);
         if (r.ok) anyOk = true;
         if (r.started || r.sawDelta) anyStream = true;
-        if (r.ok && (cand.threadKey === null || r.threadChanged)) { passed = mode; break; }
+        let sig = null;
+        if (r.ok && cand.threadKey === null) sig = 'nokey';
+        else if (r.ok && r.threadChanged) sig = 'thread';
+        else if (r.ok && r.titleGenerated && mode !== 'template') sig = 'title';
+        if (sig) { passed = mode; signal = sig; passedR = r; break; }
+        if (r.ok && mode !== 'template' && !fallback) fallback = { mode, r };
         if (!r.ok && PROBE_STOP_CODES.has(r.code)) { stopCode = r.code; break; }
       }
+      if (!passed && !stopCode && fallback) { passed = fallback.mode; signal = 'none'; passedR = fallback.r; }
       // 7. Store or classify.
       if (!passed) {
         return failed(stopCode || (anyOk ? 'QUICK_THREAD_UNSUPPORTED' : anyStream ? 'QUICK_PROBE_NO_COMPLETION' : 'QUICK_PROBE_NO_REPLY'));
       }
-      const tpl = { ...pageTpl, threadMode: passed, probedWith: { privateMode: privateMode === true, agentSet: agentId !== '' } };
+      const tpl = {
+        ...pageTpl, threadMode: passed, probedWith: { privateMode: privateMode === true, agentSet: agentId !== '' },
+        demux: signal !== 'none' && passedR.idMatched === true,
+      };
       if (P !== hidden || P.gone) return failed('QUICK_WINDOW_GONE');
       try { await _setTemplate(P, tpl); } catch (e) { return failed((e && e.code) || 'QUICK_BRIDGE_ERROR'); }
       await creds().set(TEMPLATE_KEY, JSON.stringify(tpl));
@@ -718,9 +742,9 @@ function createQuickTransport(deps = {}) {
       _armIdle();
       // 8. Connect log: names only.
       const toggleNames = Object.values(tpl.toggles || {}).filter(Boolean).join(',');
-      info(`[quick] connected ${keyInfo()} threadMode=${passed} toggles=${toggleNames} `
+      info(`[quick] connected ${keyInfo()} threadMode=${passed} acceptedThreadSignal=${signal} demux=${tpl.demux ? 'yes' : 'no'} toggles=${toggleNames} `
         + `probedWith=private:${tpl.probedWith.privateMode ? 'on' : 'off'},agent:${tpl.probedWith.agentSet ? 'set' : 'default'} `
-        + `types=${[...types].slice(0, 20).join(',')} otherTypes=${[...otherTypes].slice(0, 20).join(',')}`);
+        + `tried=${tried.join(',')} types=${[...types].slice(0, 20).join(',')} otherTypes=${[...otherTypes].slice(0, 20).join(',')}`);
       return { ok: true, threadMode: passed };
     } finally {
       connecting = false;

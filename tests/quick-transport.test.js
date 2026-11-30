@@ -39,7 +39,7 @@ function makeEnv(o = {}) {
     state: () => ({ socket: env.sockOpen ? 'open' : 'closed', template: true, active: 0, demux: true, unattributed: 0, badFrames: 0, otherFrames: 0 }),
     setTemplate: () => true,
     ask: () => ({ ok: true, text: 'answer', segments: 1, demux: true, started: true, maxGapMs: 0 }),
-    askProbe: () => ({ ok: true, started: true, sawDelta: true, threadSeen: true, threadChanged: true, types: ['messagestart', 'messagecomplete'], otherTypes: ['sessionupdate'], demux: true, segments: 1, maxGapMs: 0 }),
+    askProbe: () => ({ ok: true, started: true, sawDelta: true, threadSeen: true, threadChanged: true, titleGenerated: false, idMatched: true, types: ['messagestart', 'messagecomplete'], otherTypes: ['sessionupdate'], demux: true, segments: 1, maxGapMs: 0 }),
     captured: () => null,
     cancel: () => true,
   };
@@ -801,6 +801,7 @@ describe('Connect', () => {
     const stored = JSON.parse(json);
     expect(stored.threadMode).toBe('fresh');
     expect(stored.probedWith).toEqual({ privateMode: false, agentSet: true });
+    expect(stored.demux).toBe(true);
     expect('capturedThread' in stored).toBe(false);
     expect(json).not.toContain('WSIDVALUE');
     expect(json).not.toContain('agent-77');
@@ -816,7 +817,7 @@ describe('Connect', () => {
     // log: key names only
     const line = e.logs.find(([l, m]) => l === 'info' && m.startsWith('[quick] connected'))[1];
     expect(line).toBe('[quick] connected keys=thread_id,wsid,private_mode,agent_id,foo threadKey=yes sessionKeys=1 threadMode=fresh '
-      + 'toggles=private_mode,agent_id probedWith=private:off,agent:set types=messagestart,messagecomplete otherTypes=sessionupdate');
+      + 'acceptedThreadSignal=thread demux=yes toggles=private_mode,agent_id probedWith=private:off,agent:set tried=fresh:ok+started+delta+thread+ids types=messagestart,messagecomplete otherTypes=sessionupdate');
     // kept window closes 15 min later when not in a Quick mode (AC27)
     const probeW = e.wins[2];
     await vi.advanceTimersByTimeAsync(IDLE_CLOSE_MS);
@@ -843,15 +844,21 @@ describe('Connect', () => {
     const e = setup({ template: false });
     e.page.captured = () => ({ payload: { foo: 'bar', private_mode: true }, sessionKeys: [] });
     const seen = [];
-    e.page.askProbe = (a) => { seen.push(a.threadMode); return { ok: true, started: true, sawDelta: true, threadChanged: false, types: [], otherTypes: [], demux: true }; };
+    let idMatched = false;
+    e.page.askProbe = (a) => { seen.push(a.threadMode); return { ok: true, started: true, sawDelta: true, threadChanged: false, idMatched, types: [], otherTypes: [], demux: true }; };
     const r = await e.t.connect({});
     expect(r).toEqual({ ok: true, threadMode: 'omit' });
     expect(seen).toEqual(['omit']);
+    expect(JSON.parse(e.credentials.set.mock.calls[0][1]).demux).toBe(false);
+    expect(e.logs.find(([l, m]) => l === 'info' && m.startsWith('[quick] connected'))[1]).toContain('acceptedThreadSignal=nokey demux=no');
+    idMatched = true;
+    expect(await e.t.connect({})).toEqual({ ok: true, threadMode: 'omit' });
+    expect(JSON.parse(e.credentials.set.mock.calls[1][1]).demux).toBe(true);
   });
 
   const classify = [
-    ['one ok without thread change → QUICK_THREAD_UNSUPPORTED', (a) => (a.threadMode === 'omit'
-      ? { ok: true, started: true, sawDelta: true, threadChanged: false }
+    ['only template ok without signal → QUICK_THREAD_UNSUPPORTED', (a) => (a.threadMode === 'template'
+      ? { ok: true, started: true, sawDelta: true, threadChanged: false, titleGenerated: false }
       : { ok: false, code: 'QUICK_INCOMPLETE', started: true, sawDelta: true }), 'QUICK_THREAD_UNSUPPORTED', 3],
     ['all QUICK_INCOMPLETE with deltas → QUICK_PROBE_NO_COMPLETION', () => ({ ok: false, code: 'QUICK_INCOMPLETE', started: false, sawDelta: true }), 'QUICK_PROBE_NO_COMPLETION', 3],
     ['all QUICK_NO_RESPONSE → QUICK_PROBE_NO_REPLY', () => ({ ok: false, code: 'QUICK_NO_RESPONSE', started: false, sawDelta: false }), 'QUICK_PROBE_NO_REPLY', 3],
@@ -875,8 +882,94 @@ describe('Connect', () => {
       expect(line).toContain('types=messagestart');
       expect(line).toContain('otherTypes=status');
       expect(line).toContain('keys=thread_id,wsid,private_mode,agent_id,foo');
+      expect(line).toContain('threadKey=yes');
+      expect(line).toContain('acceptedThreadSignal=none');
     });
   }
+
+  // Real quick.log transcript: every mode answers, content frames carry no thread id
+  // and no request ids; title_generated is the only new-conversation signal.
+  const realProbe = (over = {}) => (a) => ({
+    ok: true, started: true, sawDelta: true, threadSeen: false, threadChanged: false, idMatched: false,
+    titleGenerated: a.threadMode === 'fresh',
+    types: ['messagestart', 'textdelta', 'textcomplete', 'messagecomplete'],
+    otherTypes: ['task_list_update', 'runs_updated', 'title_generated', 'turn_usage'],
+    demux: true, segments: 1, maxGapMs: 0, ...over,
+  });
+
+  it('real-log transcript connects in fresh mode on title_generated, demux=no without id echo', async () => {
+    const e = setup({ template: false });
+    e.page.captured = () => CAPTURED;
+    e.page.askProbe = realProbe();
+    expect(await e.t.connect({})).toEqual({ ok: true, threadMode: 'fresh' });
+    expect(jsCalls(e, '.askProbe(')).toHaveLength(1);
+    const stored = JSON.parse(e.credentials.set.mock.calls[0][1]);
+    expect(stored.threadMode).toBe('fresh');
+    expect(stored.demux).toBe(false);
+    expect(validateStoredTemplate(stored).ok).toBe(true);
+    expect(e.t.state().demux).toBe(false);
+    const line = e.logs.find(([l, m]) => l === 'info' && m.startsWith('[quick] connected'))[1];
+    expect(line).toContain('keys=thread_id,wsid,private_mode,agent_id,foo threadKey=yes sessionKeys=1');
+    expect(line).toContain('threadMode=fresh acceptedThreadSignal=title demux=no');
+    expect(line).toContain('tried=fresh:ok+started+delta+title');
+    expect(line).toContain('types=messagestart,textdelta,textcomplete,messagecomplete');
+    expect(line).toContain('otherTypes=task_list_update,runs_updated,title_generated,turn_usage');
+  });
+
+  it('real-log transcript with id echo stores demux=yes', async () => {
+    const e = setup({ template: false });
+    e.page.captured = () => CAPTURED;
+    e.page.askProbe = realProbe({ idMatched: true });
+    expect(await e.t.connect({})).toEqual({ ok: true, threadMode: 'fresh' });
+    expect(JSON.parse(e.credentials.set.mock.calls[0][1]).demux).toBe(true);
+    expect(e.t.state().demux).toBe(true);
+    const line = e.logs.find(([l, m]) => l === 'info' && m.startsWith('[quick] connected'))[1];
+    expect(line).toContain('acceptedThreadSignal=title demux=yes');
+    expect(line).toContain('tried=fresh:ok+started+delta+title+ids');
+  });
+
+  it('title only in the omit probe → omit accepted', async () => {
+    const e = setup({ template: false });
+    e.page.captured = () => CAPTURED;
+    const seen = [];
+    const base = realProbe();
+    e.page.askProbe = (a) => { seen.push(a.threadMode); return { ...base(a), titleGenerated: a.threadMode === 'omit' }; };
+    expect(await e.t.connect({})).toEqual({ ok: true, threadMode: 'omit' });
+    expect(seen).toEqual(['fresh', 'omit']);
+  });
+
+  it('all modes ok with no signal → connects on fresh with acceptedThreadSignal=none demux=no', async () => {
+    const e = setup({ template: false });
+    e.page.captured = () => CAPTURED;
+    e.page.askProbe = realProbe({ titleGenerated: false, idMatched: true });
+    expect(await e.t.connect({})).toEqual({ ok: true, threadMode: 'fresh' });
+    expect(jsCalls(e, '.askProbe(')).toHaveLength(3);
+    expect(JSON.parse(e.credentials.set.mock.calls[0][1]).demux).toBe(false);
+    expect(e.t.state().demux).toBe(false);
+    const line = e.logs.find(([l, m]) => l === 'info' && m.startsWith('[quick] connected'))[1];
+    expect(line).toContain('threadMode=fresh acceptedThreadSignal=none demux=no');
+    expect(line).toContain('tried=fresh:ok+started+delta+ids,omit:ok+started+delta+ids,template:ok+started+delta+ids');
+  });
+
+  it('title only in the template probe is not accepted → QUICK_THREAD_UNSUPPORTED', async () => {
+    const e = setup({ template: false });
+    e.page.captured = () => CAPTURED;
+    e.page.askProbe = (a) => (a.threadMode === 'template'
+      ? realProbe({ titleGenerated: true })(a)
+      : { ok: false, code: 'QUICK_NO_RESPONSE', started: false, sawDelta: false, types: [], otherTypes: [], demux: true });
+    expect(await e.t.connect({})).toEqual({ ok: false, code: 'QUICK_THREAD_UNSUPPORTED' });
+    expect(e.credentials.set).not.toHaveBeenCalled();
+    const line = e.logs.find(([l, m]) => l === 'warn' && m.startsWith('[quick] connect failed'))[1];
+    expect(line).toContain('acceptedThreadSignal=none');
+    expect(line).toContain('template:ok+started+delta+title');
+  });
+
+  it('stored template with demux:false keeps the transport at demux=false after warm', async () => {
+    const e = setup({ stored: JSON.stringify(storedTemplate({ demux: false })) });
+    await e.t.warm();
+    expect(e.t.ready()).toBe(true);
+    expect(e.t.state().demux).toBe(false);
+  });
 
   it('Connect lock (AC26): warm, ensureReady, cold ask and forget → QUICK_CONNECTING; windows = seed + probe; single flight', async () => {
     const e = setup();

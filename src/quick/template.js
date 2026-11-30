@@ -115,7 +115,7 @@ const MAX_BYTES = 16 * 1024;
 const MAX_STRING = 2000;
 const MAX_DEPTH = 4;
 const MAX_SESSION_KEYS = 10;
-const STORED_KEYS = ['v', 'capturedAt', 'threadKey', 'threadMode', 'probedWith', 'sessionKeys', 'toggles', 'keys', 'payload'];
+const STORED_KEYS = ['v', 'capturedAt', 'threadKey', 'threadMode', 'probedWith', 'sessionKeys', 'toggles', 'keys', 'payload', 'demux'];
 
 function _isPlain(v) {
   return !!v && typeof v === 'object' && Object.prototype.toString.call(v) === '[object Object]';
@@ -236,6 +236,7 @@ function _validate(obj) {
     if (k === 'capturedThread') return 'captured_thread';
     if (!STORED_KEYS.includes(k)) return 'extra_key';
   }
+  if ('demux' in obj && typeof obj.demux !== 'boolean') return 'demux';
   const payload = obj.payload;
   if (!_isPlain(payload)) return 'payload_type';
   const has = (k) => Object.prototype.hasOwnProperty.call(payload, k);
