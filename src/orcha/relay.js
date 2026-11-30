@@ -1113,7 +1113,23 @@ function _participant(entry, key, opts, gw, isLeader) {
 // after the timeout settles the race, so relay releases the slot and cancels
 // the transport. Timeout = resolve `timeoutResult` when the key is present,
 // else reject Error(timeoutMessage) (code 'AI_TIMEOUT').
+// During the startup window (startup-stagger.markStart) gated background
+// sources wait for their slot BEFORE the timeout timer starts; otherwise
+// acquire() returns null and this runs immediately, exactly as before.
+let _stagger = require('./startup-stagger');
 function runWithTimeout(run, o) {
+  o = o || {};
+  if (!_validTimeout(o.timeoutMs)) return Promise.reject(new TypeError('askWithTimeout: timeoutMs must be a positive number'));
+  const g = _stagger.acquire(_normSource(o.source), _isSignal(o.signal) ? o.signal : undefined);
+  if (!g) return _runWithTimeoutNow(run, o);
+  return g.then((release) => {
+    const p = _runWithTimeoutNow(run, o);
+    p.then(release, release);
+    return p;
+  });
+}
+
+function _runWithTimeoutNow(run, o) {
   o = o || {};
   const timeoutMs = o.timeoutMs;
   if (!_validTimeout(timeoutMs)) return Promise.reject(new TypeError('askWithTimeout: timeoutMs must be a positive number'));
@@ -1984,6 +2000,7 @@ const __test__ = {
   setGatewayFlags(obj) { _gwOverride = obj ? _normGwFlags(obj) : null; },
   setGatewayLoader(fn) { _gwLoader = fn || null; _gwCache = null; _gwCacheAt = 0; },
   setTryWS(fn) { _tryWSImpl = fn || _tryWS; },
+  setStagger(inst) { _stagger = inst || require('./startup-stagger'); },
   setSpawn(fn) { _spawnImpl = fn || spawn; },
   setKillTree(fn) { _killTreeImpl = fn || _killClaudeTreeReal; },
   setClaudeBinExists(fn) { _claudeBinExists = fn || (() => fs.existsSync(CLAUDE_BIN)); },
