@@ -125,6 +125,20 @@ export function akiLaneStatus(s) {
   return _st('unknown');
 }
 
+/** Quick lane pill from relay queueStats().quickLane.state. */
+export function quickLaneStatus(s) {
+  switch (s) {
+    case 'up': return _st('healthy');
+    case 'idle': return _st('healthy', 'idle');
+    case 'warming': return _st('waiting', 'loading');
+    case 'down': return _st('failed', '', 'Failed');
+    case 'auth': return _st('failed', 'sign-in needed');
+    case 'needs-connect': return _st('failed', 'reconnect needed');
+    case 'not-configured': return _st('waiting', 'not connected');
+    default: return _st('unknown');
+  }
+}
+
 export function aiOverall(s) {
   if (s === 'up') return _st('healthy');
   if (s === 'degraded') return _st('degraded');

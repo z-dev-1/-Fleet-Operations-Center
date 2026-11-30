@@ -25,7 +25,8 @@ import toast                                       from '../components/toast.js'
 import { setPreset, setTheme, getThemeConfig, resetTheme, PRESETS } from '../nexus-theme.js';
 import { initFasSettings } from './fas-settings.js';
 import { activeAiChipsHtml, akiUntrustedHtml, akiSettingsHtml, applyChipStyles, prefHint,
-         readAkiForm, mergeAiSettings, allowUntrustedAfterPick } from './ai-pref-logic.js';
+         readAkiForm, mergeAiSettings, allowUntrustedAfterPick,
+         quickUntrustedHtml, quickSettingsHtml, readQuickForm, mergeQuickSettings } from './ai-pref-logic.js';
 
 // ── Module state ────────────────────────────────────────────────────────────
 let _drawer   = null;   // the drawer DOM element
@@ -814,6 +815,7 @@ function _html() {
             </div>
             <div id="ai-pref-hint" style="margin-top:5px;font-size:10px;color:#6e7681;font-style:italic">Auto: tries Orcha first, falls back to Claude Code if quota is exceeded.</div>
             ${akiUntrustedHtml()}
+            ${quickUntrustedHtml()}
           </div>
 
           <!-- Orcha subsection -->
@@ -908,6 +910,8 @@ function _html() {
 
           ${akiSettingsHtml()}
 
+          ${quickSettingsHtml()}
+
           <div class="sd-btn-row">
             <button class="sd-btn primary" id="save-ai-config">Save AI Config</button>
           </div>
@@ -984,7 +988,12 @@ function _wireAIConfig() {
     if (radio) { radio.checked = true; _updateChipStyles(cfg.aiPreference || 'auto'); }
     _updatePrefHint(cfg.aiPreference || 'auto');
     // Aki fields (settings.ai.aki). Display only — the saved preference above is never switched here.
-    try { _fillAkiForm(readAkiForm(await settingsBridge.getAll())); } catch (_) {}
+    try {
+      const all = await settingsBridge.getAll();
+      _fillAkiForm(readAkiForm(all));
+      _fillQuickForm(readQuickForm(all));
+    } catch (_) {}
+    _refreshQuickStatus();
     // Orcha fields
     const modeEl = document.getElementById('orcha-mode');
     const hostEl = document.getElementById('orcha-host');
@@ -1070,6 +1079,7 @@ function _wireAIConfig() {
       'connected-claude':  { text: '🔵 Claude active',    bg: '#1c1c30', color: '#818cf8' },
       'connected-bedrock': { text: '🟠 Bedrock active',   bg: '#2a1e0a', color: '#f59e0b' },
       'connected-aki':     { text: '🦊 Aki active',       bg: '#2a1a26', color: '#f472b6' },
+      'connected-quick':   { text: '⚡ Quick active',     bg: '#0c2533', color: '#38bdf8' },
       'error':             { text: '🔴 AI offline',       bg: '#2f1a1a', color: '#f85149' },
       'unknown':           { text: '⏳ Checking...',      bg: '#21262d', color: '#8b949e' },
     };
@@ -1108,6 +1118,58 @@ function _wireAIConfig() {
     };
   }
 
+  function _fillQuickForm(f) {
+    const set = (id, fn) => { const el = document.getElementById(id); if (el) fn(el); };
+    set('ai-quick-untrusted',   (el) => { el.checked = f.allowUntrusted; });
+    set('ai-quick-enabled',     (el) => { el.checked = f.enabled; });
+    set('ai-quick-concurrency', (el) => { el.value = String(f.concurrency); });
+    set('ai-quick-timeout',     (el) => { el.value = String(f.timeoutSec); });
+    set('ai-quick-agent',       (el) => { el.value = f.agentId; });
+    set('ai-quick-private',     (el) => { el.checked = f.privateMode; });
+  }
+
+  function _readQuickFormFields() {
+    const el = (id) => document.getElementById(id) || {};
+    return {
+      enabled:        !!el('ai-quick-enabled').checked,
+      allowUntrusted: !!el('ai-quick-untrusted').checked,
+      concurrency:    parseInt(el('ai-quick-concurrency').value, 10),
+      timeoutSec:     parseInt(el('ai-quick-timeout').value, 10),
+      agentId:        String(el('ai-quick-agent').value || '').trim(),
+      privateMode:    !!el('ai-quick-private').checked,
+    };
+  }
+
+  // quickStatus() → one status line (design 2.10). Enums and a date only.
+  function _quickStatusText(st) {
+    if (!st || st.ok === false || !st.configured) return 'Not connected';
+    let line;
+    if (st.state === 'needs-connect') line = 'Reconnect needed';
+    else if (st.state === 'auth') line = 'Sign-in needed';
+    else if (st.state === 'warming') line = 'Loading…';
+    else {
+      let when = '';
+      if (st.capturedAt) {
+        const d = new Date(st.capturedAt);
+        when = isNaN(d.getTime()) ? '' : ' ' + d.toLocaleDateString();
+      }
+      const pm = st.privateMode === 'on' || st.privateMode === 'off' ? st.privateMode : 'unsupported';
+      const ws = st.webSearch === 'off' ? 'off' : 'unsupported';
+      line = 'Connected' + when + ' · private mode ' + pm + ' · web search ' + ws;
+    }
+    if (st.reconnectSuggested === true) line += ' · Settings changed since Connect: reconnect to re-check';
+    return line;
+  }
+
+  async function _refreshQuickStatus() {
+    const el = document.getElementById('ai-quick-status');
+    if (!el || !window.ai || !window.ai.quickStatus) return;
+    let st = null;
+    try { st = await window.ai.quickStatus(); } catch (_) { st = null; }
+    el.textContent = _quickStatusText(st);
+    el.style.color = '#8b949e';
+  }
+
   // ── Preference radio change ────────────────────────────────────────────
   document.querySelectorAll('input[name="ai-pref"]').forEach(radio => {
     radio.addEventListener('change', () => {
@@ -1127,10 +1189,11 @@ function _wireAIConfig() {
     // Aki settings first (settings.ai.aki, keeping ai.gateway / ai.dbrLookup / other ai keys),
     // so the relay sees the new flags when the preference switch below lands.
     try {
-      const r = await settingsBridge.save('ai', mergeAiSettings(await settingsBridge.getAll(), _readAkiFormFields()));
+      const r = await settingsBridge.save('ai', mergeQuickSettings(
+        mergeAiSettings(await settingsBridge.getAll(), _readAkiFormFields()), _readQuickFormFields()));
       if (r && r.ok === false) throw new Error(r.error || 'save failed');
     } catch (e) {
-      toast.show('error', 'Could not save Aki settings: ' + e.message, 4000);
+      toast.show('error', 'Could not save Aki/Quick settings: ' + e.message, 4000);
     }
     await window.ai.saveAIConfig({
       aiPreference:    pref,
@@ -1210,6 +1273,75 @@ function _wireAIConfig() {
     } catch (e) {
       if (statusEl) { statusEl.textContent = '❌ ' + e.message; statusEl.style.color = '#ef4444'; }
     } finally { testClaudeBtn.disabled = false; testClaudeBtn.textContent = 'Test Claude'; }
+  });
+
+  // ── Amazon Quick: Connect / Test / Forget (same pattern as Test Claude) ──
+  const QUICK_CONNECT_FAIL = {
+    QUICK_PROBE_NO_REPLY:      'Quick did not answer an automated message.',
+    QUICK_PROBE_NO_COMPLETION: 'Quick answered, but the app could not tell when the answer ended.',
+    QUICK_THREAD_UNSUPPORTED:  'Quick answered, but the app could not start a new chat per request.',
+    QUICK_CONNECTING:          'Connect is already running.',
+  };
+  const _quickCode = (r) => (r && (r.code || r.error)) || 'error';
+  const _quickSet = (text, color) => {
+    const el = document.getElementById('ai-quick-status');
+    if (el) { el.textContent = text; el.style.color = color; }
+  };
+
+  const quickConnectBtn = document.getElementById('ai-quick-connect');
+  if (quickConnectBtn) quickConnectBtn.addEventListener('click', async () => {
+    quickConnectBtn.disabled = true; quickConnectBtn.textContent = 'Connecting...';
+    _quickSet('⏳ Waiting for your message in the Quick window…', '#94a3b8');
+    // Capture and probe run inside one IPC call. The Quick window takes focus and
+    // closes after the capture, so focus coming back here means the probe is running.
+    let sawBlur = false;
+    const onBlur = () => { sawBlur = true; };
+    const onFocus = () => { if (sawBlur) _quickSet('⏳ Checking Quick…', '#94a3b8'); };
+    const stopWatch = () => { window.removeEventListener('blur', onBlur); window.removeEventListener('focus', onFocus); };
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('focus', onFocus);
+    try {
+      const result = await window.ai.connectQuick();
+      stopWatch();
+      if (result && result.ok) {
+        _quickSet('✅ Connected', '#38bdf8');
+        setTimeout(_refreshQuickStatus, 2500);
+      } else {
+        const code = _quickCode(result);
+        _quickSet('❌ ' + (QUICK_CONNECT_FAIL[code] ? QUICK_CONNECT_FAIL[code] + ' ' : '') + code, '#ef4444');
+      }
+    } catch (e) {
+      stopWatch();
+      _quickSet('❌ ' + e.message, '#ef4444');
+    } finally { quickConnectBtn.disabled = false; quickConnectBtn.textContent = 'Connect Quick'; }
+  });
+
+  const quickTestBtn = document.getElementById('ai-quick-test');
+  if (quickTestBtn) quickTestBtn.addEventListener('click', async () => {
+    quickTestBtn.disabled = true; quickTestBtn.textContent = 'Testing...';
+    _quickSet('⏳ Asking Quick...', '#94a3b8');
+    try {
+      const result = await window.ai.testQuick();
+      if (result && result.ok) _quickSet('✅ Online — "' + (result.response || '').slice(0, 60) + '"', '#38bdf8');
+      else _quickSet('❌ ' + _quickCode(result), '#ef4444');
+    } catch (e) {
+      _quickSet('❌ ' + e.message, '#ef4444');
+    } finally { quickTestBtn.disabled = false; quickTestBtn.textContent = 'Test Quick'; }
+  });
+
+  const quickForgetBtn = document.getElementById('ai-quick-forget');
+  if (quickForgetBtn) quickForgetBtn.addEventListener('click', async () => {
+    quickForgetBtn.disabled = true; quickForgetBtn.textContent = 'Forgetting...';
+    try {
+      const result = await window.ai.forgetQuick();
+      if (result && result.ok) _quickSet('✅ Forgotten — Not connected', '#8b949e');
+      else {
+        const code = _quickCode(result);
+        _quickSet('❌ ' + (code === 'QUICK_CONNECTING' ? QUICK_CONNECT_FAIL[code] + ' ' : '') + code, '#ef4444');
+      }
+    } catch (e) {
+      _quickSet('❌ ' + e.message, '#ef4444');
+    } finally { quickForgetBtn.disabled = false; quickForgetBtn.textContent = 'Forget'; }
   });
 
   // Load config when drawer opens

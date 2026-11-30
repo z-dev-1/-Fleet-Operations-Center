@@ -26,12 +26,26 @@ export const AI_PREF_MODES = Object.freeze([
     hint: 'Dual: Aki + Orcha: two lanes — the least-busy one answers and the other takes over if it fails. If both fail, Claude Code is tried once as a safety net.' },
   { value: 'aki-claude', id: 'ai-chip-aki-claude', label: 'Dual: Aki + Claude',        accent: '#f472b6',
     hint: 'Dual: Aki + Claude: two lanes — the least-busy one answers and the other takes over if it fails. If both fail, Orcha is tried as a safety net.' },
+  { value: 'quick',        id: 'ai-chip-quick',        label: 'Quick only',             accent: '#38bdf8',
+    hint: 'Quick only: every request goes to Amazon Quick. If Quick is down or not connected, Orcha and then Claude Code answer instead.' },
+  { value: 'quick-orcha',  id: 'ai-chip-quick-orcha',  label: 'Dual: Quick + Orcha',    accent: '#38bdf8',
+    hint: 'Dual: Quick + Orcha: two lanes — the less busy one answers and the other takes over if it fails. If both fail, Claude Code is tried once.' },
+  { value: 'quick-claude', id: 'ai-chip-quick-claude', label: 'Dual: Quick + Claude',   accent: '#38bdf8',
+    hint: 'Dual: Quick + Claude: two lanes — the less busy one answers and the other takes over if it fails. If both fail, Orcha is tried.' },
+  { value: 'balanced-all', id: 'ai-chip-balanced-all', label: 'Balanced (all 4)',       accent: '#38bdf8',
+    hint: 'Runs Orcha, Claude, Aki and Quick as four lanes. Each request goes to the least-busy healthy lane, and if it fails the others are tried in turn.' },
 ]);
 
-export const AKI_MODES = Object.freeze(['balanced3', 'aki', 'aki-orcha', 'aki-claude']);
+export const AKI_MODES = Object.freeze(['balanced3', 'aki', 'aki-orcha', 'aki-claude', 'balanced-all']);
 
 export function modeIncludesAki(pref) {
   return AKI_MODES.indexOf(pref) !== -1;
+}
+
+export const QUICK_MODES = Object.freeze(['quick', 'quick-orcha', 'quick-claude', 'balanced-all']);
+
+export function modeIncludesQuick(pref) {
+  return QUICK_MODES.indexOf(pref) !== -1;
 }
 
 export function prefHint(pref) {
@@ -89,6 +103,54 @@ export function akiSettingsHtml() {
               </div>
             </div>
             <div style="margin-top:4px;font-size:10px;color:#6e7681;font-style:italic">Runs aki --cli one request at a time per worker. Blank profile/model = Aki's own defaults.</div>
+          </div>`;
+}
+
+export const QUICK_UNTRUSTED_LABEL = 'Allow emails, attachments and links to go to Quick';
+export const QUICK_UNTRUSTED_HINT = 'Includes inbox triage, email replies, Slack DMs and channel messages from other people, and carrier replies. Used only when a Quick mode is selected. Quick keeps these chats in your Quick history for 365 days.';
+
+/** Never auto-ticked: allowUntrustedAfterPick only touches the Aki box. */
+export function quickUntrustedHtml() {
+  return `<label for="ai-quick-untrusted" style="display:flex;align-items:center;gap:6px;margin-top:8px;font-size:11px;cursor:pointer">
+              <input type="checkbox" id="ai-quick-untrusted"> ${QUICK_UNTRUSTED_LABEL}
+            </label>
+            <div id="ai-quick-untrusted-hint" style="margin-top:3px;font-size:10px;color:#6e7681;font-style:italic">${QUICK_UNTRUSTED_HINT}</div>`;
+}
+
+export function quickSettingsHtml() {
+  const opts = [1, 2].map((n) => `<option value="${n}">${n}</option>`).join('');
+  return `<!-- Amazon Quick subsection -->
+          <div style="border:1px solid var(--bdr);border-radius:6px;padding:10px 12px;margin-bottom:12px">
+            <div style="font-size:9px;font-weight:700;color:#8b949e;text-transform:uppercase;letter-spacing:.08em;margin-bottom:8px">⚡ Amazon Quick</div>
+            <label for="ai-quick-enabled" style="display:flex;align-items:center;gap:6px;font-size:11px;cursor:pointer">
+              <input type="checkbox" id="ai-quick-enabled"> Quick lane enabled
+            </label>
+            <div class="sd-row" style="margin-top:6px">
+              <div class="sd-field">
+                <label class="sd-label" for="ai-quick-concurrency">Parallel conversations</label>
+                <select class="sd-input" id="ai-quick-concurrency" style="width:80px">${opts}</select>
+              </div>
+              <div class="sd-field">
+                <label class="sd-label" for="ai-quick-timeout">Timeout (seconds)</label>
+                <input class="sd-input" id="ai-quick-timeout" type="number" min="10" max="600" placeholder="120" style="width:80px"/>
+              </div>
+            </div>
+            <div class="sd-row" style="margin-top:6px">
+              <div class="sd-field">
+                <label class="sd-label" for="ai-quick-agent">Agent</label>
+                <input class="sd-input" id="ai-quick-agent" placeholder="(Quick default)"/>
+              </div>
+            </div>
+            <label for="ai-quick-private" style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;cursor:pointer">
+              <input type="checkbox" id="ai-quick-private"> Private mode when supported
+            </label>
+            <div id="ai-quick-status" style="margin-top:6px;font-size:11px;min-height:14px;color:#8b949e"></div>
+            <div class="sd-btn-row">
+              <button class="sd-btn secondary" id="ai-quick-connect" style="font-size:11px">Connect Quick</button>
+              <button class="sd-btn secondary" id="ai-quick-test" style="font-size:11px">Test Quick</button>
+              <button class="sd-btn secondary" id="ai-quick-forget" style="font-size:11px">Forget</button>
+            </div>
+            <div style="margin-top:4px;font-size:10px;color:#6e7681;font-style:italic">Runs in a hidden signed-in window. Each request is a new Quick chat. Connect once: send any message in the window that opens.</div>
           </div>`;
 }
 
@@ -151,6 +213,39 @@ export function mergeAiSettings(settingsAll, form) {
       timeoutMs: f.timeoutSec * 1000,
     },
   };
+}
+
+// Same rules as src/config/perf-flags.js resolveAiQuickFlags (design 2.4).
+const QUICK_FORM_DEFAULTS = Object.freeze({
+  enabled: true, allowUntrusted: false, concurrency: 2, timeoutSec: 120, agentId: '', privateMode: true,
+});
+
+function _normQuickForm(f) {
+  const o = f || {};
+  return {
+    enabled: o.enabled !== false,
+    allowUntrusted: o.allowUntrusted === true,
+    concurrency: _intIn(o.concurrency, 1, 2, QUICK_FORM_DEFAULTS.concurrency),
+    timeoutSec: _intIn(o.timeoutSec, 10, 600, QUICK_FORM_DEFAULTS.timeoutSec),
+    agentId: _name(o.agentId),
+    privateMode: o.privateMode !== false,
+  };
+}
+
+/** settings.getAll() result → Quick form values (seconds for the timeout). */
+export function readQuickForm(settingsAll) {
+  const ai = (settingsAll && typeof settingsAll.ai === 'object' && settingsAll.ai) || {};
+  const q = (typeof ai.quick === 'object' && ai.quick) || {};
+  const sec = typeof q.timeoutMs === 'number' ? Math.round(q.timeoutMs / 1000) : undefined;
+  return _normQuickForm({ ...q, timeoutSec: sec });
+}
+
+/** New settings.ai object: ai.quick merged over the previous one, so chatUrl and other non-form keys survive. */
+export function mergeQuickSettings(aiObj, form) {
+  const prev = (aiObj && typeof aiObj.quick === 'object' && aiObj.quick) || {};
+  const f = _normQuickForm(form);
+  return { ...aiObj, quick: { ...prev, enabled: f.enabled, allowUntrusted: f.allowUntrusted,
+    concurrency: f.concurrency, timeoutMs: f.timeoutSec * 1000, agentId: f.agentId, privateMode: f.privateMode } };
 }
 
 /** Picking an Aki mode ticks "Allow emails…"; other picks leave it as it was. */

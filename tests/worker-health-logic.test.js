@@ -3,7 +3,7 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   esc, truncate, relTime, dur, workerStatus, authStatus, laneStatus, aiOverall,
-  unavailableStatus, canReEnable, createVisiblePoller, STATUS_LABELS, akiLaneStatus,
+  unavailableStatus, canReEnable, createVisiblePoller, STATUS_LABELS, akiLaneStatus, quickLaneStatus,
 } from '../renderer/src/js/views/worker-health-logic.js';
 
 const NOW = 1730000000000;
@@ -122,6 +122,22 @@ describe('authStatus / laneStatus / aiOverall / unavailableStatus', () => {
     expect(akiLaneStatus('not-found')).toMatchObject({ key: 'failed', label: 'Not found', reason: 'aki not found' });
     expect(akiLaneStatus('idle')).toMatchObject({ key: 'unknown', label: 'Unknown' });
     expect(akiLaneStatus(undefined)).toMatchObject({ key: 'unknown' });
+  });
+  it('quickLaneStatus (AC20) maps every lane state', () => {
+    const cases = [
+      ['up', 'healthy', 'Healthy', ''],
+      ['idle', 'healthy', 'Healthy', 'idle'],
+      ['warming', 'waiting', 'Waiting', 'loading'],
+      ['down', 'failed', 'Failed', ''],
+      ['auth', 'failed', STATUS_LABELS.failed, 'sign-in needed'],
+      ['needs-connect', 'failed', STATUS_LABELS.failed, 'reconnect needed'],
+      ['not-configured', 'waiting', 'Waiting', 'not connected'],
+      ['bogus', 'unknown', 'Unknown', ''],
+      [undefined, 'unknown', 'Unknown', ''],
+    ];
+    for (const [state, key, label, reason] of cases) {
+      expect(quickLaneStatus(state)).toEqual({ key, label, reason, cls: 'wh-st wh-st--' + key });
+    }
   });
   it('aiOverall', () => {
     expect(aiOverall('up').key).toBe('healthy');

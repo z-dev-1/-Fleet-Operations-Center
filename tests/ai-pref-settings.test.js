@@ -5,9 +5,11 @@ import {
   AI_PREF_MODES, AKI_MODES, modeIncludesAki, prefHint, activeAiChipsHtml,
   akiUntrustedHtml, akiSettingsHtml, applyChipStyles, readAkiForm,
   mergeAiSettings, allowUntrustedAfterPick,
+  QUICK_MODES, modeIncludesQuick, quickUntrustedHtml, quickSettingsHtml, readQuickForm, mergeQuickSettings,
 } from '../renderer/src/js/views/ai-pref-logic.js';
 
-const ORDER = ['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude'];
+const ORDER = ['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude',
+  'quick', 'quick-orcha', 'quick-claude', 'balanced-all'];
 
 function fakeDoc() {
   const els = {};
@@ -16,16 +18,27 @@ function fakeDoc() {
 }
 
 describe('Active AI chips', () => {
-  it('has 8 modes in order with chip ids and labels', () => {
+  it('has 12 modes in order with chip ids and labels', () => {
     expect(AI_PREF_MODES.map((m) => m.value)).toEqual(ORDER);
     AI_PREF_MODES.forEach((m) => expect(m.id).toBe('ai-chip-' + m.value));
     expect(AI_PREF_MODES.map((m) => m.label)).toEqual([
       'Auto (fallback chain)', 'Orcha only', 'Claude Code only', 'Balanced (Orcha + Claude)',
       'Balanced (all 3)', 'Aki only', 'Dual: Aki + Orcha', 'Dual: Aki + Claude',
+      'Quick only', 'Dual: Quick + Orcha', 'Dual: Quick + Claude', 'Balanced (all 4)',
     ]);
   });
 
-  it('renders 8 labels with radio inputs in order, legacy labels verbatim', () => {
+  it('Quick chips use the #38bdf8 accent and the design hints', () => {
+    const html = activeAiChipsHtml();
+    expect(html).toContain('value="quick" style="accent-color:#38bdf8"> Quick only');
+    expect(html).toContain('value="balanced-all" style="accent-color:#38bdf8"> Balanced (all 4)');
+    expect(prefHint('quick')).toBe('Quick only: every request goes to Amazon Quick. If Quick is down or not connected, Orcha and then Claude Code answer instead.');
+    expect(prefHint('quick-orcha')).toContain('If both fail, Claude Code is tried once.');
+    expect(prefHint('quick-claude')).toContain('If both fail, Orcha is tried.');
+    expect(prefHint('balanced-all')).toBe('Runs Orcha, Claude, Aki and Quick as four lanes. Each request goes to the least-busy healthy lane, and if it fails the others are tried in turn.');
+  });
+
+  it('renders 12 labels with radio inputs in order, legacy labels verbatim', () => {
     const html = activeAiChipsHtml();
     const ids = [...html.matchAll(/<label [^>]*id="(ai-chip-[^"]+)"/g)].map((m) => m[1]);
     expect(ids).toEqual(ORDER.map((v) => 'ai-chip-' + v));
@@ -91,8 +104,19 @@ describe('Aki untrusted checkbox + subsection', () => {
   });
 
   it('modeIncludesAki / AKI_MODES', () => {
-    expect([...AKI_MODES]).toEqual(['balanced3', 'aki', 'aki-orcha', 'aki-claude']);
-    expect(ORDER.filter(modeIncludesAki)).toEqual(['balanced3', 'aki', 'aki-orcha', 'aki-claude']);
+    expect([...AKI_MODES]).toEqual(['balanced3', 'aki', 'aki-orcha', 'aki-claude', 'balanced-all']);
+    expect(ORDER.filter(modeIncludesAki)).toEqual(['balanced3', 'aki', 'aki-orcha', 'aki-claude', 'balanced-all']);
+  });
+
+  it('modeIncludesQuick / QUICK_MODES', () => {
+    expect([...QUICK_MODES]).toEqual(['quick', 'quick-orcha', 'quick-claude', 'balanced-all']);
+    expect(ORDER.filter(modeIncludesQuick)).toEqual(['quick', 'quick-orcha', 'quick-claude', 'balanced-all']);
+  });
+
+  it('balanced-all ticks the Aki box like balanced3; Quick chips do not tick anything', () => {
+    expect(allowUntrustedAfterPick(false, 'balanced-all')).toBe(true);
+    expect(allowUntrustedAfterPick(false, 'balanced3')).toBe(true);
+    ['quick', 'quick-orcha', 'quick-claude'].forEach((v) => expect(allowUntrustedAfterPick(false, v)).toBe(false));
   });
 
   it('allowUntrustedAfterPick truth table', () => {
@@ -137,5 +161,86 @@ describe('Aki settings persistence', () => {
   it('mergeAiSettings sanitizes raw form values', () => {
     const ai = mergeAiSettings({}, { enabled: false, allowUntrusted: 1, profile: ' a b ', model: '', concurrency: NaN, timeoutSec: NaN });
     expect(ai.aki).toEqual({ enabled: false, allowUntrusted: false, profile: '', model: '', concurrency: 2, timeoutMs: 120000 });
+  });
+});
+
+describe('Quick checkbox + subsection (AC17)', () => {
+  it('renders the Quick untrusted checkbox, unchecked', () => {
+    const html = quickUntrustedHtml();
+    expect(html).toContain('<input type="checkbox" id="ai-quick-untrusted">');
+    expect(html).not.toMatch(/id="ai-quick-untrusted"[^>]*checked/);
+    expect(html).toContain('for="ai-quick-untrusted"');
+    expect(html).toContain('Allow emails, attachments and links to go to Quick');
+    expect(html).toContain('Quick keeps these chats in your Quick history for 365 days.');
+  });
+
+  it('renders the Quick subsection fields and buttons', () => {
+    const html = quickSettingsHtml();
+    expect(html).toContain('⚡ Amazon Quick');
+    expect(html).toContain('id="ai-quick-enabled"');
+    expect(html).toContain('Quick lane enabled');
+    expect([...html.matchAll(/<option value="(\d)">/g)].map((m) => m[1])).toEqual(['1', '2']);
+    expect(html).toContain('id="ai-quick-timeout" type="number" min="10" max="600"');
+    expect(html).toMatch(/id="ai-quick-agent" placeholder="\(Quick default\)"/);
+    expect(html).toContain('id="ai-quick-private"');
+    expect(html).toContain('id="ai-quick-status"');
+    expect(html).toContain('id="ai-quick-connect" style="font-size:11px">Connect Quick');
+    expect(html).toContain('id="ai-quick-test" style="font-size:11px">Test Quick');
+    expect(html).toContain('id="ai-quick-forget" style="font-size:11px">Forget');
+    expect(html).toContain('Runs in a hidden signed-in window. Each request is a new Quick chat. Connect once: send any message in the window that opens.');
+  });
+
+  it('picking any Quick chip never ticks the Quick box (allowUntrustedAfterPick only drives the Aki box)', () => {
+    // settings.js applies allowUntrustedAfterPick to #ai-aki-untrusted only; the
+    // Quick box is left as it was for every pick.
+    ORDER.forEach((v) => {
+      const akiAfter = allowUntrustedAfterPick(false, v);
+      expect(akiAfter).toBe(AKI_MODES.includes(v));
+    });
+    expect(allowUntrustedAfterPick(false, 'quick')).toBe(false);
+  });
+});
+
+describe('Quick settings persistence (AC17)', () => {
+  const QD = { enabled: true, allowUntrusted: false, concurrency: 2, timeoutSec: 120, agentId: '', privateMode: true };
+
+  it('readQuickForm defaults', () => {
+    expect(readQuickForm({})).toEqual(QD);
+    expect(readQuickForm(null)).toEqual(QD);
+    expect(readQuickForm({ ai: { aki: { enabled: false } } })).toEqual(QD);
+  });
+
+  it('readQuickForm reads valid values', () => {
+    expect(readQuickForm({ ai: { quick: {
+      enabled: false, allowUntrusted: true, concurrency: 1, timeoutMs: 300000, agentId: 'agent-1', privateMode: false, chatUrl: 'https://x.quicksight.aws.amazon.com/',
+    } } })).toEqual({ enabled: false, allowUntrusted: true, concurrency: 1, timeoutSec: 300, agentId: 'agent-1', privateMode: false });
+  });
+
+  it('readQuickForm normalizes invalid values to defaults', () => {
+    expect(readQuickForm({ ai: { quick: {
+      allowUntrusted: 'yes', concurrency: 3, timeoutMs: 1000, agentId: '-bad id', privateMode: 'no',
+    } } })).toEqual(QD);
+    expect(readQuickForm({ ai: { quick: { concurrency: 0, timeoutMs: 9999999, agentId: 42 } } })).toEqual(QD);
+  });
+
+  it('mergeQuickSettings keeps chatUrl, other ai.quick keys and every other ai key', () => {
+    const all = { other: 1, ai: { gateway: { dedupe: true }, dbrLookup: true, aki: { enabled: false },
+      quick: { chatUrl: 'https://eu-west-1.quicksight.aws.amazon.com/sn/start/chat', extra: 'k', enabled: true } } };
+    const form = { enabled: false, allowUntrusted: true, concurrency: 1, timeoutSec: 90, agentId: 'a.b', privateMode: false };
+    const ai = mergeQuickSettings(mergeAiSettings(all, readAkiForm(all)), form);
+    expect(ai.gateway).toEqual({ dedupe: true });
+    expect(ai.dbrLookup).toBe(true);
+    expect(ai.aki.enabled).toBe(false);
+    expect(ai.quick).toEqual({
+      chatUrl: 'https://eu-west-1.quicksight.aws.amazon.com/sn/start/chat', extra: 'k',
+      enabled: false, allowUntrusted: true, concurrency: 1, timeoutMs: 90000, agentId: 'a.b', privateMode: false,
+    });
+    expect(all.ai.quick.enabled).toBe(true); // input not mutated
+    expect(readQuickForm({ ai })).toEqual(form); // round trip
+  });
+
+  it('mergeQuickSettings sanitizes raw form values and tolerates a missing ai object', () => {
+    const ai = mergeQuickSettings(undefined, { enabled: true, allowUntrusted: 1, concurrency: NaN, timeoutSec: 5, agentId: ' a b ', privateMode: undefined });
+    expect(ai.quick).toEqual({ enabled: true, allowUntrusted: false, concurrency: 2, timeoutMs: 120000, agentId: '', privateMode: true });
   });
 });
