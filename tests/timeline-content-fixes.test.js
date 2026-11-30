@@ -171,12 +171,19 @@ describe('(e) sharing redaction: both twins and SharePoint column K', () => {
     check(lines(text).map(redactMain).join('\n'));
     expect(redactMain(lines(T.LONG_TIMELINE)[3])).toBe('10/02 - M&K Dunmore (Service Advisor) submitted estimate V1; internal approval pending.');
   });
-  it('SharePoint column K is the per-line sharing redaction; stored row text untouched', () => {
+  // Column K now carries the SOS/EOS per-unit TIMELINE text (email-condensed: ids and
+  // "(per ... email)" tails are stripped there), still sharing-redacted per line.
+  // Full parity with the email: tests/sharepoint-hjk-columns.test.js.
+  it('SharePoint column K is sharing-redacted per line; stored row text untouched', () => {
     const unit = { ...T.row(), repairTimeline: text };
     const k = sp.buildRowValues(unit).values[10];
-    expect(k).toBe(lines(text).map((l) => redactMain(l)).join('\n'));
-    expect(lines(k)).toHaveLength(lines(text).length);
-    check(k);
+    expect(k.length).toBeGreaterThan(0);
+    for (const l of lines(k)) expect(redactMain(l)).toBe(l);
+    expect(k).not.toContain('Christy Adriaansen');
+    expect(k).not.toContain('Santiago, Z');
+    expect(k).not.toContain('$');
+    for (const w of ['M&K Dunmore', 'Volvo']) expect(k).toContain(w);
+    expect(k).not.toMatch(/no update logged/i);
     expect(unit.repairTimeline).toBe(text);
   });
 });

@@ -7,6 +7,11 @@ const logger = require('../utils/logger').createLogger('sharepoint_push');
 const { withRetry } = require('../utils/retry');    // H-1: auth + digest retry
 // Column K is shared with partners: redact names/$ per line (stored text untouched).
 let _redactShare; try { _redactShare = require('../orcha/redact_sharing').redactForSharing; } catch (_) { _redactShare = (x) => x; }
+// Column J link: the app's Salesforce case deep link (also used by the mapper / wo-facts).
+let _buildSfUrl; try { _buildSfUrl = require('../utils/salesforce-url').buildSalesforceUrl; } catch (_) { _buildSfUrl = () => ''; }
+// Column K: the SOS/EOS per-unit TIMELINE model (read only, the email code is not changed).
+let _emailTimelineModel; try { _emailTimelineModel = require('./emailBuilder')._timelineDigestModel; } catch (_) { _emailTimelineModel = null; }
+const AAP_SERVICE_URL = 'https://aap-na.corp.amazon.com/v2/service/';
 
 const SP_ORIGIN = 'https://amazon.sharepoint.com';
 const SP_SITE   = '/sites/AFP-FAS'; // Now overridable via config filePath
@@ -134,7 +139,69 @@ async function getDigest() {
   });
 }
 
-function buildRowValues(unit) {
+const _hasId = (v) => v != null && String(v).trim() !== '' && !/^(\u2014|--|-)$/.test(String(v).trim());
+
+// H: RELAY GARAGE. API-mode rows carry no alternativeId (toFleetRow only sets
+// it from serviceDetail.workRequest.alternateUniqueId under the extract flag),
+// so fall back to the relayCache entry of the SAME work request, then to the
+// AAP WR id itself. Linked to the AAP work request. Blank when no id exists.
+function _relayGarageCell(unit, rc, rcSameWr) {
+  const wrId = String(unit.workRequestId || unit._serviceId || '').trim();
+  const id = [unit.altId, unit.alternativeId, rcSameWr ? rc.altId : '', rcSameWr ? rc.alternativeId : '', wrId].find(_hasId);
+  if (!id) return { value: '', url: '' };
+  return { value: String(id).trim(), url: unit.serviceUrl || (wrId ? AAP_SERVICE_URL + wrId : '') };
+}
+
+// J: SALESFORCE CASE. The saved (notes) case first, then the extracted case on
+// the row (wo-facts / _extractFills), then the relayCache entry of the same WR.
+// Linked with the saved/extracted URL, else the app's Salesforce deep link.
+function _salesforceCell(unit, rc, rcSameWr) {
+  let num = String(unit.savedSalesforceCase || '').trim();
+  let url = num ? (unit.savedSalesforceCaseUrl || '') : '';
+  if (!num) { num = String(unit.salesforceCase || '').trim(); url = num ? (unit.salesforceCaseUrl || '') : ''; }
+  if (!num && rcSameWr) { num = String(rc.salesforceCase || '').trim(); url = num ? (rc.salesforceCaseUrl || '') : ''; }
+  if (num && !url) url = _buildSfUrl(num);
+  return { value: num, url: num ? url : '' };
+}
+
+// K: REPAIR UPDATES. The same per-unit TIMELINE content the scheduled SOS/EOS
+// email renders: emailBuilder._timelineDigestModel with the inputs buildEmail
+// derives for a fleet row mapped by scheduler/pipeline.js _buildScopeEmail
+// (vendor/dealer/subVendor merge of emailBuilder.js buildEmail, timeline and
+// digest from the notes store). Plain text: "LATEST MM/DD - ..." then the dated
+// trail, one line each; redacted for sharing; "[no update logged]" lines dropped.
+function _repairUpdatesCell(unit, rc, ns, now) {
+  const relayStatus = unit.lifecycleReason || unit.relayStatus || '';
+  const geofence = unit.geofence || '';
+  const eu = {
+    vendor: unit.vendor || rc.vendor || ns.vendor || '',
+    dealerName: rc.dealerName || ns.dealerName || '',
+    subVendor: rc.dealerName || ns.subVendor || ((/offsite/i.test(relayStatus)) ? geofence : '') || '',
+    geofence,
+  };
+  const timeline = ns.timeline || unit.repairTimeline || '';
+  if (!timeline || !_emailTimelineModel) return '';
+  const m = _emailTimelineModel(eu, timeline, ns.timelineDigest || unit.timelineDigest || null, now || new Date()) || {};
+  const trail = Array.isArray(m.trail) ? m.trail : [];
+  const lines = [];
+  if (m.latest) lines.push('LATEST ' + m.latest.date + ' - ' + m.latest.text);
+  for (const r of trail) lines.push(r.date + ' - ' + r.text);
+  if (!m.latest && !trail.length) lines.push(...(m.fallback || []));
+  return lines.map((l) => String(_redactShare(l) || '').trim())
+    .filter((l) => l && !/\[no update logged\]/i.test(l)).join('\n');
+}
+
+// ctx (optional): { relayCache, notesStore, now } loaded once per push.
+function buildRowValues(unit, ctx) {
+  const c = ctx || {};
+  const uid = String(unit.id || unit.equipmentId || '');
+  const rc = (c.relayCache && uid && c.relayCache[uid]) || {};
+  const ns = (c.notesStore && uid && c.notesStore[uid]) || {};
+  const wrId = String(unit.workRequestId || unit._serviceId || '').trim();
+  const rcWr = String(rc._serviceUUID || rc.workRequestId || '').trim();
+  const rcSameWr = !!wrId && rcWr === wrId;
+  const relayGarage = _relayGarageCell(unit, rc, rcSameWr);
+  const sfCase = _salesforceCell(unit, rc, rcSameWr);
   // Extract just manufacturer name (not "Volvo Day Cab" -> "VOLVO")
   // MAKE = manufacturer name (VOLVO, FREIGHTLINER, …). API-mode rows carry model='VNL64T300'
   // and make/manufacturer='VOLVO'; model was wrongly checked first. Model is only a last resort.
@@ -184,18 +251,18 @@ function buildRowValues(unit) {
     (!/unavailable/i.test((unit.atsState||unit.lifecycleState) || '') ? 'ACTIVE' : 'UNAVAILABLE'), // E: LIFECYCLE STATE
       unit.savedRepairStatus || '',                             // F: REPAIR STATUS
       unit.savedPrimaryComponent || '',                         // G: PRIMARY COMPONENT
-      (unit.altId && unit.altId !== '\u2014' ? unit.altId : unit.alternativeId || ''), // H: RELAY GARAGE
+      relayGarage.value,                                        // H: RELAY GARAGE (alt id / AAP WR id)
       unit.savedOffsiteEvent || '',                             // I: OFFSITE SHOP EVENT (display)
-      unit.savedSalesforceCase || '',                           // J: SALESFORCE CASE (display)
-      String(unit.repairTimeline || unit.savedNotes || '').split('\n').map((l) => _redactShare(l)).join('\n'), // K: REPAIR UPDATES (timeline, redacted)
+      sfCase.value,                                             // J: SALESFORCE CASE (display)
+      _repairUpdatesCell(unit, rc, ns, c.now),                  // K: REPAIR UPDATES (SOS/EOS timeline, redacted)
       unit.vendor || '',                                        // L: ASSIGNED VENDOR
       dateDown,                                                 // M: DATE DOWNED
       daysUnavail                                               // N: # DAYS UNAVAILABLE
     ],
     urls: {
-      H: unit.serviceUrl || '',                                // Relay garage URL
+      H: relayGarage.url,                                      // Relay garage URL (AAP work request)
       I: unit.savedOffsiteUrl || unit.offsiteShopEventUrl || '', // Offsite event URL
-      J: unit.savedSalesforceCaseUrl || ''                      // Salesforce case URL
+      J: sfCase.url                                             // Salesforce case URL
     }
   };
 }
@@ -298,6 +365,14 @@ async function _pushToSharePointInner(units, onProgress) {
 
   let totalPushed = 0, totalUpdated = 0, totalErrors = 0;
 
+  // Read-only lookups for columns H/J/K (relay cache ids, notes-store timeline).
+  const rowCtx = { relayCache: {}, notesStore: {}, now: new Date() };
+  try {
+    const store = require('../store');
+    rowCtx.relayCache = store.load('relayCache', {}) || {};
+    rowCtx.notesStore = store.load('notesStore', {}) || {};
+  } catch (e) { log('Row lookups unavailable (non-fatal): ' + e.message, 'warn'); }
+
   for (const wb of LIVE_WORKBOOKS) {
     const wbUnits = allUnits.filter(u => {
 
@@ -344,7 +419,7 @@ async function _pushToSharePointInner(units, onProgress) {
       const expectedIds = [];
       let sampleUnavail = null;
       const rowData = carrierUnits.map(u => {
-        const row = buildRowValues(u);
+        const row = buildRowValues(u, rowCtx);
         const isActive = !/unavailable/i.test((u.atsState||u.lifecycleState) || '');
         // When unit is ACTIVE, clear all maintenance fields
         if (isActive) {
