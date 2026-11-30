@@ -33,7 +33,12 @@ const logger    = require('../utils/logger')('fleet-brain');
 // message_complete for the timed-out request would get silently
 // misattributed to whatever request became _activeReq next (root cause
 // of 'first Just Me question works, second hangs/corrupts').
-const TIMEOUT_MS        = 200000; // stay below the 240s outer safety boundary
+// Was 200000ms; a request that never got a reply held the single queue for
+// over 3 min. 90s stays well below the 240s outer safety boundary.
+const TIMEOUT_MS        = 90000;
+// After a caller gives up on the ACTIVE request (detach), keep the socket this
+// long for a late reply; then retire the socket so the queue moves on.
+const DETACH_GRACE_MS   = 15000;
 const SESSION_FILE      = P.chatSessionId;
 const SESSION_MAX_AGE   = 8 * 60 * 60 * 1000;
 const AGENT_ID          = 'orcha_default'; // fallback default (Opus 4.6)
@@ -54,9 +59,12 @@ function _resolveAgentId() {
 }
 const MAX_QUEUE         = 50;
 // After this many consecutive WS failures, stop trying Orcha and switch to
-// local mode. Reset and retry Orcha after RETRY_WS_AFTER_MS.
+// local mode. A background WS-handshake probe (PROBE_BASE_MS, x PROBE_BACKOFF,
+// capped at PROBE_MAX_MS) then switches back to Orcha once it answers.
 const WS_GIVE_UP_AFTER  = 6;
-const RETRY_WS_AFTER_MS = 15 * 60 * 1000; // 15 min
+const PROBE_BASE_MS     = 60000;
+const PROBE_MAX_MS      = 120000;
+const PROBE_BACKOFF     = 1.5;
 
 // ─── RE-QUEUE ON ORCHA FAILURE ───────────────────────────────────────────────
 // When the Orcha socket drops mid-request, the request is put back at the
@@ -140,6 +148,15 @@ let _requestCount = 0;
 let _lastActivity = null;
 let _failCount    = 0;
 let _reqSeq       = 0;
+let _probeTimer   = null;
+let _probeDelay   = PROBE_BASE_MS;
+let _probeFails   = 0;
+
+// Seams (tests replace these; production uses the defaults).
+const _defaultWsFactory = (url) => new WebSocket(url);
+let _wsFactory = _defaultWsFactory;
+let _probeFn   = _probeOnce;
+let _ensureFn  = _ensureLocalOrcha;
 
 // ─── FLEET SYSTEM CONTEXT ───────────────────────────────────────────────────
 function _buildSystemContext() {
@@ -264,8 +281,11 @@ function connect() {
   const url = _getWsUrl();
   logger.info('Connecting to Orcha at ' + url + '...');
 
-  try { _ws = new WebSocket(url); }
+  try { _ws = _wsFactory(url); }
   catch (e) { logger.warn('WS constructor error: ' + e.message); _scheduleReconnect(); return; }
+  // Orcha frames carry no request id, so the socket is the correlation
+  // boundary: frames from a retired socket are never processed.
+  const sock = _ws;
 
   const connectTimer = setTimeout(() => {
     if (_ws && _ws.readyState === WebSocket.CONNECTING) {
@@ -283,7 +303,7 @@ function connect() {
   _ws.on('error', (err) => {
     clearTimeout(connectTimer);
     _failCount++;
-    _ensureLocalOrcha();
+    _ensureFn();
     const logFn = _failCount <= 5 ? 'warn' : 'info';
     logger[logFn]('WS error (attempt ' + _failCount + '): ' + (err.message || 'unknown'));
     _connected = false;
@@ -298,13 +318,7 @@ function connect() {
         const queued = _queue.splice(0);
         queued.forEach(req => _handoffLocal(req, 'Orcha unreachable — gave up on WS'));
       }
-      // Schedule a retry of Orcha WS after RETRY_WS_AFTER_MS
-      setTimeout(() => {
-        logger.info('[fleet-brain] Retrying Orcha WS after ' + (RETRY_WS_AFTER_MS / 60000) + ' min pause');
-        _wsGaveUp  = false;
-        _failCount = 0;
-        connect();
-      }, RETRY_WS_AFTER_MS);
+      _startRecoveryProbe();
     }
   });
 
@@ -326,13 +340,65 @@ function connect() {
   });
 
   _ws.on('message', (raw) => {
+    if (sock !== _ws) return; // late frame from a retired socket
     let msg; try { msg = JSON.parse(raw); } catch (_) { return; }
     _handleMessage(msg);
   });
 }
 
+// ─── RECOVERY PROBE (after WS give-up) ──────────────────────────────────────
+// One WS handshake (open -> close) on its own socket. Never touches _ws or
+// _failCount. Resolves true when Orcha accepts the WS upgrade.
+function _probeOnce(url) {
+  return new Promise((resolve) => {
+    let s = null;
+    let settled = false;
+    let t = null;
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (t) clearTimeout(t);
+      try { if (s) { if (ok) s.close(); else s.terminate(); } } catch (_) {}
+      resolve(ok);
+    };
+    try { s = _wsFactory(url); } catch (_) { resolve(false); return; }
+    t = setTimeout(() => finish(false), CONNECT_TIMEOUT_MS);
+    s.on('open',  () => finish(true));
+    s.on('error', () => finish(false));
+    s.on('close', () => finish(false));
+  });
+}
+
+function _startRecoveryProbe() {
+  if (_probeTimer) return;
+  logger.info('[fleet-brain] Orcha WS gave up — probing Orcha in the background every 60-120s; will switch back automatically');
+  _probeDelay = PROBE_BASE_MS;
+  _probeTimer = setTimeout(_probeTick, _probeDelay);
+}
+
+async function _probeTick() {
+  _probeTimer = null;
+  if (!_wsGaveUp) return;
+  let ok = false;
+  try { ok = await _probeFn(_getWsUrl()); } catch (_) { ok = false; }
+  if (!_wsGaveUp) return;
+  if (ok) {
+    logger.info('[fleet-brain] Orcha answering again after ' + _probeFails + ' failed probe(s) — leaving local AI mode');
+    _wsGaveUp   = false;
+    _failCount  = 0;
+    _probeFails = 0;
+    connect();
+    return;
+  }
+  _probeFails++;
+  _ensureFn();
+  if (_probeFails % 10 === 0) logger.info('[fleet-brain] Orcha still not answering after ' + _probeFails + ' probe(s) — staying in local AI mode');
+  _probeDelay = Math.min(_probeDelay * PROBE_BACKOFF, PROBE_MAX_MS);
+  _probeTimer = setTimeout(_probeTick, _probeDelay);
+}
+
 function _scheduleReconnect() {
-  if (_wsGaveUp) return; // don't schedule if we gave up — setTimeout in error handler handles retry
+  if (_wsGaveUp) return; // don't schedule if we gave up — the recovery probe handles retry
   const delay = Math.min(RECONNECT_DELAY * Math.pow(2, Math.max(0, _failCount - 1)), 5 * 60 * 1000);
   setTimeout(() => {
     if (!_wsGaveUp && (!_ws || _ws.readyState === WebSocket.CLOSED)) connect();
@@ -461,6 +527,7 @@ function _handoffOrReject(req, err) {
 function _cleanupReq(req) {
   if (req.timer) { clearTimeout(req.timer); req.timer = null; }
   if (req.handoffTimer) { clearTimeout(req.handoffTimer); req.handoffTimer = null; }
+  if (req.detachTimer) { clearTimeout(req.detachTimer); req.detachTimer = null; }
   if (req.signal && req.onAbort) {
     try { req.signal.removeEventListener('abort', req.onAbort); } catch (_) {}
   }
@@ -479,14 +546,16 @@ function _abortRequest(req, err, opts) {
   // Detach (relay passes detachActiveOnAbort only with ai.gateway.abortOnTimeout):
   // the caller is unblocked now, but the shared Orcha session is kept. The
   // request stays _activeReq so late deltas can never be misattributed; its
-  // reply is discarded on message_complete and its TIMEOUT_MS timer stays armed.
+  // reply is discarded on message_complete. If no reply arrives within
+  // DETACH_GRACE_MS, _releaseDetached retires the socket and frees the queue.
   if (wasActive && opts && opts.detach) {
     if (req.detached) return;
     req.detached = true;
     if (req.signal && req.onAbort) { try { req.signal.removeEventListener('abort', req.onAbort); } catch (_) {} }
     if (req.handoffTimer) { clearTimeout(req.handoffTimer); req.handoffTimer = null; }
-    logger.info('[' + req.id + '] caller gave up on active WS request — detached (socket kept; late reply will be discarded)');
+    logger.info('[' + req.id + '] caller gave up on active WS request — detached (socket kept for ' + DETACH_GRACE_MS + 'ms grace; late reply will be discarded)');
     req.rejectCaller(err);
+    req.detachTimer = setTimeout(() => _releaseDetached(req), DETACH_GRACE_MS);
     return;
   }
   const qi = _queue.indexOf(req);
@@ -499,6 +568,20 @@ function _abortRequest(req, err, opts) {
     }
   }
   req.reject(err);
+  _processNext();
+}
+
+// Grace expired on a detached request. Orcha has no cancel message and its
+// frames carry no request id, so retire the socket: the close handler
+// reconnects and load_session restores the same session for the next request.
+function _releaseDetached(req) {
+  req.detachTimer = null;
+  if (req.done || _activeReq !== req) return;
+  logger.warn('[' + req.id + '] detached request still unanswered ' + DETACH_GRACE_MS + 'ms after caller gave up — releasing queue slot (retiring socket so its late reply cannot reach another request)');
+  _activeReq = null;
+  _ready = false;
+  try { if (_ws) _ws.terminate(); } catch (_) {}
+  req.reject(new Error('Detached request released'));
   _processNext();
 }
 
@@ -628,6 +711,7 @@ function getStatus() {
     lastActivity: _lastActivity,
     wsState:      _ws ? _ws.readyState : -1,
     wsGaveUp:     _wsGaveUp,
+    probing:      !!_probeTimer,
   };
 }
 
@@ -644,7 +728,7 @@ function _ensureLocalOrcha() {
   } catch (_) {}
 }
 
-function init() { _ensureLocalOrcha(); connect(); }
+function init() { _ensureFn(); connect(); }
 
 // Test seams only (fake socket, local-mode switch). Production never calls them.
 const __test__ = {
@@ -660,9 +744,17 @@ const __test__ = {
   },
   handleMessage: (msg) => _handleMessage(msg),
   state: () => ({ activeId: _activeReq ? _activeReq.id : null, queueLength: _queue.length, ready: _ready }),
+  constants: { TIMEOUT_MS, DETACH_GRACE_MS, PROBE_BASE_MS, PROBE_MAX_MS, PROBE_BACKOFF },
+  setWsFactory(fn) { _wsFactory = fn || _defaultWsFactory; },
+  setProbe(fn) { _probeFn = fn || _probeOnce; },
+  setEnsureLocalOrcha(fn) { _ensureFn = fn || _ensureLocalOrcha; },
   reset() {
-    for (const r of _queue) { if (r.timer) clearTimeout(r.timer); if (r.handoffTimer) clearTimeout(r.handoffTimer); }
+    for (const r of _queue) { if (r.timer) clearTimeout(r.timer); if (r.handoffTimer) clearTimeout(r.handoffTimer); if (r.detachTimer) clearTimeout(r.detachTimer); }
     if (_activeReq && _activeReq.timer) clearTimeout(_activeReq.timer);
+    if (_activeReq && _activeReq.detachTimer) clearTimeout(_activeReq.detachTimer);
+    if (_probeTimer) clearTimeout(_probeTimer);
+    _probeTimer = null; _probeDelay = PROBE_BASE_MS; _probeFails = 0; _failCount = 0;
+    _wsFactory = _defaultWsFactory; _probeFn = _probeOnce; _ensureFn = _ensureLocalOrcha;
     _queue = []; _activeReq = null; _ws = null; _ready = false; _connected = false; _wsGaveUp = false; _localHistory = [];
   },
 };
