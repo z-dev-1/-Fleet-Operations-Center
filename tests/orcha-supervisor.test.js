@@ -95,23 +95,27 @@ describe('orcha-supervisor hung restart', () => {
       ...over,
     };
     const run = (opts = {}) => sup.ensureRunning(4799, { deps: d, force: true, ...opts });
-    return { s, d, run };
+    // Check every 2 min up to `to` (the fleet-brain cadence while Orcha is down).
+    const advance = async (to, opts) => {
+      while (s.t + 2 * MIN < to) { s.t += 2 * MIN; await run(opts); }
+      s.t = to;
+      return run(opts);
+    };
+    return { s, d, run, advance };
   }
 
   it('waits while unanswered < 5 min', async () => {
-    const { s, run } = hung();
+    const { s, run, advance } = hung();
     expect(await run()).toBe('booting');
-    s.t = 5 * MIN - 1;
-    expect(await run()).toBe('booting');
+    expect(await advance(5 * MIN - 1)).toBe('booting');
     expect(s.kills).toHaveLength(0);
     expect(s.spawns).toHaveLength(0);
   });
 
   it('restarts after 5 min: kills only the four Orcha image names, launches orcha-launch.cmd once', async () => {
-    const { s, run } = hung();
+    const { s, run, advance } = hung();
     expect(await run()).toBe('booting');
-    s.t = 5 * MIN;
-    expect(await run()).toBe('restarted');
+    expect(await advance(5 * MIN)).toBe('restarted');
     expect(s.kills).toEqual([['Orcha.exe', 'orcha-agent.exe', 'orcha-daemon.exe', 'orcha-web-daemon.exe']]);
     expect(s.kills[0]).toEqual([...sup.ORCHA_IMAGE_NAMES]);
     expect(s.spawns).toHaveLength(1);
@@ -125,34 +129,48 @@ describe('orcha-supervisor hung restart', () => {
   });
 
   it('rate limit: max one restart per 10 min', async () => {
-    const { s, run } = hung();
+    const { s, run, advance } = hung();
     await run();
-    s.t = 5 * MIN;
-    expect(await run()).toBe('restarted');
+    expect(await advance(5 * MIN)).toBe('restarted');
     // Orcha came back up as processes but the port is still closed.
     s.procs = ['Orcha.exe', 'orcha-daemon.exe'];
     s.t = 6 * MIN;
     expect(await run()).toBe('booting');
-    s.t = 11 * MIN; // 5 min unanswered, 6 min since restart
-    expect(await run()).toBe('hung-cooldown');
+    expect(await advance(11 * MIN)).toBe('hung-cooldown'); // 5 min unanswered, 6 min since restart
     expect(s.kills).toHaveLength(1);
-    s.t = 15 * MIN; // 10 min since restart
-    expect(await run()).toBe('restarted');
+    expect(await advance(15 * MIN)).toBe('restarted'); // 10 min since restart
     expect(s.kills).toHaveLength(2);
     expect(s.spawns).toHaveLength(2);
   });
 
   it('port answering resets the hung clock', async () => {
-    const { s, run } = hung();
+    const { s, run, advance } = hung();
     expect(await run()).toBe('booting');
     s.t = 3 * MIN; s.open = true;
     expect(await run()).toBe('running');
     s.t = 4 * MIN; s.open = false;
     expect(await run()).toBe('booting');
-    s.t = 9 * MIN - 1000;
-    expect(await run()).toBe('booting');
+    expect(await advance(9 * MIN - 1000)).toBe('booting');
     s.t = 9 * MIN;
     expect(await run()).toBe('restarted');
+    expect(s.kills).toHaveLength(1);
+  });
+
+  it('a long gap between checks restarts the hung clock (Orcha recovered unseen in between)', async () => {
+    const { s, run, advance } = hung();
+    // App start: Orcha booting. fleet-brain then connects and stops calling ensureRunning.
+    expect(await run()).toBe('booting');
+    // Hours later Orcha reboots: the first check must not count the old observation.
+    s.t = 180 * MIN;
+    expect(await run()).toBe('booting');
+    expect(await advance(180 * MIN + 4 * MIN)).toBe('booting');
+    expect(s.kills).toHaveLength(0);
+    // A gap just over 4 min also restarts the clock.
+    s.t += 4 * MIN + 1;
+    expect(await run()).toBe('booting');
+    expect(s.kills).toHaveLength(0);
+    // Still continuously unanswered 5 min later: genuinely hung.
+    expect(await advance(s.t + 5 * MIN)).toBe('restarted');
     expect(s.kills).toHaveLength(1);
   });
 
@@ -163,6 +181,7 @@ describe('orcha-supervisor hung restart', () => {
       sleep: async (ms) => { sleeps.push(ms); },
     });
     await run();
+    s.t = 3 * MIN; await run(); // checks no more than 4 min apart
     s.t = 5 * MIN;
     expect(await run()).toBe('kill-failed');
     expect(s.spawns).toHaveLength(0);
@@ -178,6 +197,7 @@ describe('orcha-supervisor hung restart', () => {
       killProcs: async (names) => { s.kills.push([...names]); s.procs = null; },
     });
     await run();
+    s.t = 3 * MIN; await run(); // checks no more than 4 min apart
     s.t = 5 * MIN;
     expect(await run()).toBe('kill-failed');
     expect(s.spawns).toHaveLength(0);
@@ -186,6 +206,7 @@ describe('orcha-supervisor hung restart', () => {
   it('no duplicate spawn right after a restart', async () => {
     const { s, run } = hung();
     await run();
+    s.t = 3 * MIN; await run(); // checks no more than 4 min apart
     s.t = 5 * MIN;
     expect(await run()).toBe('restarted');
     s.procs = [];
@@ -197,6 +218,7 @@ describe('orcha-supervisor hung restart', () => {
   it('single-flight: concurrent checks while hung kill once', async () => {
     const { s, run } = hung();
     await run();
+    s.t = 3 * MIN; await run(); // checks no more than 4 min apart
     s.t = 5 * MIN;
     const [a, b] = await Promise.all([run(), run()]);
     expect(a).toBe('restarted'); expect(b).toBe('restarted');
@@ -218,6 +240,7 @@ describe('orcha-supervisor hung restart', () => {
   it('launcher missing falls back to the existing agent spawn', async () => {
     const { s, run } = hung({ findLauncher: () => null });
     await run();
+    s.t = 3 * MIN; await run(); // checks no more than 4 min apart
     s.t = 5 * MIN;
     expect(await run()).toBe('restarted');
     expect(s.spawns).toEqual([['C:\\fake\\orcha-agent.exe', ['--no-auth', '--port', '4799']]]);

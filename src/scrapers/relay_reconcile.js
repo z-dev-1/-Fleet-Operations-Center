@@ -530,7 +530,9 @@ function _fallbackDecision(brief, cfg) {
 
 /**
  * reconcileUnit(row, opts) -> Promise<decision>
- * Pure reasoning for ONE unit. Does NOT write anything. opts: { signal, requestId, cfg }.
+ * Pure reasoning for ONE unit. Does NOT write anything. opts: { signal, requestId, cfg, priority, background }.
+ * background: true (sync / runner) joins the startup AI stagger; user-triggered
+ * calls leave it unset and are never held.
  */
 async function reconcileUnit(row, opts) {
   opts = opts || {};
@@ -543,7 +545,7 @@ async function reconcileUnit(row, opts) {
   // throws. ok:false (AI down/unparseable) -> deterministic fallback, same as
   // the previous inline try/catch.
   const { reason } = require('../orcha/reason');
-  const r = await reason({ prompt, signal: opts.signal, requestId: opts.requestId, label: 'relay-reconcile', priority: opts.priority });
+  const r = await reason({ prompt, signal: opts.signal, requestId: opts.requestId, label: 'relay-reconcile', priority: opts.priority, stagger: opts.background === true });
   const decision = r.ok ? _normalizeDecision(brief, r.data, cfg) : _fallbackDecision(brief, cfg);
   // Attach the keys the apply layer needs to post into the right Relay WR.
   decision._serviceUrl = brief._serviceUrl;

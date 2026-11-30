@@ -129,7 +129,7 @@ describe('schedule: targets', () => {
     const e = env([down('A')]);
     const ctx = {}; const pushData = () => {};
     await runner.schedule({ ctx, pushData }, e.deps);
-    expect(e.calls[0].opts).toEqual({ cfg: e.cfg, priority: 'low' });
+    expect(e.calls[0].opts).toEqual({ cfg: e.cfg, priority: 'low', background: true });
     expect(e.apply.applyReconcile).not.toHaveBeenCalled();
     expect(e.canonicalRunner.requestCanonicalPass).toHaveBeenCalledTimes(1);
     expect(e.canonicalRunner.requestCanonicalPass.mock.calls[0][0]).toEqual({ pushData, ctx });
@@ -213,5 +213,14 @@ describe('priority pass-through in relay_reconcile.reconcileUnit', () => {
     await reconcile.reconcileUnit(down('A'), { cfg });
     expect('priority' in spy.mock.calls[1][0]).toBe(true);
     expect(spy.mock.calls[1][0].priority).toBeUndefined();
+  });
+
+  it('only background callers join the startup stagger', async () => {
+    const spy = vi.spyOn(reasonMod, 'reason').mockResolvedValue({ ok: false, error: 'stub' });
+    const cfg = Object.assign({}, reconcile.DEFAULT_CONFIG);
+    await reconcile.reconcileUnit(down('A'), { cfg, background: true });
+    expect(spy.mock.calls[0][0].stagger).toBe(true);
+    await reconcile.reconcileUnit(down('A'), { cfg });
+    expect(spy.mock.calls[1][0].stagger).toBe(false);
   });
 });

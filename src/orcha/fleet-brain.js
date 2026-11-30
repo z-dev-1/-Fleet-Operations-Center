@@ -281,6 +281,10 @@ function connect() {
   const url = _getWsUrl();
   logger.info('Connecting to Orcha at ' + url + '...');
 
+  // A new socket is not ready until its session loads (a retired socket's
+  // close no longer resets this once it has been replaced).
+  _connected = false;
+  _ready     = false;
   try { _ws = _wsFactory(url); }
   catch (e) { logger.warn('WS constructor error: ' + e.message); _scheduleReconnect(); return; }
   // Orcha frames carry no request id, so the socket is the correlation
@@ -302,6 +306,7 @@ function connect() {
 
   _ws.on('error', (err) => {
     clearTimeout(connectTimer);
+    if (sock !== _ws) return; // retired socket: a newer one owns the state
     _failCount++;
     _ensureFn();
     const logFn = _failCount <= 5 ? 'warn' : 'info';
@@ -324,6 +329,7 @@ function connect() {
 
   _ws.on('close', () => {
     clearTimeout(connectTimer);
+    if (sock !== _ws) { logger.info('WS closed (retired socket — ignored)'); return; }
     logger.info('WS closed');
     _connected = false;
     _ready     = false;

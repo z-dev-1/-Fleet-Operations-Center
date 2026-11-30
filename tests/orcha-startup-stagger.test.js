@@ -45,6 +45,7 @@ describe('startup-stagger', () => {
     expect(s.acquire('briefing')).toBeNull();
     expect(s.acquire('chat')).toBeNull();
     expect(s.acquire('unknown')).toBeNull();
+    expect(s.acquire('breakdown_analysis')).toBeNull(); // History tab: interactive, never held
     vi.setSystemTime(1_000_000 + 360000);
     expect(s.active()).toBe(false);
     expect(s.acquire('repair_timeline')).toBeNull();
@@ -67,11 +68,11 @@ describe('startup-stagger', () => {
   it('gated jobs run one at a time in the window', async () => {
     const s = make();
     s.markStart();
-    const a = watch(s.acquire('breakdown_analysis'));
-    const b = watch(s.acquire('repair_timeline'));
-    await vi.advanceTimersByTimeAsync(20000);
+    const a = watch(s.acquire('repair_timeline'));
+    const b = watch(s.acquire('repair_intel_analysis'));
+    await vi.advanceTimersByTimeAsync(45000);
     expect(a.done).toBe(true);
-    await vi.advanceTimersByTimeAsync(40000); // t = 60 s, past repair_timeline's 45 s
+    await vi.advanceTimersByTimeAsync(35000); // t = 80 s, past repair_intel_analysis's 75 s
     expect(b.done).toBe(false);
     a.value();
     a.value(); // idempotent
@@ -84,8 +85,8 @@ describe('startup-stagger', () => {
   it('window end releases every waiter even if a holder never releases', async () => {
     const s = make();
     s.markStart();
-    const a = watch(s.acquire('breakdown_analysis'));
-    const b = watch(s.acquire('repair_timeline'));
+    const a = watch(s.acquire('repair_timeline'));
+    const b = watch(s.acquire('repair_intel_analysis'));
     const c = watch(s.acquire('autopilot'));
     await vi.advanceTimersByTimeAsync(359999);
     expect(a.done).toBe(true);
@@ -100,17 +101,17 @@ describe('startup-stagger', () => {
   it('abort while waiting rejects AbortError and passes the lane on', async () => {
     const s = make();
     s.markStart();
-    const a = watch(s.acquire('breakdown_analysis'));
+    const a = watch(s.acquire('repair_timeline'));
     const ac = new AbortController();
-    const b = watch(s.acquire('repair_timeline', ac.signal));
-    const c = watch(s.acquire('repair_intel_analysis'));
-    await vi.advanceTimersByTimeAsync(20000);
+    const b = watch(s.acquire('repair_intel_analysis', ac.signal));
+    const c = watch(s.acquire('reason:relay-reconcile'));
+    await vi.advanceTimersByTimeAsync(45000);
     expect(a.done).toBe(true);
     ac.abort();
     await vi.advanceTimersByTimeAsync(0);
     expect(b.done).toBe(true);
     expect(b.error && b.error.name).toBe('AbortError');
-    await vi.advanceTimersByTimeAsync(60000); // t = 80 s, past c's 75 s
+    await vi.advanceTimersByTimeAsync(65000); // t = 110 s, past c's 105 s
     expect(c.done).toBe(false); // a still holds the lane
     a.value();
     await vi.advanceTimersByTimeAsync(0);
@@ -147,6 +148,35 @@ describe('startup-stagger relay integration', () => {
     expect(ask).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1000);
     expect(w.value).toBe('');
+  });
+
+  it('breakdown_analysis (History tab) is never held', async () => {
+    const s = make();
+    relay.__test__.setStagger(s);
+    s.markStart();
+    const ask = vi.spyOn(relay, 'ask').mockImplementation(() => new Promise(() => {}));
+    const w = watch(relay.askWithTimeout('q', { source: 'breakdown_analysis', timeoutMs: 1000, timeoutResult: '' }));
+    expect(ask).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(w.value).toBe('');
+  });
+
+  it('user-triggered relay-reconcile (stagger: false) is never held; the background path is', async () => {
+    const s = make();
+    relay.__test__.setStagger(s);
+    s.markStart();
+    const run = vi.fn(() => new Promise(() => {}));
+    const user = watch(relay.runWithTimeout(run, { source: 'reason:relay-reconcile', stagger: false, timeoutMs: 1000, timeoutResult: 'u' }));
+    expect(run).toHaveBeenCalledTimes(1);
+    const bg = watch(relay.runWithTimeout(run, { source: 'reason:relay-reconcile', stagger: true, timeoutMs: 1000, timeoutResult: 'b' }));
+    expect(run).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(user.value).toBe('u');
+    expect(bg.done).toBe(false);
+    await vi.advanceTimersByTimeAsync(104000);
+    expect(run).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(bg.value).toBe('b');
   });
 
   it('without markStart runWithTimeout arms its timer synchronously', async () => {

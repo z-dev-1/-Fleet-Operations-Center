@@ -1116,11 +1116,12 @@ function _participant(entry, key, opts, gw, isLeader) {
 // During the startup window (startup-stagger.markStart) gated background
 // sources wait for their slot BEFORE the timeout timer starts; otherwise
 // acquire() returns null and this runs immediately, exactly as before.
+// o.stagger === false (a user-triggered call on a gated source) is never held.
 let _stagger = require('./startup-stagger');
 function runWithTimeout(run, o) {
   o = o || {};
   if (!_validTimeout(o.timeoutMs)) return Promise.reject(new TypeError('askWithTimeout: timeoutMs must be a positive number'));
-  const g = _stagger.acquire(_normSource(o.source), _isSignal(o.signal) ? o.signal : undefined);
+  const g = o.stagger === false ? null : _stagger.acquire(_normSource(o.source), _isSignal(o.signal) ? o.signal : undefined);
   if (!g) return _runWithTimeoutNow(run, o);
   return g.then((release) => {
     const p = _runWithTimeoutNow(run, o);

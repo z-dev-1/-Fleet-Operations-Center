@@ -15,7 +15,8 @@
  *   - Otherwise start ONE hidden, detached `orcha-agent.exe --no-auth --port N`
  *     (the same command Orcha's own daemon uses), at most once per cooldown.
  *   - Hung: if Orcha processes are alive but the port has not answered for
- *     hungAfterMs (default 5 min), kill ONLY Orcha.exe, orcha-agent.exe,
+ *     hungAfterMs (default 5 min) across checks no more than 4 min apart
+ *     (a longer gap means Orcha answered in between: clock restarts), kill ONLY Orcha.exe, orcha-agent.exe,
  *     orcha-daemon.exe, orcha-web-daemon.exe by exact image name (no /T),
  *     confirm none remain, then relaunch via orcha-launch.cmd (fallback: the
  *     agent spawn above). At most one restart per restartCooldownMs (10 min).
@@ -37,6 +38,10 @@ const PORT_PROBE_MS     = 1500;
 const PROC_RE           = /^(orcha-agent|orcha-daemon|orcha-web-daemon|orcha)\.exe$/i;
 const HUNG_AFTER_MS       = 5 * 60 * 1000;   // port unanswered this long with procs alive → hung
 const RESTART_COOLDOWN_MS = 10 * 60 * 1000;  // max one hung restart per 10 min
+// While Orcha is down, callers check at most ~2 min apart (fleet-brain probe
+// cap 120 s, 60 s throttle). A longer gap between unanswered observations
+// means Orcha answered in between (fleet-brain connected), so the clock restarts.
+const UNANSWERED_GAP_MS   = 4 * 60 * 1000;
 const KILL_POLLS          = 5;
 const KILL_POLL_MS        = 2000;
 const ORCHA_IMAGE_NAMES   = Object.freeze(['Orcha.exe', 'orcha-agent.exe', 'orcha-daemon.exe', 'orcha-web-daemon.exe']);
@@ -46,6 +51,7 @@ let _lastCheck = 0;
 let _lastSpawn = 0;
 let _checking  = null;
 let _unansweredSince = null; // first time the port was seen closed while Orcha procs were alive
+let _lastUnansweredAt = null; // latest such observation
 let _lastRestart     = null;
 
 /** taskkill args: exact image names only, force, NO /T (children with other names are never touched). */
@@ -112,12 +118,13 @@ function _orchaProcs() {
 }
 
 async function _check(port, deps, cfg) {
-  if (await deps.portOpen(port)) { _unansweredSince = null; return 'running'; }
+  if (await deps.portOpen(port)) { _unansweredSince = null; _lastUnansweredAt = null; return 'running'; }
   const procs = await deps.orchaProcs();
   if (procs === null) return 'unknown-procs';
   const now = deps.now();
   if (procs.length) {
-    if (_unansweredSince === null) _unansweredSince = now;
+    if (_unansweredSince === null || _lastUnansweredAt === null || now - _lastUnansweredAt > UNANSWERED_GAP_MS) _unansweredSince = now;
+    _lastUnansweredAt = now;
     const waited = now - _unansweredSince;
     const secs = Math.round(waited / 1000);
     if (!(cfg.hungAfterMs > 0) || waited < cfg.hungAfterMs) {
@@ -131,6 +138,7 @@ async function _check(port, deps, cfg) {
     return _restartHung(port, deps, procs, secs, now);
   }
   _unansweredSince = null;
+  _lastUnansweredAt = null;
   if (_lastSpawn && now - _lastSpawn < SPAWN_COOLDOWN_MS) return 'cooldown';
   return _spawnAgent(port, deps);
 }
@@ -151,6 +159,7 @@ async function _restartHung(port, deps, procs, secs, now) {
     return 'kill-failed';
   }
   _unansweredSince = null;
+  _lastUnansweredAt = null;
   const launcher = deps.findLauncher();
   if (launcher) {
     try {
@@ -217,6 +226,6 @@ function _cfgMs(optVal, envVal, def) {
   return def;
 }
 
-function _resetForTests() { _lastCheck = 0; _lastSpawn = 0; _checking = null; _unansweredSince = null; _lastRestart = null; }
+function _resetForTests() { _lastCheck = 0; _lastSpawn = 0; _checking = null; _unansweredSince = null; _lastUnansweredAt = null; _lastRestart = null; }
 
 module.exports = { ensureRunning, findAgentExe, ORCHA_IMAGE_NAMES, _killArgs, _resetForTests };

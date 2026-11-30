@@ -274,4 +274,36 @@ describe('fleet-brain: reconnect after give-up', () => {
     s2.msg({ type: 'message_complete' });
     expect(await q).toBe('fresh');
   });
+
+  it("a retired socket's late close/error does not orphan the newer socket", async () => {
+    mode = 'manual';
+    fleetBrain.init();
+    const s1 = sockets[0];
+    s1.open();
+    s1.msg({ type: 'connected' });
+    s1.msg({ type: 'session_loaded', session_id: 'ct_saved_session' });
+    const ac = new AbortController();
+    const a = fleetBrain.ask('A', { requestId: 'A', signal: ac.signal, detachActiveOnAbort: true });
+    a.catch(() => {});
+    expect(sentPrompts(s1)).toEqual(['A']);
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(T.constants.DETACH_GRACE_MS);
+    expect(s1.terminate).toHaveBeenCalledTimes(1);
+    // ask() lands before the retired socket's close event: a new socket opens.
+    const b = fleetBrain.ask('B', { requestId: 'B' });
+    expect(factory).toHaveBeenCalledTimes(2);
+    const s2 = sockets[1];
+    s1.emit('error', new Error('late'));
+    s1.emit('close');
+    expect(fleetBrain.getStatus().wsState).toBe(WebSocket.CONNECTING);
+    s2.open();
+    s2.msg({ type: 'connected' });
+    s2.msg({ type: 'session_loaded', session_id: 'ct_saved_session' });
+    expect(sentPrompts(s2)).toEqual(['B']);
+    s2.msg({ type: 'text_delta', delta: 'b' });
+    s2.msg({ type: 'message_complete' });
+    expect(await b).toBe('b');
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(factory).toHaveBeenCalledTimes(2);
+  });
 });

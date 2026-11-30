@@ -17,8 +17,10 @@
 let logger; try { logger = require('../utils/logger')('startup-stagger'); } catch (_) { logger = { info() {}, warn() {}, error() {} }; }
 
 const WINDOW_MS = 6 * 60 * 1000;
+// Background sources only. breakdown_analysis is NOT listed: it runs when the
+// user opens a unit's History tab. reason:relay-reconcile is held only for the
+// sync / runner path (relay.runWithTimeout skips the gate when o.stagger === false).
 const DEFAULT_SCHEDULE = Object.freeze({
-  breakdown_analysis: 20000,
   repair_timeline: 45000,
   repair_intel_analysis: 75000,
   'reason:relay-reconcile': 105000,
