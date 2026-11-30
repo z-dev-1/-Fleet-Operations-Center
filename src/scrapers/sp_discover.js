@@ -145,7 +145,10 @@ async function discoverSheets(win, filePath) {
   // For each sheet, try to detect header row
   const sheetDetails = [];
   for (const sheet of sheets) {
-    const headerRow = detectHeaderRow(buf, sheet.sheetId);
+    // Read the tab's REAL worksheet file (from workbook.xml.rels), not "sheet<sheetId>.xml":
+    // sheetId and the file number drift apart once tabs are added/deleted/reordered, which made
+    // Load sheets read another tab's header (AUVTE / UNNE).
+    const headerRow = detectHeaderRow(buf, sheet.xmlFile || ('sheet' + sheet.sheetId));
     sheetDetails.push({ name: sheet.name, sheetId: sheet.sheetId, xmlFile: sheet.xmlFile, headerRow });
   }
 
@@ -163,30 +166,31 @@ function parseXlsxSheets(buf) {
   const xml = wbEntry.data.toString('utf8');
   const sheets = [];
   
-  // Parse sheet elements
-  const regex = /<sheet\s+name="([^"]+)"[^>]*sheetId="(\d+)"[^>]*r:id="([^"]+)"/g;
+  // Parse sheet elements. Attributes are read independently of their ORDER: files saved by
+  // Excel for the web / SharePoint don't always write name → sheetId → r:id in that order, and
+  // the old order-dependent regex then silently fell back to tab POSITION for the file mapping.
+  const attr = (tag, name) => { const mm = tag.match(new RegExp('\\b' + name + '="([^"]*)"')); return mm ? mm[1] : ''; };
+  const unesc = (s) => String(s).replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
   let m;
-  while ((m = regex.exec(xml)) !== null) {
-    sheets.push({ name: m[1], sheetId: m[2], rId: m[3] });
-  }
-  
-  if (!sheets.length) {
-    const simpleRegex = /<sheet[^>]+name="([^"]+)"/g;
-    let idx = 1;
-    while ((m = simpleRegex.exec(xml)) !== null) {
-      sheets.push({ name: m[1], sheetId: String(idx), rId: 'rId' + idx });
-      idx++;
-    }
+  const sheetTagRe = /<sheet\b[^>]*\/?>/g;
+  let pos = 0;
+  while ((m = sheetTagRe.exec(xml)) !== null) {
+    const tag = m[0];
+    pos++;
+    const name = attr(tag, 'name');
+    if (!name) continue;
+    sheets.push({ name: unesc(name), sheetId: attr(tag, 'sheetId') || String(pos), rId: attr(tag, 'r:id') || ('rId' + pos) });
   }
 
-  // Parse relationships to map rId → actual XML filename
+  // Parse relationships to map rId → actual XML filename (attribute order independent).
   const relsEntry = entries.find(e => e.name === 'xl/_rels/workbook.xml.rels');
   const relsMap = {};
   if (relsEntry) {
     const relsXml = relsEntry.data.toString('utf8');
-    const relRegex = /<Relationship\s+Id="([^"]+)"[^>]*Target="([^"]+)"/g;
-    while ((m = relRegex.exec(relsXml)) !== null) {
-      relsMap[m[1]] = m[2]; // e.g. rId1 → worksheets/sheet1.xml
+    const relTagRe = /<Relationship\b[^>]*\/?>/g;
+    while ((m = relTagRe.exec(relsXml)) !== null) {
+      const id = attr(m[0], 'Id'); const target = attr(m[0], 'Target');
+      if (id && target) relsMap[id] = target; // e.g. rId1 → worksheets/sheet1.xml
     }
   }
 
@@ -209,7 +213,9 @@ function parseXlsxSheets(buf) {
 /**
  * Detect header row by scanning shared strings for known keywords
  */
-function detectHeaderRow(buf, sheetId) {
+function detectHeaderRow(buf, sheetRef) {
+  // sheetRef: the worksheet file stem ("sheet3") — or a bare number for old callers.
+  const sheetId = /^\d+$/.test(String(sheetRef)) ? String(sheetRef) : String(sheetRef || '').replace(/^sheet/i, '');
   try {
     const entries = unzipEntries(buf);
 
@@ -265,7 +271,9 @@ function detectHeaderRow(buf, sheetId) {
       return out;
     }
 
-    const rowRegex = /<row\s+r="(\d+)"[^>]*>([\s\S]*?)<\/row>/g;
+    // r="" may not be the first attribute (e.g. <row spans="1:14" r="16" …>); the old
+    // `<row\s+r=` pattern skipped such rows entirely.
+    const rowRegex = /<row\b[^>]*\br="(\d+)"[^>]*>([\s\S]*?)<\/row>/g;
     let bestRow = -1, bestScore = 0, bestDistinct = 0;
     let m;
     while ((m = rowRegex.exec(sheetXml)) !== null) {
@@ -573,4 +581,4 @@ function _colCmp(a, b) {
   return a < b ? -1 : (a > b ? 1 : 0);
 }
 
-module.exports = { extractFilePath, discoverSheets, findFileOnSite, dumpSheetGrid, readXlsxGrid };
+module.exports = { extractFilePath, discoverSheets, findFileOnSite, dumpSheetGrid, readXlsxGrid, _parseXlsxSheets: parseXlsxSheets, _detectHeaderRow: detectHeaderRow };
