@@ -69,11 +69,11 @@ const EQUIPMENT_PAUSES = new Set(['not_power_unit', 'type_unverified']);
 const DTNA_USABLE = new Set(['connected', 'pulling']);
 // Off-site follow-up pass (design §B12.3).
 const FU_DOC_KEYS = Object.freeze(['fleetData', 'canonicalState', 'decisivCaseCache', 'dtnaCaseCache']);
-const FU_DEALER_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'proposalText', 'dealerQuestion']);
-const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay']);
+const FU_DEALER_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'proposalText', 'dealerQuestion', 'arrivalDealerNote']);
+const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'proposalText']);
 // Outside business hours no new pending row is created for these (shadow rows still are).
-const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'proposalText']);
+const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'proposalText', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
 
 function _fuStr(v) { return typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : ''); }
 // Same key as offsite-followup.evaluate: workRequestId + ':' + the reply-ref estimate id (or 'none').

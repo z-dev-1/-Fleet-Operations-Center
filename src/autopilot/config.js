@@ -111,10 +111,10 @@ const DEFAULTS = Object.freeze({
 });
 
 // Off-site follow-up loop (off-site follow-up design §B15). Not part of cfgFp.
-const FU_ACTIONS = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'completeFlag', 'proposalText', 'dtnaUpdateRequest']);
+const FU_ACTIONS = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
 const FU_MODES = Object.freeze(['off', 'shadow', 'approval', 'auto']);
 // `auto` is refused for these actions in main (patch -> LOCKED_V2; stored -> approval + warning).
-const AUTO_LOCKED = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest']);
+const AUTO_LOCKED = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
 const FU_SCOPES = Object.freeze(['offsite', 'all']);
 const FU_INT_FIELDS = Object.freeze({
   staleHours: { min: 1, max: 168 },
@@ -146,6 +146,8 @@ const FU_DEFAULTS = Object.freeze({
     completeFlag: Object.freeze({ mode: 'approval' }),
     proposalText: Object.freeze({ mode: 'approval' }),
     dtnaUpdateRequest: Object.freeze({ mode: 'approval' }),
+    arrivalOffsiteUpdate: Object.freeze({ mode: 'shadow' }),
+    arrivalDealerNote: Object.freeze({ mode: 'shadow' }),
   }),
   scope: 'offsite',
   staleHours: 24,

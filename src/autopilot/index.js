@@ -32,8 +32,8 @@ try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = {
 // Off-site follow-up facade (design §B12.4, §B13, §B19).
 const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
 const FU_DISMISS_PREFIX = 'dismiss-followup:';
-const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest']);
-const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay']);
+const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
 const FU_JUDGE_SPACING_MS = 10 * 60000;
 const FU_DM_MAX_ATTEMPTS = 5;

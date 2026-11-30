@@ -378,17 +378,32 @@ function _head(f) {
 }
 function _slot(slots, k) { return _isObj(slots) ? _s(slots[k]).trim() : ''; }
 
-function renderOffsiteUpdate(facts, slots) {
+// Repair timeline §16: the arrival fact line ('UNIT ARRIVED 11/29 2:10 PM PER GPS'), or null.
+// Twin of renderer relay-actions.js arrivalLine (tests/followup-template-parity.test.js).
+const ARRIVAL_TITLE = 'UNIT ARRIVED';
+function arrivalLine(arrivedAt) {
+  if (typeof arrivedAt !== 'number' || !Number.isFinite(arrivedAt)) return null;
+  const d = new Date(arrivedAt);
+  const h = d.getHours();
+  return ARRIVAL_TITLE + ' ' + _fuMd(arrivedAt) + ' ' + (h % 12 || 12) + ':' + _pad(d.getMinutes())
+    + (h < 12 ? ' AM' : ' PM') + ' PER GPS';
+}
+
+// opts.followUp.arrivedAt (an arrival Offsite Update) adds the arrival line after the first line.
+function renderOffsiteUpdate(facts, slots, opts) {
   const f = facts || {};
+  const fu = _isObj(opts) && _isObj(opts.followUp) ? opts.followUp : null;
+  const arrived = fu ? arrivalLine(fu.arrivedAt) : null;
   return _out([
     'OFFSITE - ' + _head(f) + ' - EST ' + fill(f.estStatus, 'est status') + ' AS OF '
       + fill(formatAsOf(f.estAsOf !== undefined ? f.estAsOf : f.lastStatusAt), 'as of'),
+  ].concat(arrived ? [arrived] : [], [
     // RO# is the Vendor WO (offsite estimate id, else the RG vendorWorkOrderId).
     'RO#: ' + fill(f.roNumber, 'RO#') + ' | RO link: ' + fill(f.roLink, 'link'),
     'NOTES: ' + fill(_slot(slots, 'notes'), 'notes'),
     'NEXT: ' + fill(_slot(slots, 'next'), 'next step + ETA') + ' | ETR: ' + (_etrText(f.etr) || 'N/A'),
     'DOWNTIME: ' + fill(formatDowntime(f.downtimeMs), 'downtime'),
-  ]);
+  ]));
 }
 
 // ── off-site follow-up templates (renderUpdateRequest opts.followUp) ─────────
@@ -500,7 +515,7 @@ function _renderFollowUp(facts, slots, fu, contacts) {
   const detail = f.stageSource === 'relay' ? '' : _fuCleanSlot(f.stageDetail, contacts);
   const status = id === 'CONFIRMATION_NEEDED' ? ''
     : (_fuCleanSlot(s.lastStatus, contacts).slice(0, 80) || detail || _fuStr(f.stageLabel));
-  const head = [TITLES[id], _fuStr(f.dealerName), _fuStr(f.unit), _fuStr(f.component)].filter(Boolean).join(' - ');
+  const head = [fu.arrival === true ? ARRIVAL_TITLE : TITLES[id], _fuStr(f.dealerName), _fuStr(f.unit), _fuStr(f.component)].filter(Boolean).join(' - ');
   const rep = _fuPlain(fu.repeat) ? fu.repeat : null;
   const repeat = repeatOn && rep && Number(rep.n) >= 2 && _fuMd(rep.lastAskedAt)
     ? (Number(rep.n) >= 4 ? '4TH+' : (Number(rep.n) === 3 ? '3RD' : '2ND')) + ' REQUEST - LAST ASKED ' + _fuMd(rep.lastAskedAt) : null;
@@ -794,5 +809,5 @@ module.exports = {
   collectFacts, freshnessOf, guardSlot,
   renderOffsiteUpdate, renderUpdateRequest, renderHveEstSubmitted, renderEscalationReason,
   buildActionPrompt, draftAction, _setDepsForTest,
-  TITLES, FU_TEMPLATE_IDS, formatDays,
+  TITLES, FU_TEMPLATE_IDS, formatDays, ARRIVAL_TITLE, arrivalLine,
 };

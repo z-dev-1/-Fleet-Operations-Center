@@ -18,7 +18,7 @@ describe('defaults (§B15)', () => {
       actions: {
         offsiteUpdate: { mode: 'approval' }, updateRequest: { mode: 'approval' }, updateRequestRelay: { mode: 'off' },
         dealerQuestion: { mode: 'auto' }, completeFlag: { mode: 'approval' }, proposalText: { mode: 'approval' },
-        dtnaUpdateRequest: { mode: 'approval' },
+        dtnaUpdateRequest: { mode: 'approval' }, arrivalOffsiteUpdate: { mode: 'shadow' }, arrivalDealerNote: { mode: 'shadow' },
       },
       scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, aiDailyMax: 60, preEtrBusinessDays: 1,
       businessDays: true, commitmentGraceHours: 3, aiCommitmentFallback: true, aiCommitmentMinConfidence: 0.7, aiJudgment: true,
@@ -27,7 +27,20 @@ describe('defaults (§B15)', () => {
       businessHours: { enabled: false, start: 7, end: 18, days: [1, 2, 3, 4, 5] }, pruneDays: 30,
     });
     expect(cfg.warnings).toEqual([]);
-    expect(C.AUTO_LOCKED).toEqual(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest']);
+    expect(C.AUTO_LOCKED).toEqual(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest',
+      'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  });
+
+  it('repair timeline §16 (D11): the arrival actions default to shadow and auto is locked (stored -> approval + warning)', () => {
+    const cfg = resolve({ actions: { arrivalOffsiteUpdate: { mode: 'auto' }, arrivalDealerNote: { mode: 'auto' } } });
+    expect(cfg.followUp.actions.arrivalOffsiteUpdate.mode).toBe('approval');
+    expect(cfg.followUp.actions.arrivalDealerNote.mode).toBe('approval');
+    expect(cfg.warnings).toEqual(['followup-auto-locked:arrivalOffsiteUpdate', 'followup-auto-locked:arrivalDealerNote']);
+    expect(resolve().followUp.actions.arrivalOffsiteUpdate).toEqual({ mode: 'shadow' });
+    for (const a of ['arrivalOffsiteUpdate', 'arrivalDealerNote']) {
+      expect(C.saveAutopilotPatch({ followUp: { actions: { [a]: { mode: 'auto' } } } }, { store: F.settingsStore({}), env: {} }))
+        .toEqual({ ok: false, code: 'LOCKED_V2', key: 'followUp.actions.' + a + '.mode' });
+    }
   });
 });
 

@@ -366,6 +366,43 @@ function evaluate(input) {
     return [spec];
   };
 
+  // Repair timeline §16 (D11, D30, MF-11): arrival items, staged every pass while the GPS arrival
+  // (row.rtLocation.arrivedAt, in this episode) has no post of ours after it on that channel.
+  // They add items only; no gate or decision changes. No dealer note on a DTNA or proposal unit.
+  const arrivalItems = () => {
+    if (!pred.offsite) return [];
+    const loc = _isObj(row.rtLocation) ? row.rtLocation : null;
+    const arrivedAt = loc ? _ms(loc.arrivedAt) : null;
+    if (arrivedAt == null || arrivedAt < ep.startMs) return [];
+    const arrivedYmd = T.localYmd(arrivedAt);
+    const sent = ledger.filter((l) => _isObj(l) && l.status === 'sent' && Number.isFinite(l.at));
+    // Relay thread rows can carry a synthetic noon time, so they count only from the next local day.
+    const relayAfter = sent.some((l) => l.channel === 'relay'
+      && (l.source === 'thread' ? T.localYmd(l.at) > arrivedYmd : l.at > arrivedAt));
+    const dealerAfter = sent.some((l) => (l.channel === 'decisiv' || l.channel === 'dtna') && l.at > arrivedAt);
+    const aFacts = Object.assign({}, facts, { arrivedAt });
+    const fp = (action) => L.sha1(episodeKey + '|' + action + '|' + arrivedAt);
+    const why = ['unit arrived at the dealer ' + _md(arrivedAt)];
+    const out = [];
+    if (!relayAfter) {
+      out.push({
+        action: 'arrivalOffsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts: aFacts, internal,
+        norm: L.normalizeFacts(resolver, facts), ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
+        why, fingerprint: fp('arrivalOffsiteUpdate'),
+      });
+    }
+    if (!dealerAfter && ref) {
+      out.push({
+        action: 'arrivalDealerNote', template: 'STATUS_CHECK',
+        asks: [{ key: 'CURRENT_STATUS', text: 'CONFIRM CHECK-IN' }, { key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }], confirmAsks: [],
+        facts: aFacts, internal, ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
+        why, fingerprint: fp('arrivalDealerNote'),
+      });
+    }
+    return out;
+  };
+  const relayAndArrival = () => offsiteUpdate().concat(arrivalItems());
+
   // G3b (off-site only)
   if (pred.offsite) {
     const q = _questionTrigger(row, cu, dc, episode, now, dtnaMsgs);
@@ -383,12 +420,12 @@ function evaluate(input) {
   }
 
   // G3
-  if (approval.state === 'pending') return done({ gate: GATES.WE_OWE_APPROVAL, items: offsiteUpdate() });
+  if (approval.state === 'pending') return done({ gate: GATES.WE_OWE_APPROVAL, items: relayAndArrival() });
 
   // Repair timeline §11.2: a unit still waiting on its tow to the dealer is watched, never flagged complete.
   const credibleCompletion = resolver.fields.stage.value === 'ready';
   if (pred.offsite && !credibleCompletion && CE.towPending({ row, dcEntry: _isObj(x.decisivCase) && x.decisivCase.ok !== false ? x.decisivCase : null, notes: L.parseNotes(row), now }).pending) {
-    return done({ decision: 'watch', gate: GATES.AWAITING_TOW, watch: { reason: 'awaiting tow to dealer' }, items: offsiteUpdate() });
+    return done({ decision: 'watch', gate: GATES.AWAITING_TOW, watch: { reason: 'awaiting tow to dealer' }, items: relayAndArrival() });
   }
 
   // G4 / G4b (off-site only)
@@ -404,12 +441,12 @@ function evaluate(input) {
         repeat: null, commitment: null, escalate: false, escalateReason: null, why: ['repair complete'],
       };
       spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
-      return done({ decision: 'flag', items: [spec].concat(offsiteUpdate()), gate: GATES.REPAIR_COMPLETE });
+      return done({ decision: 'flag', items: [spec].concat(relayAndArrival()), gate: GATES.REPAIR_COMPLETE });
     }
-    if (_recordReady(x.caseReasons)) return done({ gate: GATES.RECORD_READY_UNVERIFIED, items: offsiteUpdate() });
+    if (_recordReady(x.caseReasons)) return done({ gate: GATES.RECORD_READY_UNVERIFIED, items: relayAndArrival() });
   }
 
-  const relayItems = offsiteUpdate();
+  const relayItems = relayAndArrival();
   let gate = null;
   let gateDetail = null;
   if (!pred.offsite) gate = GATES.NOT_OFFSITE;

@@ -84,4 +84,29 @@ describe('main vs renderer follow-up branch', () => {
       expect(fn('UPDATE_REQUEST', FIXTURES[16][0], { asks }).split('\n')[1]).toBe('LAST STATUS: REPAIR');
     }
   });
+  it('repair timeline §16: both twins title an arrival dealer note UNIT ARRIVED and print the same arrival line', () => {
+    const asks = [A('CURRENT_STATUS', 'CONFIRM CHECK-IN'), A('DIAGNOSIS', 'DIAGNOSIS ETA')];
+    for (const [i, [facts, slots]] of FIXTURES.entries()) {
+      const opts = { asks, refMode: 'dealer', arrival: true };
+      const main = RAD.renderUpdateRequest(facts, slots, { followUp: Object.assign({ templateId: 'STATUS_CHECK' }, opts) }).text;
+      expect(ra.renderFollowUpText('STATUS_CHECK', facts, slots, opts), 'fixture ' + i).toBe(main);
+      expect(main.split('\n')[0].startsWith('UNIT ARRIVED'), 'fixture ' + i).toBe(true);
+      const plain = RAD.renderUpdateRequest(facts, slots, { followUp: { templateId: 'STATUS_CHECK', asks, refMode: 'dealer' } }).text;
+      expect(main.split('\n').slice(1)).toEqual(plain.split('\n').slice(1));
+      expect(plain.split('\n')[0].startsWith('STATUS CHECK')).toBe(true);
+    }
+    expect(RAD.ARRIVAL_TITLE).toBe(ra.ARRIVAL_TITLE);
+    for (const t of [new Date(2026, 10, 27, 14, 5).getTime(), new Date(2026, 10, 27, 0, 7).getTime(), new Date(2026, 10, 27, 12, 0).getTime()]) {
+      expect(ra.arrivalLine(t)).toBe(RAD.arrivalLine(t));
+    }
+    expect(RAD.arrivalLine(new Date(2026, 10, 27, 14, 5).getTime())).toBe('UNIT ARRIVED 11/27 2:05 PM PER GPS');
+    expect(RAD.arrivalLine(new Date(2026, 10, 27, 0, 7).getTime())).toBe('UNIT ARRIVED 11/27 12:07 AM PER GPS');
+    expect(RAD.arrivalLine(null)).toBe(null);
+    const f = { unit: 'U100', vendor: 'Example Truck Center', component: 'Engine', estStatus: 'APPROVED', lastStatusAt: new Date(2026, 10, 27, 9).getTime(), etr: '2026-12-01', downtimeMs: 3 * 86400e3 };
+    const legacy = RAD.renderOffsiteUpdate(f, { notes: 'IN REPAIR', next: 'ROAD TEST' }).text;
+    const withArr = RAD.renderOffsiteUpdate(f, { notes: 'IN REPAIR', next: 'ROAD TEST' }, { followUp: { arrivedAt: new Date(2026, 10, 27, 14, 5).getTime() } }).text;
+    expect(withArr).toBe(ra.withArrivalLine(legacy, new Date(2026, 10, 27, 14, 5).getTime()));
+    expect(withArr.split('\n')[1]).toBe('UNIT ARRIVED 11/27 2:05 PM PER GPS');
+    expect(ra.withArrivalLine(legacy, null)).toBe(legacy);
+  });
 });

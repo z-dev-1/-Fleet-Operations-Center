@@ -697,8 +697,11 @@ export const FU_ACTION_LABELS = Object.freeze({
   completeFlag: 'Repair complete',
   proposalText: 'Proposal text',
   dtnaUpdateRequest: 'Dealer request (Post to DTNA)',
+  arrivalOffsiteUpdate: 'Arrival update (Relay comment)',
+  arrivalDealerNote: 'Arrival note (Decisiv reply)',
 });
-const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest']);
+const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
+  'arrivalOffsiteUpdate', 'arrivalDealerNote']);
 const FU_STATUS_ORDER = Object.freeze({ pending: 0, shadow: 1, watching: 2 });
 
 function _md(v) {
@@ -731,17 +734,17 @@ export function followUpItems(list) {
     const ai = r.judge_decision ? 'AI: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') : '';
     return {
       id: _str(r.followup_id), unit: _str(r.unit_id), caseId: _str(r.case_id), action, template: _str(r.template), status,
-      title: (FU_ACTION_LABELS[action] || action) + (r.template && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG)$/.test(r.template)
+      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG)$/.test(r.template)
         ? ' — ' + _str(r.template).replace(/_/g, ' ') : ''),
       why, ai,
       shadow: status === 'shadow',
       label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
-      preview: action === 'updateRequest' ? 'dealer' : (action === 'updateRequestRelay' ? 'relay'
+      preview: action === 'updateRequest' || action === 'arrivalDealerNote' ? 'dealer' : (action === 'updateRequestRelay' ? 'relay'
         : (action === 'proposalText' ? 'proposal' : (action === 'dtnaUpdateRequest' ? 'dtna' : null))),
       buttons: {
-        decisiv: pending && action === 'updateRequest',
+        decisiv: pending && (action === 'updateRequest' || action === 'arrivalDealerNote'),
         dtna: pending && action === 'dtnaUpdateRequest',
-        relay: pending && (action === 'offsiteUpdate' || action === 'updateRequestRelay'),
+        relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay'),
         dismiss: pending && FU_DISMISSABLE.includes(action),
       },
       item: r,
@@ -793,7 +796,8 @@ export function followUpModesText(status) {
 // ── Part C: the Fleet Autopilot board (header, KPI tiles, tabs, cards, ⚙ drawer) ──
 
 export const TABS = Object.freeze([['needs', 'Needs You'], ['staged', 'Staged'], ['watching', 'Watching'], ['activity', 'Activity']]);
-export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText']);
+export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText',
+  'arrivalOffsiteUpdate', 'arrivalDealerNote']);
 export const CARD_KINDS = Object.freeze({
   dealerQuestion: { key: 'question', tag: '❓ Dealer asked us' },
   updateRequest: { key: 'update', tag: '📨 Update request' },
@@ -802,6 +806,8 @@ export const CARD_KINDS = Object.freeze({
   completeFlag: { key: 'release', tag: '✅ Release/Pickup' },
   offsiteUpdate: { key: 'relay', tag: '📝 Relay update' },
   proposalText: { key: 'proposal', tag: '📋 Proposal' },
+  arrivalOffsiteUpdate: { key: 'relay', tag: '📍 Arrival update' },
+  arrivalDealerNote: { key: 'update', tag: '📍 Arrival note' },
 });
 export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
 export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
@@ -1082,6 +1088,7 @@ export function recipientLabel(action, r, cfg) {
   }
   return ({
     dtnaUpdateRequest: 'Dealer (DTNA case)', updateRequestRelay: 'Relay WR comment', offsiteUpdate: 'Relay WR comment',
+    arrivalOffsiteUpdate: 'Relay WR comment', arrivalDealerNote: 'Dealer (Decisiv thread)',
     dealerQuestion: 'You (Just Me DM)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no send path)',
   })[action] || '';
 }
@@ -1132,6 +1139,14 @@ export function offsiteSummaryText(f) {
   return lines.join('\n');
 }
 
+/** arrivalFactLine(ms) -> 'UNIT ARRIVED 11/29 2:10 PM PER GPS' or '' (same text as relay-actions.js arrivalLine). */
+export function arrivalFactLine(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  const h = d.getHours();
+  return 'UNIT ARRIVED ' + _md(ms) + ' ' + (h % 12 || 12) + ':' + _pad2(d.getMinutes()) + (h < 12 ? ' AM' : ' PM') + ' PER GPS';
+}
+
 function _detailRows(r, g) {
   const rows = [];
   const v = (x) => (x == null || x === '' ? '—' : (typeof x === 'object' ? JSON.stringify(x) : String(x)));
@@ -1180,7 +1195,11 @@ export function cardModel(row, gate, opts) {
   if (action === 'proposalText') textLabel = 'Proposal text (copy it into the portal or a call)';
   else if (action === 'completeFlag') { text = completeFlagText(r); textLabel = 'Flag'; }
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
-  else if (action === 'offsiteUpdate') { text = offsiteSummaryText(f); textLabel = 'Drafted when you open the Relay comment · facts it records'; }
+  else if (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate') {
+    const arrived = action === 'arrivalOffsiteUpdate' ? arrivalFactLine(f.arrivedAt) : '';
+    text = offsiteSummaryText(f) + (arrived ? '\n' + arrived : '');
+    textLabel = 'Drafted when you open the Relay comment · facts it records';
+  }
 
   const why = [];
   const add = (s) => { if (s && !why.includes(s)) why.push(s); };

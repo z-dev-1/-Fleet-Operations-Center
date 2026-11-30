@@ -275,6 +275,30 @@ describe('Vendor follow-up logic (§B13)', () => {
     expect(L.FOLLOW_UP_BLOCK_TITLE).toBe('Vendor follow-up (requires approval — not executed by Autopilot)');
   });
 
+  it('repair timeline §16 / MF-3: arrival items have labels, buttons, preview, Staged tab, card kinds and recipients', () => {
+    const ARR = new Date(2026, 10, 27, 14, 5).getTime();
+    const [ro, dn] = L.followUpItems([
+      FU({ followup_id: 'r', action: 'arrivalOffsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], facts: { arrivedAt: ARR, stageLabel: 'IN REPAIR' } }),
+      FU({ followup_id: 'n', action: 'arrivalDealerNote', template: 'STATUS_CHECK', facts: { arrivedAt: ARR } }),
+    ]);
+    expect(ro).toMatchObject({ title: 'Arrival update (Relay comment)', preview: null, buttons: { decisiv: false, dtna: false, relay: true, dismiss: true } });
+    expect(dn).toMatchObject({ title: 'Arrival note (Decisiv reply)', preview: 'dealer', buttons: { decisiv: true, dtna: false, relay: false, dismiss: true } });
+    expect(L.followUpItems([FU({ action: 'arrivalOffsiteUpdate', status: 'shadow' })])[0].buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false });
+    expect(L.STAGED_ACTIONS).toEqual(expect.arrayContaining(['arrivalOffsiteUpdate', 'arrivalDealerNote']));
+    expect(L.CARD_KINDS.arrivalOffsiteUpdate.key).toBe('relay');
+    expect(L.CARD_KINDS.arrivalDealerNote.key).toBe('update');
+    expect(L.recipientLabel('arrivalOffsiteUpdate', {})).toBe('Relay WR comment');
+    expect(L.recipientLabel('arrivalDealerNote', {})).toBe('Dealer (Decisiv thread)');
+    expect(L.arrivalFactLine(ARR)).toBe('UNIT ARRIVED 11/27 2:05 PM PER GPS');
+    expect(L.arrivalFactLine(null)).toBe('');
+    const card = L.cardModel(ro.item, null, {});
+    expect(card.kind).toEqual(L.CARD_KINDS.arrivalOffsiteUpdate);
+    expect(card.text.split('\n').pop()).toBe('UNIT ARRIVED 11/27 2:05 PM PER GPS');
+    expect(card.text.startsWith(L.offsiteSummaryText(ro.item.facts))).toBe(true);
+    expect(L.cardModel(dn.item, null, {})).toMatchObject({ preview: 'dealer', text: '', recipient: 'Dealer (Decisiv thread)' });
+    expect(L.FU_ACTION_LABELS.arrivalOffsiteUpdate).toBe('Arrival update (Relay comment)');
+  });
+
   it('watchLine: commitment wait with weekday, watching with ETR and next check, none without a watch', () => {
     const due = new Date(2026, 11, 3, 20, 0).getTime();   // Thu 12/03
     expect(L.watchLine({ gate: 'COMMITMENT_PENDING', watch: { reason: 'COMMITMENT_PENDING', revisitAt: due } })).toBe('⏳ Waiting: dealer said they would update Thu 12/03');
@@ -433,6 +457,11 @@ describe('the view in a fake DOM', () => {
       FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa1', action: 'updateRequest', template: 'STATUS_CHECK', asks: [{ key: 'ON_TRACK', text: 'CONFIRM REPAIR STILL ON TRACK FOR 12/10 ETR' }] }),
       FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa2', action: 'offsiteUpdate', template: 'OFFSITE_UPDATE' }),
       FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa3', action: 'updateRequestRelay', template: 'UPDATE_REQUEST', status: 'shadow' }),
+      // Repair timeline §16: arrival items (pending, i.e. the user switched them from Shadow to Approval).
+      FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa5', action: 'arrivalOffsiteUpdate', template: 'OFFSITE_UPDATE',
+        facts: { unit: 'B13014', dealerName: 'Example Truck Center', stageLabel: 'Repair', arrivedAt: new Date(2026, 10, 27, 14, 5).getTime() } }),
+      FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa6', action: 'arrivalDealerNote', template: 'STATUS_CHECK',
+        asks: [{ key: 'CURRENT_STATUS', text: 'CONFIRM CHECK-IN' }, { key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }] }),
     ];
     const kase = { case_id: 'ap_0123456789abcdef', unit_id: 'B13014', state: 'MONITORING', reasons: [],
       recommendation: { actionsRequiringApproval: [{ action: 'Ask the dealer for an update', actionClass: 'vendor_follow_up' }] } };
@@ -491,6 +520,20 @@ describe('the view in a fake DOM', () => {
     walk(box('fu_aaaaaaaaaaaaaaa1')).find((n) => n.textContent === 'Dismiss').click();
     await flush();
     expect(api.review).toHaveBeenCalledWith('ap_0123456789abcdef', 'dismiss-followup:updateRequest', undefined);
+    // Arrival items: the Relay one opens the Offsite Update comment with arrivedAt, the dealer one the Decisiv reply titled UNIT ARRIVED.
+    expect(btns(box('fu_aaaaaaaaaaaaaaa5'))).toEqual(['Open Relay comment', 'Dismiss']);
+    expect(btns(box('fu_aaaaaaaaaaaaaaa6'))).toEqual(['Open Decisiv reply', 'Dismiss']);
+    expect(walk(box('fu_aaaaaaaaaaaaaaa6')).find((n) => n.tagName === 'PRE').textContent.split('\n')[0]).toBe('UNIT ARRIVED - EXAMPLE TRUCK CENTER - B13014');
+    walk(box('fu_aaaaaaaaaaaaaaa5')).find((n) => n.textContent === 'Open Relay comment').click();
+    await flush();
+    expect(openCommentModal).toHaveBeenLastCalledWith(ROW, WRID, { modal, toast },
+      { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: 'fu_aaaaaaaaaaaaaaa5', arrivedAt: new Date(2026, 10, 27, 14, 5).getTime() } });
+    walk(box('fu_aaaaaaaaaaaaaaa6')).find((n) => n.textContent === 'Open Decisiv reply').click();
+    await flush();
+    expect(openDecisivReplyModal.mock.calls[1][3].followUp).toMatchObject({ template: 'STATUS_CHECK', arrival: true, maxAsks: 3 });
+    walk(box('fu_aaaaaaaaaaaaaaa6')).find((n) => n.textContent === 'Dismiss').click();
+    await flush();
+    expect(api.review).toHaveBeenLastCalledWith('ap_0123456789abcdef', 'dismiss-followup:arrivalDealerNote', undefined);
 
     // Units: the filter checkbox sends followUp: true; the Follow-up button opens the same block with a unit: target.
     const label = walk(h.root).find((n) => n.tagName === 'LABEL' && (n.children || []).some((c) => c.textContent === 'Vendor follow-up pending'));

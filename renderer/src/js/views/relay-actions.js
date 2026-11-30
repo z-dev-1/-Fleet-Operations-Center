@@ -543,6 +543,8 @@ export async function openCommentModal(unit, wrId, deps, opts) {
   const initialTemplate = ['offsite-update', 'update-request'].includes(o.initialTemplate) ? o.initialTemplate : '';
   const initialText = typeof o.initialText === 'string' && o.initialText.trim().length >= 1 && o.initialText.trim().length <= ESC_MAX
     ? o.initialText.trim() : '';
+  // Arrival Offsite Update (Autopilot arrivalOffsiteUpdate): the 'UNIT ARRIVED … PER GPS' line goes into the Offsite Update draft.
+  const arrivedAt = o.followUp && typeof o.followUp === 'object' && Number.isFinite(o.followUp.arrivedAt) ? o.followUp.arrivedAt : null;
   let q = () => null;
   let aiDrafted = false;
   let drafting = false;
@@ -576,7 +578,11 @@ export async function openCommentModal(unit, wrId, deps, opts) {
       } else {
         r = await d.bridge.draftAction({ kind: 'comment', template: tpl, workRequestId: wrId,
           unit: relayActionDraftUnit(u), userInputs: {} });
-        if (r && r.ok) { text = String(r.draft || ''); warnings = (r.freshness && r.freshness.warnings) || []; placeholders = r.placeholders || []; }
+        if (r && r.ok) {
+          text = String(r.draft || '');
+          if (tpl === 'offsite-update' && arrivedAt != null && text.trim()) text = withArrivalLine(text, arrivedAt);
+          warnings = (r.freshness && r.freshness.warnings) || []; placeholders = r.placeholders || [];
+        }
       }
     } catch (e) { r = { ok: false, error: e && e.message }; }
     finally { drafting = false; if (btn) btn.disabled = false; }
@@ -1075,6 +1081,23 @@ function _fuLineSafe(line) {
   const urls = String(line).match(FU_URL_RE) || [];
   return urls.every((u) => _fuDecisivUrl(u.replace(/[.,;)]+$/, '')));
 }
+// Repair timeline §16: the arrival fact line of an arrival Offsite Update ('UNIT ARRIVED 11/29 2:10 PM PER GPS'), or null.
+export const ARRIVAL_TITLE = 'UNIT ARRIVED';
+export function arrivalLine(arrivedAt) {
+  if (typeof arrivedAt !== 'number' || !Number.isFinite(arrivedAt)) return null;
+  const d = new Date(arrivedAt);
+  const h = d.getHours();
+  return ARRIVAL_TITLE + ' ' + _fuMd(arrivedAt) + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0')
+    + (h < 12 ? ' AM' : ' PM') + ' PER GPS';
+}
+/** The Offsite Update text with the arrival line after its first line (unchanged without a valid arrivedAt). */
+export function withArrivalLine(text, arrivedAt) {
+  const line = arrivalLine(arrivedAt);
+  if (!line) return text;
+  const lines = String(text == null ? '' : text).split('\n');
+  lines.splice(1, 0, line);
+  return lines.join('\n');
+}
 function _renderFollowUp(facts, slots, fu, contacts) {
   const f = _fuPlain(facts) ? facts : {};
   const s = _fuPlain(slots) ? slots : {};
@@ -1096,7 +1119,7 @@ function _renderFollowUp(facts, slots, fu, contacts) {
   const detail = f.stageSource === 'relay' ? '' : _fuCleanSlot(f.stageDetail, contacts);
   const status = id === 'CONFIRMATION_NEEDED' ? ''
     : (_fuCleanSlot(s.lastStatus, contacts).slice(0, 80) || detail || _fuStr(f.stageLabel));
-  const head = [FOLLOW_UP_TITLES[id], _fuStr(f.dealerName), _fuStr(f.unit), _fuStr(f.component)].filter(Boolean).join(' - ');
+  const head = [fu.arrival === true ? ARRIVAL_TITLE : FOLLOW_UP_TITLES[id], _fuStr(f.dealerName), _fuStr(f.unit), _fuStr(f.component)].filter(Boolean).join(' - ');
   const rep = _fuPlain(fu.repeat) ? fu.repeat : null;
   const repeat = repeatOn && rep && Number(rep.n) >= 2 && _fuMd(rep.lastAskedAt)
     ? (Number(rep.n) >= 4 ? '4TH+' : (Number(rep.n) === 3 ? '3RD' : '2ND')) + ' REQUEST - LAST ASKED ' + _fuMd(rep.lastAskedAt) : null;
@@ -1196,6 +1219,7 @@ export function sanitizeFollowUpItem(item) {
   if (Number.isInteger(item.maxAsks)) out.maxAsks = item.maxAsks;
   if (typeof item.linksBlock === 'boolean') out.linksBlock = item.linksBlock;
   if (typeof item.repeatRequestLine === 'boolean') out.repeatRequestLine = item.repeatRequestLine;
+  if (item.arrival === true) out.arrival = true;
   return out;
 }
 
@@ -1306,7 +1330,7 @@ export async function openDecisivReplyModal(unit, ref, deps, opts) {
     const keys = fu.asks.map((a) => a.key);
     const render = (slots) => renderFollowUpText(fu.template, facts, slots, { contacts, refMode: 'dealer', asks: fu.asks,
       confirmAsks: fu.confirmAsks, repeat: fu.repeat, commitment: fu.commitment, escalate: fu.escalate,
-      maxAsks: fu.maxAsks, linksBlock: fu.linksBlock, repeatRequestLine: fu.repeatRequestLine });
+      maxAsks: fu.maxAsks, linksBlock: fu.linksBlock, repeatRequestLine: fu.repeatRequestLine, arrival: fu.arrival === true });
     let text = '';
     let timer = null;
     if (d.ai && typeof d.ai.ask === 'function') {

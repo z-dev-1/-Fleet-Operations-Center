@@ -96,6 +96,20 @@ describe('templates with real values', () => {
     expect(r.placeholders).toEqual([]);
   });
 
+  it('repair timeline §16: the UNIT ARRIVED line only with followUp.arrivedAt; the legacy Offsite Update output is byte-identical', () => {
+    const slots = { notes: 'EST SUBMITTED, WAITING APPROVAL', next: 'APPROVAL' };
+    const legacy = D.renderOffsiteUpdate(facts(), slots);
+    for (const o of [undefined, {}, { followUp: null }, { followUp: {} }, { followUp: { followupId: 'fu_1' } }, { followUp: { arrivedAt: 'x' } }]) {
+      expect(D.renderOffsiteUpdate(facts(), slots, o)).toEqual(legacy);
+    }
+    const ARR = new Date(2026, 10, 27, 14, 5).getTime();
+    const lines = D.renderOffsiteUpdate(facts(), slots, { followUp: { arrivedAt: ARR } }).text.split('\n');
+    expect(lines[1]).toBe('UNIT ARRIVED 11/27 2:05 PM PER GPS');
+    expect(lines.filter((l, i) => i !== 1)).toEqual(legacy.text.split('\n'));
+    const legacyUr = D.renderUpdateRequest(facts());
+    expect(D.renderUpdateRequest(facts(), {}, { followUp: { arrival: true } })).toEqual(legacyUr);   // no templateId -> legacy
+  });
+
   it('Update Request has LAST STATUS AS OF, NO UPDATE IN, NEED and REASON', () => {
     const lines = D.renderUpdateRequest(facts()).text.split('\n');
     expect(lines[0]).toBe('UPDATE REQUEST - Cox Truck Center - B62020 - Turbo');

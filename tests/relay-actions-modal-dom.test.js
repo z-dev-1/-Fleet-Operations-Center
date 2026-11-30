@@ -273,6 +273,14 @@ describe('comment modal opts (Autopilot Vendor follow-up)', () => {
     await choose('#ra-cm-template', 'offsite-update');
     expect(window.relayWrites.draftAction).toHaveBeenCalledTimes(1);
   });
+  it('repair timeline §16: followUp.arrivedAt adds the UNIT ARRIVED line after the first line of the Offsite Update draft', async () => {
+    const ARR = new Date(2026, 10, 27, 14, 5).getTime();
+    window.relayWrites.draftAction.mockImplementationOnce(async () => ({ ok: true, draft: 'OFFSITE - V - U - C\nRO#: 1\nNOTES: X', placeholders: [] }));
+    await openWith({ initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: 'fu_0123456789abcdef', arrivedAt: ARR } });
+    expect(window.relayWrites.draftAction.mock.calls[0][0]).toMatchObject({ kind: 'comment', template: 'offsite-update', userInputs: {} });
+    expect(q('#ra-cm-text').value).toBe('OFFSITE - V - U - C\nUNIT ARRIVED 11/27 2:05 PM PER GPS\nRO#: 1\nNOTES: X');
+    expect(window.relayWrites.addComment).not.toHaveBeenCalled();
+  });
   it('initialTemplate update-request pre-selects it; without autoDraft nothing is drafted on open', async () => {
     await openWith({ initialTemplate: 'update-request', autoDraft: true });
     expect(window.relayWrites.draftAction.mock.calls[0][0].template).toBe('update-request');

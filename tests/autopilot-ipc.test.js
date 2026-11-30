@@ -442,7 +442,9 @@ describe('supervisor disabled and master OFF: zero ap_* SQL', () => {
 });
 
 describe('off-site follow-up IPC validation (off-site follow-up design §B13, §B15, §B19)', () => {
-  const DISMISS = ['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest'].map((a) => 'dismiss-followup:' + a);
+  // Repair timeline MF-3: the two arrival actions are dismissable too.
+  const DISMISS = ['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
+    'arrivalOffsiteUpdate', 'arrivalDealerNote'].map((a) => 'dismiss-followup:' + a);
   const { validateReviewInput, validateUnitsFilter } = require('../src/ipc/autopilot');
 
   it('src/ipc/autopilot.js keeps exactly its 5138e3a require list', () => {

@@ -410,6 +410,56 @@ describe('repair timeline §11.2: AWAITING_TOW gate (320170, MF-1) and credible 
     expect(e.resolver.fields.stage).toMatchObject({ value: 'ready', source: 'offsite' });
   });
 });
+describe('repair timeline §16: arrival items (D11, D30, MF-11)', () => {
+  const ARR = at(27, 14, 5);
+  const arrived = (extra) => mkRow(Object.assign({ estimateStatus: 'approved', offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] },
+    rtLocation: { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR, everAtDealer: true, arrivedAt: ARR } }, extra || {}));
+  const arrivals = (e) => e.items.filter((i) => /^arrival/.test(i.action));
+  const lrow = (o) => Object.assign({ unit_id: 'U100', episode_key: 'wr-1:900100', status: 'sent', fp: 'x' }, o);
+  it('both items with a stable fingerprint sha1(episodeKey|action|arrivedAt), next to the dealer item', () => {
+    const e = ev(arrived());
+    expect(e.items.map((i) => i.action)).toEqual(['updateRequest', 'offsiteUpdate', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+    const [ro, dn] = arrivals(e);
+    expect(ro).toMatchObject({ template: 'OFFSITE_UPDATE', facts: { arrivedAt: ARR }, fingerprint: L.sha1('wr-1:900100|arrivalOffsiteUpdate|' + ARR) });
+    expect(dn).toMatchObject({ template: 'STATUS_CHECK', facts: { arrivedAt: ARR }, fingerprint: L.sha1('wr-1:900100|arrivalDealerNote|' + ARR) });
+    expect(dn.asks.map((a) => a.key)).toEqual(['CURRENT_STATUS', 'DIAGNOSIS']);
+    expect(arrivals(ev(arrived(), { now: NOW + H })).map((i) => i.fingerprint)).toEqual([ro.fingerprint, dn.fingerprint]);
+  });
+  it('no arrivedAt, an arrival before the episode, or a unit that is not off-site -> no arrival item', () => {
+    expect(arrivals(ev(mkRow({ rtLocation: { cls: 'AT_DEALER', arrivedAt: null, everAtDealer: true } })))).toEqual([]);
+    expect(arrivals(ev(arrived({ rtLocation: { cls: 'AT_DEALER', arrivedAt: at(9, 9) } })))).toEqual([]);
+    expect(arrivals(ev(arrived({ lifecycleReason: '', asistSrUrl: '' })))).toEqual([]);
+  });
+  it('MF-11: a Relay thread row on the arrival day does not stop it, one on a later day does; a write_gate row counts by time', () => {
+    const sameDay = [lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(27, 12) + 4 * H })];   // 16:00 synthetic-time row, same local day
+    expect(arrivals(ev(arrived(), { ledger: sameDay })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate', 'arrivalDealerNote']);
+    const nextDay = [lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(28, 12) })];
+    expect(arrivals(ev(arrived(), { ledger: nextDay })).map((i) => i.action)).toEqual(['arrivalDealerNote']);
+    const gateAfter = [lrow({ channel: 'relay', source: 'write_gate', what: 'facts', at: ARR + 60000 })];
+    expect(arrivals(ev(arrived(), { ledger: gateAfter })).map((i) => i.action)).toEqual(['arrivalDealerNote']);
+    const before = [lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(26, 12) }), lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR - 60000 })];
+    expect(arrivals(ev(arrived(), { ledger: before })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate', 'arrivalDealerNote']);
+    const dismissed = [lrow({ channel: 'relay', source: 'autopilot', status: 'dismissed', what: 'facts', at: at(29, 9) })];
+    expect(arrivals(ev(arrived(), { ledger: dismissed })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  });
+  it('a Decisiv (or DTNA) post of ours after the arrival stops the dealer note only', () => {
+    const ours = [lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR + 60000 })];
+    expect(arrivals(ev(arrived(), { ledger: ours })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate']);
+  });
+  it('no arrivalDealerNote on a DTNA case or a proposal unit; the Relay item still is', () => {
+    const dtna = arrived({ asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+    expect(arrivals(ev(dtna)).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate']);
+    const dtnaPulled = ev(dtna, { dtnaCase: { caseId: '500AbCdEfGhIjKlMnO', caseNumber: '1234567', repairOrderId: 'RO1', comments: [] } });
+    expect(arrivals(dtnaPulled).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate']);
+  });
+  it('never in the G3b dealer-question return; appended on the G3 return', () => {
+    const q = ev(arrived({ estimatePendingCost: '$1,200.00', asistNotes: utcLine(at(27, 16), OEM, 'DEALERSHIP IS STILL WAITING ON APPROVAL PLEASE ADVISE') }));
+    expect(q.items.map((i) => i.action)).toEqual(['dealerQuestion']);
+    const g3 = ev(arrived({ estimatePendingCost: '$1,200.00' }));
+    expect(g3.gate).toBe('WE_OWE_APPROVAL');
+    expect(g3.items.map((i) => i.action)).toEqual(['offsiteUpdate', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  });
+});
 describe('MF-1: no SQL-looking text in the new autopilot modules', () => {
   // Copied verbatim from tests/autopilot-no-write.test.js item 4.
   const SQL_RE = /\b(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+([A-Za-z_][A-Za-z0-9_]*)/g;

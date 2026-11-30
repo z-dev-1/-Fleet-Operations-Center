@@ -1000,7 +1000,9 @@ export function init(mount, deps = {}) {
   // The one set of template options for both the card preview and the modal pre-fill (Part C invariant).
   function sendOpts(m) {
     const cfg = fuCfg();
-    return Object.assign({ refMode: m.preview }, renderOpts(m.item), { maxAsks: cfg.maxAsks, linksBlock: cfg.linksBlock, repeatRequestLine: cfg.repeatRequestLine });
+    const o = Object.assign({ refMode: m.preview }, renderOpts(m.item), { maxAsks: cfg.maxAsks, linksBlock: cfg.linksBlock, repeatRequestLine: cfg.repeatRequestLine });
+    if (m.action === 'arrivalDealerNote') o.arrival = true;
+    return o;
   }
 
   async function openFollowUp(m, ctx) {
@@ -1008,12 +1010,16 @@ export function init(mount, deps = {}) {
     if (!row) { toast.show('warn', 'Unit ' + (m.unit || ctx.unit) + ' is not in the loaded fleet data. Try again after the next sync.'); return; }
     const od = { modal, toast };
     try {
-      if (m.action === 'updateRequest') {
+      if (m.action === 'updateRequest' || m.action === 'arrivalDealerNote') {
         const o = sendOpts(m);
         const followUp = Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine });
+        if (m.action === 'arrivalDealerNote') followUp.arrival = true;
         await openDecisivReply(row, null, od, { followUp });
       } else if (m.action === 'offsiteUpdate') {
         await openComment(row, row.workRequestId, od, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: m.id } });
+      } else if (m.action === 'arrivalOffsiteUpdate') {
+        const arrivedAt = m.item && m.item.facts && Number.isFinite(m.item.facts.arrivedAt) ? m.item.facts.arrivedAt : null;
+        await openComment(row, row.workRequestId, od, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: m.id, arrivedAt } });
       } else if (m.action === 'updateRequestRelay') {
         const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
         await openComment(row, row.workRequestId, od, { initialText });
