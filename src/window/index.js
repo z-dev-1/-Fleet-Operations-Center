@@ -1268,6 +1268,14 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
         // in chunks — so every unit eventually shows PM due dates + location in
         // the table. Guarded to run once per load cycle.
         _maybeFillPmAllAsync(payload);
+        // BACKGROUND: FAS escalation alert (in-app note + Slack Just Me DM for new FAS
+        // escalations on the user's units). Warm-AAP only, bounded, never throws.
+        try {
+          const _fasT = setTimeout(() => {
+            Promise.resolve().then(() => require('../fas-escalation/alert').runSafe({ fleetRows: rows })).catch(() => null);
+          }, 5000);
+          if (_fasT && typeof _fasT.unref === 'function') _fasT.unref();
+        } catch (_) {}
         // BACKGROUND: Aperia issues read for the fleet-row units (session-gated, throttled to one
         // read per 15 min inside sync-read), then make sure the default-on Tire Alerts run.
         try {

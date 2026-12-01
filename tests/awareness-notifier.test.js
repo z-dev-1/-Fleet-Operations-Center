@@ -422,6 +422,37 @@ describe('feed', () => {
   });
 });
 
+describe('postInApp (FAS escalation alert)', () => {
+  const fas = (u) => ({ key: `fas-esc|${u}|WR${u}`, unit: u, wr: 'WR' + u, family: 'fas-esc', icon: '🚨',
+    title: 'FAS escalation', text: `${u} · Vendor · SITE · 3d down · https://x/v2/service/WR${u}`, source: 'fas-escalation', severity: 'high' });
+  it('prepends to the feed, sends assistant:notes once, no Slack, no ledger write', () => {
+    const h = harness({ store: { assistantNotesFeed: { notes: [{ id: 'old', at: T0 - H, text: 'old' }], lastSeenAt: 0 } } });
+    const r = h.n.postInApp([fas('1')]);
+    expect(r).toEqual({ ok: true, posted: 1 });
+    const feed = h.fs.data.assistantNotesFeed;
+    expect(feed.notes.map((n) => n.key || n.id)).toEqual(['fas-esc|1|WR1', 'old']);
+    expect(feed.notes[0]).toMatchObject({ unit: '1', wr: 'WR1', family: 'fas-esc', severity: 'high', at: T0, source: 'fas-escalation' });
+    expect(h.send).toHaveBeenCalledTimes(1);
+    expect(h.send).toHaveBeenCalledWith('assistant:notes', expect.objectContaining({ unseen: 2 }));
+    expect(h.slack.sendToChannel).not.toHaveBeenCalled();
+    expect(h.slack.checkLiveAuth).not.toHaveBeenCalled();
+    expect(h.fs.save.mock.calls.some((c) => c[0] === 'assistantNoteLedger')).toBe(false);
+  });
+  it('caps the feed at 50 and drops invalid notes', () => {
+    const old = Array.from({ length: 50 }, (_, i) => ({ id: 'o' + i, at: T0 - DAY, text: 'o' }));
+    const h = harness({ store: { assistantNotesFeed: { notes: old, lastSeenAt: 0 } } });
+    const r = h.n.postInApp([fas('1'), { key: '', text: 'x' }, { key: 'k' }, null]);
+    expect(r.posted).toBe(1);
+    expect(h.fs.data.assistantNotesFeed.notes).toHaveLength(50);
+    expect(h.fs.data.assistantNotesFeed.notes[0].key).toBe('fas-esc|1|WR1');
+  });
+  it('all invalid -> nothing saved or sent', () => {
+    const h = harness();
+    expect(h.n.postInApp([{ key: 'k' }])).toEqual({ ok: true, posted: 0 });
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.fs.save).not.toHaveBeenCalled();
+  });
+});
 describe('safety (AC13)', () => {
   it('every sendToChannel call in this file used the Just Me channel id', () => {
     expect(ALL_SLACK_CHANNELS.length).toBeGreaterThan(0);

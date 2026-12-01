@@ -320,7 +320,44 @@ function createNotifier(deps = {}) {
     if (typeof opts.send === 'function') send = opts.send;
   }
 
-  return { enqueue, flush, getFeed, markSeen, dismiss, configure };
+  // Direct in-app post for callers that own their own de-dupe (the FAS
+  // escalation alert). Same note shape and feed as flush(), but no ledger,
+  // batching, toggles or Slack. Never throws.
+  function postInApp(notes) {
+    try {
+      const list = Array.isArray(notes) ? notes : [notes];
+      const t = now();
+      const out = [];
+      for (const raw of list) {
+        if (!raw || typeof raw.key !== 'string' || !raw.key || typeof raw.text !== 'string' || !raw.text) {
+          log.debug('[notifier] invalid note dropped');
+          continue;
+        }
+        out.push({
+          id: 'n_' + crypto.createHash('sha1').update(raw.key + '|' + t).digest('hex').slice(0, 12),
+          key: raw.key, unit: raw.unit != null ? String(raw.unit) : null, wr: raw.wr != null ? String(raw.wr) : null,
+          family: raw.family ? String(raw.family) : 'other', icon: raw.icon ? String(raw.icon) : '🤖',
+          title: raw.title ? String(raw.title) : '', text: raw.text.slice(0, MAX_TEXT),
+          source: raw.source ? String(raw.source) : 'unknown', at: t,
+          severity: raw.severity === 'high' ? 'high' : 'medium',
+        });
+      }
+      if (!out.length) return { ok: true, posted: 0 };
+      const feed = _readFeed();
+      feed.notes = out.concat(feed.notes).slice(0, FEED_MAX);
+      save('assistantNotesFeed', feed);
+      if (send) {
+        try { send('assistant:notes', { notes: out, unseen: _unseen(feed) }); }
+        catch (e) { log.debug('[notifier] send failed: ' + e.message); }
+      }
+      return { ok: true, posted: out.length };
+    } catch (e) {
+      log.warn('[notifier] postInApp failed: ' + e.message);
+      return { ok: false, posted: 0 };
+    }
+  }
+
+  return { enqueue, flush, getFeed, markSeen, dismiss, configure, postInApp };
 }
 
 let _singleton = null;

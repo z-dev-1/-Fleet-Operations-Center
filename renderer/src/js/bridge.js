@@ -293,9 +293,11 @@ export function init() {
     window.assistant.onNotes(p => {
       bus.emit('assistant:notes', p);
       const first = (p && p.notes && p.notes[0]) || {};
+      const fas = first.family === 'fas-esc';
       bus.emit('ui:notif-push', {
-        icon: '🤖',
-        title: 'Orcha: ' + ((p && p.notes && p.notes.length) || 0) + ' new note(s)',
+        icon: fas ? '🚨' : '🤖',
+        title: fas ? 'FAS escalation: ' + _esc(first.unit || '')
+          : 'Orcha: ' + ((p && p.notes && p.notes.length) || 0) + ' new note(s)',
         body: _esc(String(first.text || '').slice(0, 200)),
         time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }), // display string, like notif-dropdown.js:245
       });

@@ -1053,11 +1053,11 @@ async function buildTrackerRows(opts = {}) {
 //   withVin      : fetch per-asset detail for VIN/model (default true)
 //   detailCap    : cap per-unit detail GETs (bounds enrichment)
 //   secondaryDetailCap : cap secondary-WO detail GETs (default = detailCap)
-async function buildFleetDataset(opts = {}) {
-  const mapper = require('./aap_api_mapper');
-
-  // Resolve the filter list from settings unless explicitly provided.
-  let filters = opts.domiciles;
+// The domicile/operator filter list the fleet build scopes to: opts.domiciles,
+// else settings.domiciles, else DEFAULT_DOMICILES; trimmed + uppercased.
+// Also used by the FAS escalation detector so both read the same units.
+function resolveDomicileFilter(opts = {}) {
+  let filters = opts && opts.domiciles;
   if (!filters) {
     try {
       const store = require('../store');
@@ -1066,7 +1066,14 @@ async function buildFleetDataset(opts = {}) {
         : require('../config/defaults').DEFAULT_DOMICILES;
     } catch (_) { filters = []; }
   }
-  const filterVals = (filters || []).map((d) => String(d).trim().toUpperCase());
+  return (filters || []).map((d) => String(d).trim().toUpperCase());
+}
+
+async function buildFleetDataset(opts = {}) {
+  const mapper = require('./aap_api_mapper');
+
+  // Resolve the filter list from settings unless explicitly provided.
+  const filterVals = resolveDomicileFilter(opts);
 
   // Asset-search fleet ids: opts.assetFleetIds, else settings.assetFleetIds,
   // else DEFAULT_ASSET_FLEET_IDS. AAP requires a non-empty list (HTTP 400
@@ -3294,6 +3301,7 @@ module.exports = {
   getFleet,
   buildTrackerRows,
   buildFleetDataset,
+  resolveDomicileFilter,        // fleet-build domicile scope (settings.domiciles / defaults), uppercased
   refreshUnit,
   getService,
   getServiceIfWarm,             // fleet-autopilot: warm-only getService (never opens a page)

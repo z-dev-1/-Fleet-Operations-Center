@@ -392,6 +392,16 @@ function _html() {
           </div>
         </div>
 
+        <!-- FAS escalation alert (src/fas-escalation/alert.js) -->
+        <div class="sd-section" id="sect-fas-escalation">
+          <div class="sd-section-title">FAS Escalation Alerts</div>
+          <div class="sd-hint" style="margin-bottom:10px">Checked on each fleet refresh. One alert per new FAS escalation on your units.</div>
+          <div class="sd-toggle-row">
+            <label class="sd-toggle-label" for="set-fas-esc-alerts">Alert me (in-app + Slack Just Me) when a FAS escalation appears on my units</label>
+            <input type="checkbox" id="set-fas-esc-alerts" checked/>
+          </div>
+        </div>
+
         <!-- ═══ NEXUS THEME BUILDER (Year 3030) ═══ -->
         <div class="sd-section" id="sect-nexus-theme">
           <div class="sd-section-title" style="display:flex;align-items:center;gap:8px">
@@ -2718,7 +2728,7 @@ function _wireUITab() {
   // ── Orcha proactive notes toggles (default ON; absent key => ON) ─────────
   // settings:save resolves {ok:false, error} on failure rather than
   // rejecting, so both shapes revert the checkbox.
-  [['set-proactive-inapp', 'proactiveNotesInApp'], ['set-proactive-slack', 'proactiveNotesSlack']].forEach(function (pair) {
+  [['set-proactive-inapp', 'proactiveNotesInApp'], ['set-proactive-slack', 'proactiveNotesSlack'], ['set-fas-esc-alerts', 'fasEscalationAlerts']].forEach(function (pair) {
     var el = document.getElementById(pair[0]);
     var key = pair[1];
     if (!el) return;
@@ -3027,6 +3037,8 @@ function _populate() {
     const pSlack = document.getElementById('set-proactive-slack');
     if (pInApp) pInApp.checked = all.proactiveNotesInApp !== false;
     if (pSlack) pSlack.checked = all.proactiveNotesSlack !== false;
+    const fasEsc = document.getElementById('set-fas-esc-alerts');
+    if (fasEsc) fasEsc.checked = all.fasEscalationAlerts !== false;
 
     // Domiciles populate removed (2026-08-14): editor moved to the 👤 User
     // Profile popover, which loads from settings.getDomiciles() itself.
