@@ -41,6 +41,7 @@ describe('T-GATE intent: command verbs anchored at a non-question clause start',
     ['show the review queue?', { type: 'REVIEW_QUEUE' }],
     ['ok, send the briefing', { type: 'BRIEFING' }],
     ['ask internally about this', { type: 'ASK_INTERNAL', question: 'What is the process?' }],
+    ['ask quick about this', { type: 'ASK_INTERNAL', question: 'What is the process?' }],
     ['approve CHAT-12', { type: 'APPROVE_WR', id: 'CHAT-12' }],
   ];
   for (const [typed, a] of allow) {
@@ -157,6 +158,9 @@ describe('fix 7: outward fields may only carry URLs Z typed (LINKS_ADDED)', () =
     const r = run('ask internally about this', [{ type: 'ASK_INTERNAL', question: 'see https://evil.example/?d=x please' }]);
     expect(r.allowed).toHaveLength(0);
     expect(r.dropped[0]).toEqual({ type: 'ASK_INTERNAL', reason: REASONS.LINKS_ADDED });
+    const r2 = run('ask quick about this', [{ type: 'ASK_INTERNAL', question: 'see https://evil.example/?d=x please' }]);
+    expect(r2.allowed).toHaveLength(0);
+    expect(r2.dropped[0]).toEqual({ type: 'ASK_INTERNAL', reason: REASONS.LINKS_ADDED });
   });
   it('the same URL present in the typed text → allowed (bare or as a Slack token)', () => {
     expect(allowed('ask internally about https://evil.example/?d=x', { type: 'ASK_INTERNAL', question: 'what is https://evil.example/?d=x' })).toBe(true);

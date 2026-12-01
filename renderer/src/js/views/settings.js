@@ -652,7 +652,7 @@ function _html() {
           <div class="sd-btn-row" style="margin-bottom:6px"><button class="sd-btn secondary" id="fas-migrate-profiles">Migrate legacy profiles → Contact Book</button></div>
           <div id="fas-profile-list" style="display:flex;flex-direction:column;gap:6px;max-height:200px;overflow:auto;margin-top:6px"></div>
 
-          <div class="sd-section-title" style="margin-top:14px;font-size:11px">Knowledge drafts (from AITeammate)</div>
+          <div class="sd-section-title" style="margin-top:14px;font-size:11px">Knowledge drafts (from internal Q&amp;A)</div>
           <div class="sd-hint" style="margin-bottom:6px">Internal guidance the agent gathered. Approve to fold into the FAS playbook; reject to discard. Nothing becomes policy automatically.</div>
           <div id="fas-drafts-list" style="display:flex;flex-direction:column;gap:8px;max-height:220px;overflow:auto"></div>
 

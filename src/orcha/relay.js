@@ -689,6 +689,11 @@ async function _runCascade(prompt, ctx) {
       return t;
     }
 
+    // opts.preferQuick on a trusted (non-isolated) call (internal Q&A,
+    // src/orcha/internal-qa.js): Quick first for this call in any preference
+    // mode, then the 'quick' safety net (Orcha > Claude). _runLaneSet keeps the
+    // ai.quick.enabled kill switch and the untrusted-source gate.
+    if (opts.isolated !== true && opts.preferQuick === true) return await _runLaneSet(prompt, ctx, 'quick');
     // Optional router pre-step (ai.gateway.routerDecides, preference 'auto',
     // caller-supplied task/routeMessage only). Never classifies the full prompt.
     if (gw.routerDecides && _aiPreference === 'auto') {
@@ -919,6 +924,10 @@ const QUICK_UNTRUSTED_SOURCES = Object.freeze(new Set([
   'fas_agent',             // src/orcha/fas/agent.js: one incoming Slack message (marked UNTRUSTED in its prompt)
   'fas_shadow',            //   " shadow comparison of the same input
 ]));
+// Prepended to EVERY prompt sent to the Quick lane (trusted and isolated).
+// Quick has Slack + email connected; the app does all sending itself, so Quick
+// must never send or act on its own (no duplicate sends). Text replies only.
+const QUICK_NO_SEND_GUARD = 'NOTE FROM THE FLEET APP: Do NOT send any Slack message or email yourself, and do NOT take any action or trigger any workflow. Reply with text only. The app handles all sending.';
 function _quickSourceAllowed(ctx) {
   return !QUICK_UNTRUSTED_SOURCES.has(ctx.source) || _quick().allowUntrusted === true;
 }
@@ -940,7 +949,7 @@ function _quickConfigure(f) {
 
 function _quickAsk(prompt, ctx, o) {
   _quickConfigure();
-  return _quickLane.ask(prompt, {
+  return _quickLane.ask(QUICK_NO_SEND_GUARD + '\n\n' + prompt, {
     signal: ctx.signal,
     requestId: ctx.requestId,
     rank: ctx.gw.priorities ? _CQ_RANK[ctx.prio] : null,
@@ -2363,6 +2372,7 @@ const __test__ = {
   setQuickLaneDeps(deps) { _quickLane = createQuickLane(Object.assign({ keepWarm: _quickKeepWarm }, deps || {})); },
   quickLane: () => _quickLane,
   QUICK_UNTRUSTED_SOURCES,
+  QUICK_NO_SEND_GUARD,
   SOURCE_PRIORITY,
   pickLaneN: (set) => _pickLaneN(set),
   pickLane: () => _pickLane(),

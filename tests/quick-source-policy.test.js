@@ -42,6 +42,8 @@ const REVIEWED_TRUSTED = new Set([
   'fab',                     // src/ipc/ai.js: processOrchaAction opts.source -> relay source 'orcha_action:fab'
   'slack-justme',            // src/scrapers/slack_channel_watch.js: processOrchaAction opts.source -> 'orcha_action:slack-justme';
                              //   the turn with shared context goes through untrustedContext -> isolated:true
+  'internal_qa',             // src/orcha/internal-qa.js: Z's own internal question, query-only preamble
+                             //   (also the src/ipc/ai.js reply payload tag for ASK_INTERNAL)
   'orcha_action:',           // src/ipc/ai.js: prefix of 'orcha_action:' + (opts.source || 'chat'); composed values are listed above
 ]);
 
@@ -54,7 +56,6 @@ const NOT_AI_SOURCE_TAGS = new Set([
   'ai', 'manual',            // src/ipc/daily-tasks.js task origin tags
   'email',                   // src/scrapers/email_actions.js timeline evidence record tag
   'guard', 'sync',           // src/sync/index.js error record tags
-  'AITeammate',              // src/ipc/ai.js reply payload tag
   'reason:Daily task generation',  // src/ipc/daily-tasks.js supervisor job label (not a reason() label)
   'reason:Email triage auto-scan', // src/scrapers/email_triage.js supervisor job label (not a reason() label)
   'reason:normal',           // src/orcha/relay.js: `label ? label : 'normal'` in _releaseSlot (scanner false positive)
@@ -122,7 +123,7 @@ describe('Quick untrusted-source policy', () => {
       if (s === 'fas_agent' || s === 'fas_shadow') continue; // set through variables in src/orcha/fas
       expect(found.has(s), s + ' literal still present in src').toBe(true);
     }
-  });
+  }, 30000); // full src/ scan; can pass 5 s on a busy full-suite run
   it('every SOURCE_PRIORITY key is classified', () => {
     const unknown = Object.keys(T.SOURCE_PRIORITY).filter((k) => !(T.QUICK_UNTRUSTED_SOURCES.has(k)
       || REVIEWED_TRUSTED.has(k) || NOT_AI_SOURCE_TAGS.has(k) || VISION_ONLY_SOURCES.has(k)));

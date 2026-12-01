@@ -447,7 +447,7 @@ function _assemblePrompt(cfg, profile, text, input, evidence, extraResearch, ste
   // FAS KNOWLEDGE BASE — authoritative ownership / approval / escalation /
   // vendor-routing / glossary rules. INTERNAL senders only. This is what lets
   // the agent ANSWER "who approves a $30K estimate?" directly instead of
-  // reaching for ASK_INTERNAL / AITeammate (which it must not do when the KB
+  // reaching for ASK_INTERNAL / internal Q&A (which it must not do when the KB
   // already has the answer).
   let knowledgeText = '';
   try {
@@ -662,7 +662,7 @@ async function runAgent(input) {
   }
   const maxSteps = Math.max(1, cfg.maxSteps || 6);
   // Effective mode drives side-effect rules for tools (e.g. ASK_INTERNAL must
-  // not contact AITeammate in Shadow). input.mode overrides for tests.
+  // not run the internal Q&A in Shadow). input.mode overrides for tests.
   const mode = input.mode || (cfg.enabled ? (cfg.mode || 'shadow') : 'disabled');
 
   const controller = new AbortController();

@@ -166,7 +166,7 @@ describe("mode 'quick' (AC4, AC5, AC8, AC9)", () => {
     const r = ask('q');
     await flush();
     expect(started()).toEqual({ quick: 1, claude: 0, fb: 0, aki: 0 });
-    expect(qt.asks[0].req.text).toBe('q');
+    expect(qt.asks[0].req.text).toBe(T.QUICK_NO_SEND_GUARD + '\n\n' + 'q');
     expect(T.laneState().quickBusy).toBe(1);
     qt.asks[0].ok('QUICK');
     expect(await r.p).toBe('QUICK');
@@ -465,6 +465,80 @@ describe('untrusted sources (AC29)', () => {
   });
 });
 
+describe('preferQuick on a trusted (non-isolated) call', () => {
+  it("preference 'auto': Quick answers, no Orcha / Claude; prompt carries the no-send guard", async () => {
+    relay.setPreference('auto');
+    const r = ask('iq', { preferQuick: true, source: 'internal_qa' });
+    await flush();
+    expect(started()).toEqual({ quick: 1, claude: 0, fb: 0, aki: 0 });
+    const text = qt.asks[0].req.text;
+    expect(text.startsWith(T.QUICK_NO_SEND_GUARD)).toBe(true);
+    expect(text.endsWith('iq')).toBe(true);
+    qt.asks[0].ok('QUICK');
+    expect(await r.p).toBe('QUICK');
+    expect(r.rec.via).toBe('quick');
+  });
+  it('the same in every other preference mode (claude, balanced, aki)', async () => {
+    for (const mode of ['claude', 'balanced', 'orcha', 'aki']) {
+      relay.setPreference(mode);
+      const n = qt.asks.length;
+      const before = started();
+      const r = ask('iq', { preferQuick: true, source: 'internal_qa' });
+      await flush();
+      expect(qt.asks).toHaveLength(n + 1);
+      expect(started().claude).toBe(before.claude);
+      expect(started().fb).toBe(before.fb);
+      qt.asks[n].ok('Q-' + mode);
+      expect(await r.p).toBe('Q-' + mode);
+    }
+  });
+  it('Quick fails -> the Orcha safety net answers', async () => {
+    relay.setPreference('auto');
+    const r = ask('iq', { preferQuick: true, source: 'internal_qa' });
+    await flush();
+    qt.asks[0].fail('QUICK_SERVER_ERROR', { started: true });
+    await flush();
+    expect(fbCalls).toHaveLength(1);
+    fbCalls[0].ok('fb');
+    expect(await r.p).toBe('fb');
+    expect(r.rec.via).toBe('fleet-brain/ws');
+  });
+  it('Quick not available -> zero Quick asks, Orcha answers', async () => {
+    relay.setPreference('auto');
+    qt.st.ready = false;
+    const r = ask('iq', { preferQuick: true, source: 'internal_qa' });
+    await flush();
+    expect(qt.asks).toHaveLength(0);
+    expect(fbCalls).toHaveLength(1);
+    fbCalls[0].ok('fb');
+    expect(await r.p).toBe('fb');
+  });
+  it("untrusted source 'fas_agent': skipped without consent, answered by Quick with consent", async () => {
+    relay.setPreference('auto');
+    let r = ask('iq', { preferQuick: true, source: 'fas_agent' });
+    await flush();
+    expect(qt.asks).toHaveLength(0);
+    expect(fbCalls).toHaveLength(1);
+    fbCalls[0].ok('fb');
+    expect(await r.p).toBe('fb');
+    T.setQuickFlags({ enabled: true, allowUntrusted: true });
+    r = ask('iq', { preferQuick: true, source: 'fas_agent' });
+    await flush();
+    expect(qt.asks).toHaveLength(1);
+    qt.asks[0].ok('quick');
+    expect(await r.p).toBe('quick');
+  });
+  it('Quick disabled -> auto cascade, zero Quick asks', async () => {
+    T.setQuickFlags({ enabled: false });
+    relay.setPreference('auto');
+    const r = ask('iq', { preferQuick: true, source: 'internal_qa' });
+    await flush();
+    expect(started()).toEqual({ quick: 0, claude: 0, fb: 1, aki: 0 });
+    fbCalls[0].ok('fb');
+    expect(await r.p).toBe('fb');
+  });
+});
+
 describe('isolated requests (AC10, AC11)', () => {
   const iso = (prompt, o) => ask(prompt, Object.assign({ isolated: true }, o || {}));
   async function noOrchaAfter(fn) {
@@ -634,6 +708,8 @@ describe('isolated requests (AC10, AC11)', () => {
     r = iso('m', { preferQuick: true });
     await flush();
     expect(qt.asks).toHaveLength(1);
+    // The no-send guard rides on isolated Quick asks too.
+    expect(qt.asks[0].req.text).toBe(T.QUICK_NO_SEND_GUARD + '\n\n' + 'm');
     qt.asks[0].ok('q');
     expect(await r.p).toBe('q');
     expect(r.rec.via).toBe('quick/isolated');

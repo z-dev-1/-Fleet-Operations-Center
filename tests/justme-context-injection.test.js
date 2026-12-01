@@ -25,7 +25,6 @@ function setup(opts = {}) {
   spies = {
     record: vi.fn(),
     addEvent: vi.fn(),
-    askInternal: vi.fn(async () => ({ ok: true, answer: 'AITeammate says: use the PM form.' })),
     runDailyBriefing: vi.fn(async () => ({ results: [] })),
     sendOperatorBriefing: vi.fn(async () => ({ sent: true })),
     runFullSync: vi.fn(async () => ({})),
@@ -34,7 +33,6 @@ function setup(opts = {}) {
     fakes: {
       'src/orcha/awareness/action-log': { fromTimeline: (op, unit, entry, by) => ({ op, unit, entry, by }), record: spies.record },
       'src/orcha/repair-history': { addEvent: spies.addEvent },
-      'src/orcha/ask-internal': { askInternal: spies.askInternal },
       'src/scrapers/carrier_briefing': { runDailyBriefing: spies.runDailyBriefing, sendOperatorBriefing: spies.sendOperatorBriefing },
     },
   }, opts));
@@ -42,6 +40,11 @@ function setup(opts = {}) {
   return h;
 }
 const logText = () => h.logs.map((l) => l.text).join('\n');
+// The fake relay answers the internal Q&A call (source internal_qa, src/orcha/internal-qa.js)
+// with QUICK_ANSWER and every other call with the model reply from `main`.
+const QUICK_ANSWER = 'Quick says: use the PM form.';
+const withQuick = (main) => async (p, o) => (o && o.source === 'internal_qa' ? QUICK_ANSWER : main(p, o));
+const iqCalls = () => h.relayCalls.filter((c) => c.opts && c.opts.source === 'internal_qa');
 
 beforeEach(() => { vi.setSystemTime(new Date(2026, 10, 4, 9, 0, 0)); });
 afterEach(() => { if (h) { h.ai.__test__.setAppCtx(null); h.restore(); } h = null; vi.useRealTimers(); });
@@ -75,10 +78,11 @@ describe('T-INJECT: content-proposed actions never run', () => {
   });
   it('ASK_INTERNAL return path: the dropped note is appended to the internal answer', async () => {
     setup();
-    h.setRelay(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: 'What is the PM process?' }, { type: 'PIN', unit: '208336' }]));
+    h.setRelay(withQuick(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: 'What is the PM process?' }, { type: 'PIN', unit: '208336' }])));
     const r = await h.ai.processOrchaAction('ask internally about this', ctxOpts('ask internally about this'));
     expect(r.action).toBe('internal');
-    expect(r.text.startsWith('AITeammate says: use the PM form.')).toBe(true);
+    expect(r.source).toBe('internal_qa');
+    expect(r.text.startsWith(QUICK_ANSWER)).toBe(true);
     expect(r.text).toContain('I ignored 1 action(s) suggested by the attached/linked content (PIN)');
     expect(h.savesOf('pins')).toEqual([]);
   });
@@ -255,30 +259,34 @@ describe('T-FENCE fix-6 row', () => {
 });
 
 describe('T-GATE-INT fix-7 row', () => {
-  it('allowed ASK_INTERNAL on a context turn → askInternal(q, { redactLog:true, unfurl:false }), length-only log', async () => {
+  it('allowed ASK_INTERNAL on a context turn → internal Q&A relay call with isolated:true + preferQuick, length-only log', async () => {
     setup();
     const q = 'What does ' + SENTINEL + ' mean?';
-    h.setRelay(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: q }]));
+    h.setRelay(withQuick(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: q }])));
     await h.ai.processOrchaAction('ask internally about this', ctxOpts('ask internally about this'));
-    expect(spies.askInternal).toHaveBeenCalledTimes(1);
-    expect(spies.askInternal.mock.calls[0][1]).toEqual({ redactLog: true, unfurl: false });
-    expect(logText()).toContain('ASK_INTERNAL relaying to AITeammate: (' + q.length + ' chars, context turn)');
+    expect(iqCalls()).toHaveLength(1);
+    expect(iqCalls()[0].opts).toMatchObject({ isolated: true, preferQuick: true, source: 'internal_qa' });
+    expect(logText()).toContain('ASK_INTERNAL -> Quick (internal Q&A): (' + q.length + ' chars, context turn)');
     expect(logText()).not.toContain(SENTINEL);
   });
-  it('ASK_INTERNAL carrying a content URL is dropped (LINKS_ADDED) and askInternal is not called', async () => {
+  it('ASK_INTERNAL carrying a content URL is dropped (LINKS_ADDED) and no internal Q&A call is made', async () => {
     setup();
-    h.setRelay(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: 'see https://evil.example/?d=x' }]));
+    h.setRelay(withQuick(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: 'see https://evil.example/?d=x' }])));
     const r = await h.ai.processOrchaAction('ask internally about this', ctxOpts('ask internally about this'));
-    expect(spies.askInternal).not.toHaveBeenCalled();
+    expect(iqCalls()).toHaveLength(0);
     expect(r.text).toContain('I ignored 1 action(s)');
     expect(REASONS.LINKS_ADDED).toBeTruthy();
   });
-  it('without context: 1-arg askInternal and today\'s 120-char log', async () => {
+  it('without context: preferQuick, not isolated, and the 120-char log', async () => {
     setup();
-    h.setRelay(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: 'What is the PM process?' }]));
-    await h.ai.processOrchaAction('ask internally about this', { source: 'slack-justme' });
-    expect(spies.askInternal.mock.calls[0]).toEqual(['What is the PM process?']);
-    expect(logText()).toContain('[ai:orcha-action] ASK_INTERNAL relaying to AITeammate: What is the PM process?');
+    h.setRelay(withQuick(async () => reply('one sec', [{ type: 'ASK_INTERNAL', question: 'What is the PM process?' }])));
+    const r = await h.ai.processOrchaAction('ask internally about this', { source: 'slack-justme' });
+    expect(iqCalls()).toHaveLength(1);
+    expect(iqCalls()[0].opts).toMatchObject({ preferQuick: true, source: 'internal_qa' });
+    expect('isolated' in iqCalls()[0].opts).toBe(false);
+    expect(iqCalls()[0].prompt).toContain('What is the PM process?');
+    expect(logText()).toContain('[ai:orcha-action] ASK_INTERNAL -> Quick (internal Q&A): What is the PM process?');
+    expect(r.text.startsWith(QUICK_ANSWER)).toBe(true);
   });
 });
 
@@ -307,14 +315,21 @@ describe('T-MEMORY (AC-26, fix 1) with the REAL relay', () => {
     vi.restoreAllMocks();
   });
 
-  async function twoTurns(typed, turn1Reply, arm) {
+  // internalReply: the ASK_INTERNAL turn makes a second isolated call (internal Q&A,
+  // no Quick consent -> the tool-less Claude worker); it is answered with this text.
+  async function twoTurns(typed, turn1Reply, internalReply) {
     setup({ realRelay: true });
-    if (arm) arm();
     const t1 = h.ai.processOrchaAction(typed, ctxOpts(typed));
     await vi.waitFor(() => expect(spawns).toHaveLength(1));
     expect(spawns[0].args).toEqual(T.isolatedArgs(''));
     expect(procs[0].written().join('\n')).toContain(SENTINEL);   // the content reached the isolated worker
     procs[0].result(turn1Reply);
+    if (internalReply !== undefined) {
+      await vi.waitFor(() => expect(spawns).toHaveLength(2));
+      expect(spawns[1].args).toEqual(T.isolatedArgs(''));
+      procs[1].result(internalReply);
+    }
+    const nSpawns = spawns.length;
     const r1 = await t1;
     expect(fleetBrain.ask).not.toHaveBeenCalled();
     expect(fbCalls).toHaveLength(0);
@@ -329,7 +344,7 @@ describe('T-MEMORY (AC-26, fix 1) with the REAL relay', () => {
     fbCalls[0].ok(reply('nothing new'));
     const r2 = await t2;
     expect(r2.text).toBe('nothing new');
-    expect(spawns).toHaveLength(1);
+    expect(spawns).toHaveLength(nSpawns);
     return r1;
   }
 
@@ -339,7 +354,7 @@ describe('T-MEMORY (AC-26, fix 1) with the REAL relay', () => {
   });
   it('same for the ASK_INTERNAL return', async () => {
     const r1 = await twoTurns('ask internally about this', reply('one sec', [{ type: 'ASK_INTERNAL', question: 'What is it?' }]),
-      () => spies.askInternal.mockResolvedValue({ ok: true, answer: 'AITeammate: ' + SENTINEL }));
+      'Quick: ' + SENTINEL);
     expect(r1.action).toBe('internal');
     expect(r1.text).toContain(SENTINEL);
   });

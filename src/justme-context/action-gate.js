@@ -99,7 +99,7 @@ const ACTION_RULES = {
   PIN: withTarget(cmd('pin\\b'), (a, t) => unitInText(a.unit, t)),
   UNPIN: withTarget(cmd('unpin\\b'), (a, t) => unitInText(a.unit, t)),
   SCHEDULE: cmd('(?:schedule|set up)\\b[^.?!;\\n]{0,60}\\b(?:every|daily|weekly|hourly|each|at \\d)'),
-  ASK_INTERNAL: cmd('(?:ask|check with)\\b' + O + '\\b(?:internal(?:ly)?|aiteammate)\\b'),
+  ASK_INTERNAL: cmd('(?:ask|check with)\\b' + O + '\\b(?:internal(?:ly)?|aiteammate|quick)\\b'),
   SLACK: withTarget(cmd('(?:slack|send|message|dm|ping|tell|forward|share|post)\\b'), (a, t, contacts) => recipientInText('SLACK', a.recipient, t, contacts)),
   EMAIL: withTarget(cmd('(?:e-?mail|mail)\\b|(?:send|forward)\\b[^.?!;\\n]{0,60}\\b(?:e-?mail|mail)\\b'), (a, t, contacts) => recipientInText('EMAIL', a.to, t, contacts)),
   MOVE_UNIT: withTarget(cmd('(?:move|flip|mark|set|make)\\b' + O + '\\b(?:available|unavailable|active)\\b'), (a, t) => unitInText(a.unit, t)),

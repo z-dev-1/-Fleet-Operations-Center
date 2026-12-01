@@ -490,14 +490,15 @@ function GET_COMPLIANCE_REQUIREMENT(args, ctx) {
 }
 
 async function ASK_INTERNAL(args, ctx) {
-  // Authorization: ASK_INTERNAL consults the internal Amazon agent (AITeammate).
+  // Authorization: ASK_INTERNAL runs an internal Q&A query (src/orcha/internal-qa.js:
+  // the relay with preferQuick and the query-only preamble).
   // Only internal/manager senders may trigger it — never external carriers/vendors.
   const auth = profiles.authorizationSummary(ctx.profile);
   if (!auth.isInternal) {
     return { ok: false, denied: true, error: 'ASK_INTERNAL restricted to internal users' };
   }
-  // SIDE-EFFECT GATE (Part 9): asking AITeammate SENDS a real Slack message,
-  // so it is OUTBOUND activity. In Shadow mode we must not contact AITeammate;
+  // SIDE-EFFECT GATE (Part 9): the consult is an AI query (no Slack post), but
+  // it is still gated as before. In Shadow mode we do not run it;
   // we only record the proposed consult for evaluation. In Approval mode it
   // requires explicit approval unless the operator enabled ASK_INTERNAL as an
   // approved automatic action. Autonomous may consult (internal, low-risk read).
@@ -516,17 +517,20 @@ async function ASK_INTERNAL(args, ctx) {
     }
   }
   try {
-    const { askInternal } = require('../ask-internal');
+    // Source 'fas_agent' is an untrusted relay source (the question comes from
+    // an inbound Slack message): the relay skips Quick unless
+    // ai.quick.allowUntrusted is on, and Orcha / Claude answer instead.
+    const { askInternalQuick } = require('../internal-qa');
     const q = (args && args.question) || '';
-    const res = await askInternal(q);
+    const res = await askInternalQuick(q, { source: 'fas_agent' });
     if (res && res.ok) {
       // Save verified internal guidance as a REVIEWABLE knowledge draft — not
       // auto-promoted to permanent policy (Stage 9). You approve it into the
       // playbook via the knowledge-draft queue.
       try { require('./playbook').addDraft({ topic: q.slice(0, 80), guidance: res.answer, source: 'ASK_INTERNAL' }); } catch (_) {}
-      return { ok: true, verifiedFacts: [_fact('internalGuidance', res.answer, 'AITeammate')] };
+      return { ok: true, verifiedFacts: [_fact('internalGuidance', res.answer, 'internal_qa')] };
     }
-    return { ok: false, error: (res && res.error) || 'AITeammate unavailable' };
+    return { ok: false, error: (res && res.error) || 'internal Q&A unavailable' };
   } catch (e) { return { ok: false, error: e.message }; }
 }
 
