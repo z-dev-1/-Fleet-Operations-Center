@@ -162,6 +162,33 @@ function routeOf(row, opts) {
   return { route: 'proposal', vendorSync: null, why };
 }
 
+// ── Follow-up episode key (autopilot defects item 5) ──────────────────────
+/** legacyKeyOf(row) -> the pre-journey key: workRequestId + ':' + the reply-ref estimate id (or 'none'). */
+function legacyKeyOf(row) {
+  const r = _isObj(row) ? row : {};
+  const ref = replyRefOf(r);
+  return _s(r.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+}
+/**
+ * journeyKeyOf(row) -> 'J:' + row.journey.id (one key per downtime episode, whatever WR is primary) when the row
+ * carries a journey; otherwise the legacy key. The controller and evaluate both use this, so they cannot drift.
+ */
+function journeyKeyOf(row) {
+  const r = _isObj(row) ? row : {};
+  const id = _isObj(r.journey) ? _s(r.journey.id).trim() : '';
+  return id ? 'J:' + id : legacyKeyOf(r);
+}
+/**
+ * legacyKeysOf(row) -> ['<wrId>:*', ...] for the row's WR and every journey member (the WR-based keys follow-up
+ * rows, ledger rows and commitments were written under before the journey key); [] without a journey.
+ */
+function legacyKeysOf(row) {
+  const r = _isObj(row) ? row : {};
+  if (!_isObj(r.journey) || !_s(r.journey.id).trim()) return [];
+  const ids = [_s(r.workRequestId).trim()].concat((Array.isArray(r.journey.members) ? r.journey.members : []).map((m) => (_isObj(m) ? _s(m.wrId).trim() : '')));
+  return [...new Set(ids.filter(Boolean))].map((id) => id + ':*');
+}
+
 // ── Episode (MF-8) ─────────────────────────────────────────────────────────
 function episodeOf(row) {
   const r = _isObj(row) ? row : {};
@@ -338,7 +365,9 @@ function evaluate(input) {
   const cfg = _cfg(x.cfg);
   const pred = isOffsite(row, cu);
   const ref = replyRefOf(row);
-  const episodeKey = _s(row.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+  const episodeKey = journeyKeyOf(row);
+  // Ledger rows written under the WR-based keys of this journey still count (item 5 transition safety).
+  const ledgerKeys = [episodeKey].concat(legacyKeysOf(row));
   // DTNA-only unit: an owned DTNA case whose pulled cache entry has a repair order (the
   // Post to DTNA path needs it) gets a dealer item; otherwise routeOf falls through to the Relay WR.
   const dtnaRef = ref ? null : dtnaRefOf(row);
@@ -375,7 +404,7 @@ function evaluate(input) {
   if (!_hasEpisodeEvidence(row, resolver, F, episode, dc, dtnaMsgs)) return done({ gate: GATES.NO_EPISODE_EVIDENCE });
 
   const ledger = Array.isArray(x.ledger) ? x.ledger : [];
-  const last = L.lastMessages({ row, ledger, now, episode, resolver, decisivCase: dc, dtnaCase, episodeKey });
+  const last = L.lastMessages({ row, ledger, now, episode, resolver, decisivCase: dc, dtnaCase, episodeKey: ledgerKeys });
   base.last = last;
   const caseNo = caseNumberOf(row, { episode });
   const partsEtas = Array.isArray(x.partsEtas) ? x.partsEtas : [];
@@ -406,7 +435,7 @@ function evaluate(input) {
   const offsiteUpdate = () => {
     if (!pred.offsite) return [];
     const norm = L.normalizeFacts(resolver, facts);
-    const g = L.offsiteUpdateGate({ resolver, norm, last, ledger, episodeKey });
+    const g = L.offsiteUpdateGate({ resolver, norm, last, ledger, episodeKey: ledgerKeys });
     if (!g.stage) { base.relayGate = g.relayGate; return []; }
     const spec = {
       action: 'offsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts, internal, norm, ref: refOf(),
@@ -468,7 +497,11 @@ function evaluate(input) {
         facts: Object.assign({}, facts, { askedSide: q.side }, q.askedBy ? { askedBy: q.askedBy } : {}),
         repeat: null, commitment: null, escalate: false, escalateReason: null, noteAt: q.noteAt, noteSha: q.noteSha,
         side: q.side, trigger: q.trigger, gate, why: [why],
-        fingerprint: L.sha1(episodeKey + '|' + action + '|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
+        // Item 5: a dealer question backed by a dated message is keyed on the unit, not the episode key, so the
+        // same question matches across a WR flip or the journey-key switch. Undated (noteAt 0) and internal
+        // decisionNeeded items stay on the episode key so they never match an earlier downtime.
+        fingerprint: L.sha1((action === 'dealerQuestion' && q.noteAt > 0 ? _s(row.equipmentId).trim().toUpperCase() : episodeKey)
+          + '|' + action + '|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
       };
       // gateDetail tells a gate-only card (action mode off) that no dealer message backs this gate.
       return done({ decision: 'stage', items: [spec], gate, gateDetail: q.canonicalOnly ? 'decision_needed' : null });
@@ -535,7 +568,7 @@ function evaluate(input) {
   const asks = A.buildAsks(template, { facts, confirmAsks: resolver.confirmAsks, approval, now }, cfg);
   if (!asks.length) return done({ gate: gate || GATES.NOTHING_DUE, gateDetail, items: relayItems });
   const dd = L.dedupeAsks({
-    keys: asks.map((a) => a.key), template, ledger, last, resolver, now, cfg, episodeKey, etrYmd: facts.etr,
+    keys: asks.map((a) => a.key), template, ledger, last, resolver, now, cfg, episodeKey: ledgerKeys, etrYmd: facts.etr,
     partsEtaFacts: A.partsEtaFacts({ row, partsEtas, episode, now }),
     partFactAt: _newestAt(row, 'part', F), orderFactAt: _newestAt(row, 'order', F),
   });
@@ -567,6 +600,7 @@ function evaluate(input) {
 
 module.exports = {
   GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, dtnaRefOf, caseNumberOf, episodeOf, downtimeDaysOf, routeOf, evaluate,
+  journeyKeyOf, legacyKeyOf, legacyKeysOf,
   parseNotes: L.parseNotes, LINE_RE: L.LINE_RE,
   _ownedDtnaCaseNumber, _ownedOffsiteUrls, _DTNA_CASE_URL_RE,
 };

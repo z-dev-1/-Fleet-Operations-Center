@@ -75,11 +75,10 @@ const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'updateRequestRelay', 'dt
 // Outside business hours no new pending row is created for these (shadow rows still are).
 const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'proposalText', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
 
-function _fuStr(v) { return typeof v === 'string' ? v : (typeof v === 'number' && Number.isFinite(v) ? String(v) : ''); }
-// Same key as offsite-followup.evaluate: workRequestId + ':' + the reply-ref estimate id (or 'none').
+// Same key as offsite-followup.evaluate (journeyKeyOf): 'J:' + the journey id, else the legacy
+// workRequestId + ':' + the reply-ref estimate id (or 'none').
 function _fuEpisodeKey(row) {
-  const ref = followUp.replyRefOf(row);
-  return _fuStr(row && row.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+  return followUp.journeyKeyOf(row);
 }
 function _fuInHours(bh, now) {
   if (!bh || bh.enabled !== true) return true;
@@ -300,7 +299,9 @@ function createController(deps) {
     }
     eligible.sort();
     const downEpisodes = new Map(eligible.map((u) => [u, _fuEpisodeKey(x.rowsByUnit.get(u))]));
-    if (cs.closeFollowUpsNotIn({ downEpisodes, upUnits }, { now }) > 0) changed = true;
+    // Item 5 transition: open rows under a journey member's WR-based key are re-keyed, not closed.
+    const legacyKeys = new Map(eligible.map((u) => [u, followUp.legacyKeysOf(x.rowsByUnit.get(u))]));
+    if (cs.closeFollowUpsNotIn({ downEpisodes, upUnits, legacyKeys }, { now }) > 0) changed = true;
     const openCaseByUnit = new Map();
     for (const c of cs.listOpen()) openCaseByUnit.set(c.unit_id, c);
     const aiVendor = fu.scope === 'all' ? cs.openCasesWithVendorFollowUp() : new Set();
@@ -356,13 +357,21 @@ function createController(deps) {
         // step 3
         const ref = followUp.replyRefOf(row);
         const caseReasons = c ? (Array.isArray(c.reasons) ? c.reasons.slice() : []).concat(c.repair_phase ? [{ repair_phase: c.repair_phase }] : []) : [];
-        const ledger = cs.ledgerFor(u, episodeKey);
+        // Ledger rows and commitments written under the journey members' WR-based keys still count.
+        const keys = [episodeKey].concat(legacyKeys.get(u) || []);
+        const ledger = cs.ledgerFor(u, keys);
         ev = followUp.evaluate({
           row, canonicalUnit: canon[u] || canon[row.equipmentId] || null, decisivCase: ref ? decisivCache[ref.estimateId] || null : null,
-          dtnaCase: dtnaEntry, ledger, commitments: cs.commitmentsFor(u, episodeKey), partsEtas, caseReasons, aiVendorFollowUp: aiVendor.has(u), now, cfg,
+          dtnaCase: dtnaEntry, ledger, commitments: cs.commitmentsFor(u, keys), partsEtas, caseReasons, aiVendorFollowUp: aiVendor.has(u), now, cfg,
         });
         // step 4: close open rows that no longer apply.
         const items = Array.isArray(ev.items) ? ev.items : [];
+        // Item 5: a question already staged (or DM'd) under an earlier fingerprint of this journey keeps that row.
+        for (const it of items) {
+          if ((it.action !== 'dealerQuestion' && it.action !== 'decisionNeeded') || cs.followUpByFp(u, it.fingerprint)) continue;
+          const prev = cs.followUpByNote(u, it.action, it.noteAt, it.noteSha, keys);
+          if (prev && prev.fingerprint) it.fingerprint = prev.fingerprint;
+        }
         const byAction = new Map(items.map((it) => [it.action, it]));
         let oursD = null;
         let oursR = null;

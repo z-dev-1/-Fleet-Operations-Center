@@ -397,9 +397,18 @@ function _json(v, dflt) {
 }
 function _rowKeys(r) { const k = r.keys != null ? r.keys : _json(r.keys_json, []); return Array.isArray(k) ? k.map(String) : []; }
 function _rowFacts(r) { const f = r.facts != null ? r.facts : _json(r.facts_json, {}); return _isObj(f) ? f : {}; }
+/**
+ * episodeKeyMatches(keys, key): key equals one of keys, or starts with '<wrId>:' for a '<wrId>:*' entry
+ * (the legacy WR-based keys of a journey; autopilot defects item 5).
+ */
+function episodeKeyMatches(keys, key) {
+  const k = _s(key);
+  return (Array.isArray(keys) ? keys : [keys]).some((x) => { const s = _s(x); return !!s && (s.endsWith(':*') ? k.startsWith(s.slice(0, -1)) : k === s); });
+}
 function _ledger(ledger, episodeKey) {
+  const keys = (Array.isArray(episodeKey) ? episodeKey : [episodeKey]).filter((k) => !!k);
   return (Array.isArray(ledger) ? ledger : []).filter((r) => _isObj(r) && _num(r.at) != null
-    && (!episodeKey || !r.episode_key || r.episode_key === episodeKey));
+    && (!keys.length || !r.episode_key || episodeKeyMatches(keys, r.episode_key)));
 }
 
 function _relayFactsOf(row, msg) {
@@ -620,6 +629,6 @@ module.exports = {
   LINE_RE, OUR_TITLE_RE, OEM_UPDATE_RE, TO_US_RE,
   sha1, sideOfLocation, parseNotes, isQuestionToUs, isOffsiteUpdateEntry,
   relayMessages, isExternalVendorMsg, isOffsiteEcho, messageForFact, parseOurText, dtnaSideOf, dtnaMessages,
-  normalizeFacts, factsFp, asksFp, itemFp, threadLedgerRows, lastMessages, dedupeAsks, offsiteUpdateGate,
+  normalizeFacts, factsFp, asksFp, itemFp, threadLedgerRows, lastMessages, dedupeAsks, offsiteUpdateGate, episodeKeyMatches,
   _conversationEntries, _classifyRelayAuthor,
 };

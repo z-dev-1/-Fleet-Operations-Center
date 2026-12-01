@@ -226,6 +226,109 @@ describe('closes (§B12.3 step 4)', () => {
   });
 });
 
+describe('FEAT-3 item 5: follow-ups keyed on the journey, not the flipping primary WR', () => {
+  const L5 = require('../src/autopilot/fu-ledger');
+  const OF5 = require('../src/autopilot/offsite-followup');
+  const REPAIR = '983a3fb5-0000-4000-8000-000000000001';
+  const TOW = '750793ca-0000-4000-8000-000000000002';
+  const EST5 = 'https://volvopg.asist.decisiv.net/fleet/estimates/21503087';
+  const JID = 'U321908:202611200000';
+  const QAT = at(27, 15);
+  const journey = () => ({ id: JID, openedAt: at(20, 0), trackedWrId: REPAIR, members: [{ wrId: REPAIR, kind: 'dealer' }, { wrId: TOW, kind: 'tow' }], handoffs: [] });
+  // 321908 shape: a dealer note asks us to approve; the primary flips between the repair WR and its tow WR.
+  const row5 = (wr, withJourney) => mkRow('U321908', Object.assign({
+    workRequestId: wr, asistSrUrl: EST5,
+    asistNotes: utcLine(QAT, 'Pat Advisor (Example Truck Center)', 'Please approve the estimate so we can proceed'),
+  }, withJourney === false ? {} : { journey: journey() }));
+  const qs = () => fus('U321908').filter((r) => r.action === 'dealerQuestion');
+  const legacyFp = (r) => L5.sha1(REPAIR + ':21503087|dealerQuestion|note|' + r.note_at + '|' + r.note_sha);
+  const preDeploy = () => {
+    // A pass on the old row shape (no journey) stages the question under the legacy WR key; the row is then
+    // given the pre-deploy fingerprint (episode key in the hash), exactly as the previous build wrote it.
+    setup({ rows: [row5(REPAIR, false)] });
+    pass();
+    const q = qs()[0];
+    expect(q).toMatchObject({ status: 'pending', episode_key: REPAIR + ':21503087' });
+    F.engine.prepare('UPDATE ap_followup SET fingerprint = ? WHERE followup_id = ?').run(legacyFp(q), q.followup_id);
+    return q;
+  };
+
+  it('journeyKeyOf: J:<journey id> with a journey; the legacy WR key without one; legacyKeysOf lists every member WR', () => {
+    expect(OF5.journeyKeyOf(row5(REPAIR))).toBe('J:' + JID);
+    expect(OF5.journeyKeyOf(row5(TOW))).toBe('J:' + JID);
+    expect(OF5.journeyKeyOf(row5(REPAIR, false))).toBe(REPAIR + ':21503087');
+    expect(OF5.journeyKeyOf(mkRow())).toBe(EP);
+    expect(OF5.legacyKeysOf(row5(TOW))).toEqual([TOW + ':*', REPAIR + ':*']);
+    expect(OF5.legacyKeysOf(mkRow())).toEqual([]);
+  });
+
+  it('321908 replay: primary 983a3fb5 -> 750793ca -> 983a3fb5 with the same journey id: no episode_changed close, one question, one DM', () => {
+    setup({ rows: [row5(REPAIR)] });
+    pass();
+    const q = qs();
+    expect(q).toHaveLength(1);
+    expect(q[0]).toMatchObject({ status: 'pending', episode_key: 'J:' + JID });
+    const upd = fus('U321908').find((r) => r.action === 'updateRequest');
+    expect(F.cs.listDmDue().map((r) => r.followup_id)).toEqual([q[0].followup_id]);
+    expect(F.cs.markDelivered(q[0].followup_id, { at: NOW + MIN, channel: 'justme' })).toBe(true);   // the one DM
+    for (const wr of [TOW, REPAIR]) {
+      env.world.rows = [row5(wr)];
+      env.clock.advance(5 * MIN);
+      pass();
+    }
+    const all = fus('U321908');
+    expect(all.filter((r) => r.close_reason === 'episode_changed')).toEqual([]);
+    expect(qs().map((r) => [r.followup_id, r.status])).toEqual([[q[0].followup_id, 'sent_dm']]);
+    expect(F.cs.listDmDue()).toEqual([]);
+    if (upd) expect(F.cs.followUpById(upd.followup_id)).toMatchObject({ status: 'pending', episode_key: 'J:' + JID });
+  });
+
+  it('a pre-deploy open row under 983a3fb5:21503087 is re-keyed to the journey key, not closed, and stays the one question', () => {
+    const q = preDeploy();
+    env.world.rows = [row5(REPAIR)];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(F.cs.followUpById(q.followup_id)).toMatchObject({ status: 'pending', episode_key: 'J:' + JID, fingerprint: legacyFp(q), staged_at: q.staged_at });
+    expect(qs()).toHaveLength(1);
+    expect(fus('U321908').filter((r) => r.close_reason === 'episode_changed')).toEqual([]);
+    // the tow flip right after the deploy changes nothing
+    env.world.rows = [row5(TOW)];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(qs().map((r) => [r.followup_id, r.status])).toEqual([[q.followup_id, 'pending']]);
+  });
+
+  it('a question DM\'d before the deploy is not staged (or DM\'d) again under the journey key', () => {
+    const q = preDeploy();
+    expect(F.cs.markDelivered(q.followup_id, { at: NOW + MIN, channel: 'justme' })).toBe(true);
+    for (const wr of [REPAIR, TOW, REPAIR]) {
+      env.world.rows = [row5(wr)];
+      env.clock.advance(5 * MIN);
+      pass();
+    }
+    expect(qs().map((r) => [r.followup_id, r.status])).toEqual([[q.followup_id, 'sent_dm']]);
+    expect(F.cs.listDmDue()).toEqual([]);
+  });
+
+  it('ledger rows written under the legacy WR key still count after the switch (our note cooldown holds)', () => {
+    setup({ rows: [mkRow('U100')] });
+    pass();
+    const first = one();
+    const noteAt = NOW + 10 * MIN;
+    env.world.rows[0].asistNotes = utcLine(noteAt, US, renderRow(first));
+    env.clock.advance(15 * MIN);
+    pass();
+    expect(F.cs.followUpById(first.followup_id).status).toBe('sent_seen');
+    expect(F.cs.ledgerFor('U100', EP).filter((l) => l.source === 'thread').length).toBe(1);
+    // the deploy: the same unit now carries a journey; the thread ledger row keyed wr-1:900100 still gates the next ask
+    env.world.rows = [Object.assign({}, env.world.rows[0], { journey: { id: 'U100:202611100800', members: [{ wrId: 'wr-1' }] } })];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(fus().filter((r) => r.status === 'pending')).toEqual([]);
+    expect(env.ctl.followUpGateFor('U100')).toMatchObject({ gate: 'OUR_NOTE_COOLDOWN', episodeKey: 'J:U100:202611100800' });
+  });
+});
+
 describe('fleet guard (FLEET_STALE)', () => {
   it('rows [] -> no row change and lastPass.skipped; row back -> the same followup_id still pending, same staged_at; red freshness skips', () => {
     setup();

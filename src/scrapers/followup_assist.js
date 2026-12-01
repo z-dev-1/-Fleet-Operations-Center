@@ -93,8 +93,8 @@ function _chk(r) {
 function _episodeOf(row) {
   const ref = OF.replyRefOf(row);
   const ep = OF.episodeOf(row);
-  const wr = typeof row.workRequestId === 'string' || typeof row.workRequestId === 'number' ? String(row.workRequestId) : '';
-  return { ref, startMs: ep.startMs, episodeKey: wr + ':' + (ref ? ref.estimateId : 'none') };
+  // Same key as the follow-up pass (journey key, else the legacy WR key; autopilot defects item 5).
+  return { ref, startMs: ep.startMs, episodeKey: OF.journeyKeyOf(row) };
 }
 
 // ── §B6.3 write-gate import ────────────────────────────────────────────────

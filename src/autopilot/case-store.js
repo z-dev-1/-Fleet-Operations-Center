@@ -1709,21 +1709,55 @@ function closeFollowUps(list, opts) {
   });
 }
 
+// Follow-up episode keys (autopilot defects item 5): an exact key, or '<workRequestId>:*' for every legacy
+// '<workRequestId>:<estimate|none>' key of that WR.
+function _fuKeyList(keys) {
+  return (Array.isArray(keys) ? keys : [keys]).map((k) => (k == null ? '' : String(k))).filter(Boolean);
+}
+function _fuKeyMatch(keys, k) {
+  const key = String(k == null ? '' : k);
+  return _fuKeyList(keys).some((x) => (x.endsWith(':*') ? key.startsWith(x.slice(0, -1)) : key === x));
+}
+/** -> { sql: '(episode_key = ? OR episode_key LIKE ? ESCAPE ...)', args } over the key list (never empty). */
+function _fuKeyWhere(keys) {
+  const list = _fuKeyList(keys);
+  if (!list.length) return { sql: 'episode_key = ?', args: [''] };
+  const parts = [];
+  const args = [];
+  for (const x of list) {
+    if (x.endsWith(':*')) { parts.push("episode_key LIKE ? ESCAPE '\\'"); args.push(x.slice(0, -1).replace(/[\\%_]/g, (c) => '\\' + c) + '%'); }
+    else { parts.push('episode_key = ?'); args.push(x); }
+  }
+  return { sql: '(' + parts.join(' OR ') + ')', args };
+}
+
 /**
- * closeFollowUpsNotIn({ downEpisodes: Map(unit -> episodeKey), upUnits: Set(unit) }, { now }) -> number closed.
- * Units in neither set (missing from this load) keep their rows.
+ * closeFollowUpsNotIn({ downEpisodes: Map(unit -> episodeKey), upUnits: Set(unit), legacyKeys: Map(unit -> [key]) }, { now })
+ *   -> number of rows closed or re-keyed.
+ * Units in neither set (missing from this load) keep their rows. An open row of a down unit whose key is one of
+ * the unit's legacy keys (the WR-based keys before the journey key) is re-keyed to the unit's current key instead
+ * of closed, unless the unit already has an open row of that action under the current key.
  */
 function closeFollowUpsNotIn(sets, opts) {
   const x = sets || {};
   const down = x.downEpisodes instanceof Map ? x.downEpisodes : new Map();
   const up = x.upUnits instanceof Set ? x.upUnits : new Set();
+  const legacy = x.legacyKeys instanceof Map ? x.legacyKeys : new Map();
   const now = _now(opts);
   return _tx(() => {
     let n = 0;
-    for (const r of _all('SELECT followup_id, unit_id, episode_key FROM ap_followup WHERE status IN ' + FU_OPEN_SQL)) {
+    for (const r of _all('SELECT followup_id, unit_id, episode_key, action FROM ap_followup WHERE status IN ' + FU_OPEN_SQL)) {
       let reason = null;
       if (up.has(r.unit_id)) reason = 'not_down';
-      else if (down.has(r.unit_id) && down.get(r.unit_id) !== r.episode_key) reason = 'episode_changed';
+      else if (down.has(r.unit_id) && down.get(r.unit_id) !== r.episode_key) {
+        const key = down.get(r.unit_id);
+        if (_fuKeyMatch(legacy.get(r.unit_id), r.episode_key)
+          && !_get('SELECT 1 AS x FROM ap_followup WHERE unit_id = ? AND episode_key = ? AND action = ? AND status IN ' + FU_OPEN_SQL, r.unit_id, key, r.action)) {
+          n += _run('UPDATE ap_followup SET episode_key = ?, updated_at = ? WHERE followup_id = ?', key, now, r.followup_id).changes;
+          continue;
+        }
+        reason = 'episode_changed';
+      }
       if (!reason) continue;
       n += _run("UPDATE ap_followup SET status = 'closed', close_reason = ?, closed_at = ?, updated_at = ? WHERE followup_id = ?", reason, now, now, r.followup_id).changes;
     }
@@ -1789,6 +1823,16 @@ function sentFollowUpCount(sinceMs) {
 }
 function followUpByFp(unitId, fp) {
   return _parseFu(_get('SELECT * FROM ap_followup WHERE unit_id = ? AND fingerprint = ?', normUnit(unitId), String(fp)));
+}
+/**
+ * followUpByNote(unitId, action, noteAt, noteSha, keys) -> the newest row of that action for the same question
+ * (note_at + note_sha) under one of the episode keys, or null (episode-key transition, item 5).
+ */
+function followUpByNote(unitId, action, noteAt, noteSha, keys) {
+  if (!Number.isFinite(noteAt) || !noteSha) return null;
+  const w = _fuKeyWhere(keys);
+  return _parseFu(_get('SELECT * FROM ap_followup WHERE unit_id = ? AND action = ? AND note_at = ? AND note_sha = ? AND ' + w.sql
+    + ' ORDER BY staged_at DESC LIMIT 1', normUnit(unitId), String(action), noteAt, String(noteSha), ...w.args));
 }
 function followUpById(id) { return _parseFu(_get('SELECT * FROM ap_followup WHERE followup_id = ?', String(id))); }
 /** pendingFollowUpUnits() -> Map(unitId -> action) of pending rows. */
@@ -1924,9 +1968,10 @@ function upsertLedger(rows, opts) {
   const now = _now(opts);
   return _tx(() => list.reduce((n, r) => n + (r && typeof r === 'object' ? _upsertLedgerRowInTx(r, now) : 0), 0));
 }
-/** ledgerFor(unitId, episodeKey) -> ledger rows of the episode, oldest first. */
+/** ledgerFor(unitId, episodeKey | [episodeKey | '<wrId>:*']) -> ledger rows of the episode (any of the keys), oldest first. */
 function ledgerFor(unitId, episodeKey) {
-  return _all('SELECT * FROM ap_fu_ledger WHERE unit_id = ? AND episode_key = ? ORDER BY at ASC, ledger_id ASC', normUnit(unitId), String(episodeKey || ''));
+  const w = _fuKeyWhere(episodeKey);
+  return _all('SELECT * FROM ap_fu_ledger WHERE unit_id = ? AND ' + w.sql + ' ORDER BY at ASC, ledger_id ASC', normUnit(unitId), ...w.args);
 }
 
 function _upsertCommitmentInTx(c, now) {
@@ -1950,8 +1995,10 @@ function upsertCommitment(c, opts) {
   const now = _now(opts);
   return _tx(() => list.reduce((n, x) => n + _upsertCommitmentInTx(x, now), 0));
 }
+/** commitmentsFor(unitId, episodeKey | [episodeKey | '<wrId>:*']) -> commitments of the episode (any of the keys). */
 function commitmentsFor(unitId, episodeKey) {
-  return _all('SELECT * FROM ap_fu_commitment WHERE unit_id = ? AND episode_key = ? ORDER BY at ASC', normUnit(unitId), String(episodeKey || ''));
+  const w = _fuKeyWhere(episodeKey);
+  return _all('SELECT * FROM ap_fu_commitment WHERE unit_id = ? AND ' + w.sql + ' ORDER BY at ASC', normUnit(unitId), ...w.args);
 }
 /** commitmentsNeedingAi({ limit }) -> rows without a due date that were never sent to the AI, newest first. */
 function commitmentsNeedingAi(opts) {
@@ -2054,7 +2101,7 @@ module.exports = {
   claimJudgeable, applyJudgment, recordJudgeFailure, recordDmAttempt, markDelivered, upsertLedger,
   upsertCommitment, markCommitmentAiTried, reserveFuCounter, reserveDmSlot, metaSet,
   // off-site follow-up reads
-  listFollowUps, openFollowUpFor, openFollowUpsAll, recentFollowUps, sentFollowUpCount, followUpByFp, followUpById, pendingFollowUpUnits, pendingNoCaseUnits,
+  listFollowUps, openFollowUpFor, openFollowUpsAll, recentFollowUps, sentFollowUpCount, followUpByFp, followUpByNote, followUpById, pendingFollowUpUnits, pendingNoCaseUnits,
   listJudgeable, listDmDue, ledgerFor, commitmentsFor, commitmentsNeedingAi, metaGet, openCasesWithVendorFollowUp,
   FU_OPEN,
   ISSUE_KEY,

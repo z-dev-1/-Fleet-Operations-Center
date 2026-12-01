@@ -472,9 +472,8 @@ function createAutopilot(deps) {
       const items = cs.commitmentsNeedingAi({ limit: limit * 4 }).filter((c) => {
         const row = _rowOf(c.unit_id);
         if (!row) return false;
-        const ref = followUpEval.replyRefOf(row);
-        const wr = typeof row.workRequestId === 'string' || typeof row.workRequestId === 'number' ? String(row.workRequestId) : '';
-        return c.episode_key === wr + ':' + (ref ? ref.estimateId : 'none');
+        // The journey key, or one of the journey members' WR-based keys (autopilot defects item 5).
+        return fuLedger.episodeKeyMatches([followUpEval.journeyKeyOf(row)].concat(followUpEval.legacyKeysOf(row)), c.episode_key);
       }).slice(0, limit);
       return { ok: true, items };
     });
