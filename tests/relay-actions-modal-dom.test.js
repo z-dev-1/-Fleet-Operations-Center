@@ -299,6 +299,14 @@ describe('comment modal opts (Autopilot Vendor follow-up)', () => {
     await action('Submit comment').onClick();
     expect(window.relayWrites.addComment).toHaveBeenCalledWith(WR, t, '322168', { visibility: 'vendor' });
   });
+  it('FEAT-1: an Autopilot updateRequestRelay open ({ initialText } only, select left alone) posts vendor-visible', async () => {
+    // renderer autopilot.js openFollowUp opens updateRequestRelay with { initialText } and no visibility option;
+    // the modal's select defaults to Vendor, so the write-gate internal default is never reached.
+    const t = 'STATUS CHECK - AMERIT - 521008\nNEED:\n 1. CURRENT STATUS';
+    await openWith({ initialText: t });
+    await action('Submit comment').onClick();
+    expect(window.relayWrites.addComment).toHaveBeenCalledWith(WR, t, '322168', { visibility: 'vendor' });
+  });
   it('invalid opts are ignored and no opts leave the modal unchanged (no draft on open)', async () => {
     for (const o of [undefined, {}, { initialTemplate: 'free-form', autoDraft: true }, { initialText: '   ' }, { initialText: 'x'.repeat(ra.ESC_MAX + 1) }, 'x']) {
       window.relayWrites.draftAction.mockClear();

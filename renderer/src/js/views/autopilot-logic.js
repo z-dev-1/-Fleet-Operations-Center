@@ -657,7 +657,7 @@ export function scopeFilterPatch(texts) {
 
 export const FOLLOW_UP_BLOCK_TITLE = 'Vendor follow-up (requires approval — not executed by Autopilot)';
 export const FOLLOW_UP_SHADOW_LABEL = 'Shadow — would stage';
-export const FOLLOW_UP_PROPOSAL_LABEL = 'Proposal — no send path; copy it into the vendor\'s portal or call';
+export const FOLLOW_UP_PROPOSAL_LABEL = 'Proposal — no Relay Garage work order; copy it into the vendor\'s portal or call';
 export const FOLLOW_UP_NOT_EVALUATED = 'Not evaluated since restart';
 
 // Follow-up gate codes (src/autopilot/offsite-followup.js GATES) -> plain sentences. STAGED: no gate, an item is staged.
@@ -1086,10 +1086,16 @@ export function recipientLabel(action, r, cfg) {
       : (r.escalate_reason === 'no_update_3d' ? 'no update in ' + (c.escalateNoUpdateDays || 3) + ' days' : _str(r.escalate_reason).replace(/_/g, ' '));
     return 'Dealer (Decisiv thread) + escalation: ' + why;
   }
+  if (action === 'updateRequestRelay') {
+    const ref = r && _obj(r.ref) ? r.ref : {};
+    const vendor = _str(ref.vendor).trim();
+    return (vendor ? vendor + ' · ' : '') + 'Relay Garage comment (vendor-visible) · '
+      + (ref.vendorSync === 'vendor_system' ? 'also synced to vendor system' : 'Relay Garage only');
+  }
   return ({
-    dtnaUpdateRequest: 'Dealer (DTNA case)', updateRequestRelay: 'Relay WR comment', offsiteUpdate: 'Relay WR comment',
+    dtnaUpdateRequest: 'Dealer (DTNA case)', offsiteUpdate: 'Relay WR comment',
     arrivalOffsiteUpdate: 'Relay WR comment', arrivalDealerNote: 'Dealer (Decisiv thread)',
-    dealerQuestion: 'You (Just Me DM)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no send path)',
+    dealerQuestion: 'You (Just Me DM)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no Relay Garage work order)',
   })[action] || '';
 }
 

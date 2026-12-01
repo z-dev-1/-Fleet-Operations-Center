@@ -368,11 +368,11 @@ function _askKeys(item) {
   const a = item && Array.isArray(item.asks) ? item.asks : [];
   return a.map((x) => (typeof x === 'string' ? x : x && x.key)).filter(Boolean);
 }
-/** MF-2: the repeat-ask cycle is part of the fingerprint for updateRequest / dtnaUpdateRequest / proposalText. */
+/** MF-2: the repeat-ask cycle is part of the fingerprint for updateRequest / updateRequestRelay / dtnaUpdateRequest / proposalText. */
 function itemFp(item, ctx) {
   const it = item || {};
   const c = ctx || {};
-  const usesCycle = (it.action === 'updateRequest' || it.action === 'dtnaUpdateRequest' || it.action === 'proposalText')
+  const usesCycle = (it.action === 'updateRequest' || it.action === 'updateRequestRelay' || it.action === 'dtnaUpdateRequest' || it.action === 'proposalText')
     && it.template !== 'ETR_CONFIRMATION';
   const body = it.action === 'offsiteUpdate' ? factsFp(it.norm) : asksFp(_askKeys(it));
   const etr = (it.facts && it.facts.etr) || it.etr || '';

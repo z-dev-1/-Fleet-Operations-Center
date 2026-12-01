@@ -96,6 +96,14 @@ describe('fingerprints (MF-2)', () => {
     expect(L.itemFp(Object.assign({}, item, { action: 'proposalText' }), { episodeKey: EK, cycleAt: at(27) }))
       .not.toBe(L.itemFp(Object.assign({}, item, { action: 'proposalText' }), { episodeKey: EK, cycleAt: at(25) }));
   });
+  it('FEAT-1: updateRequestRelay uses the repeat cycle like updateRequest (ETR_CONFIRMATION excepted)', () => {
+    const r = Object.assign({}, item, { action: 'updateRequestRelay' });
+    expect(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) })).toBe(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) }));
+    expect(L.itemFp(r, { episodeKey: EK, cycleAt: at(27) })).not.toBe(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) }));
+    expect(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) })).not.toBe(L.itemFp(item, { episodeKey: EK, cycleAt: at(25) }));
+    const e = Object.assign({}, r, { template: 'ETR_CONFIRMATION' });
+    expect(L.itemFp(e, { episodeKey: EK, cycleAt: at(25) })).toBe(L.itemFp(e, { episodeKey: EK, cycleAt: at(27) }));
+  });
   it('ETR_CONFIRMATION with the same ETR -> same fp regardless of cycle; a new ETR -> new fp', () => {
     const e = { action: 'updateRequest', template: 'ETR_CONFIRMATION', asks: [{ key: 'ETR_CONFIRM' }], facts: { etr: '2026-11-30' } };
     expect(L.itemFp(e, { episodeKey: EK, cycleAt: at(25) })).toBe(L.itemFp(e, { episodeKey: EK, cycleAt: at(27) }));

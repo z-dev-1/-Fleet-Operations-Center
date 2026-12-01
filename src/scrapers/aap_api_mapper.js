@@ -535,15 +535,61 @@ function toFleetRow(wo, assetSummary, serviceDetail, extra = {}) {
     if (_nz(rl.type)) out.reportedLocationType = _nz(rl.type);
     if (_nz(rl.geofenceName || rl.code)) out.reportedLocationName = _nz(rl.geofenceName || rl.code);
   }
-  const dst = wo.destination && typeof wo.destination === 'object' ? wo.destination : null;
-  if (dst && (_nz(dst.type) || _nz(dst.code))) {
+  Object.assign(out, _destinationFields(wo));
+  Object.assign(out, _wrKindFields(wo, serviceDetail));
+  if (extra && extra.extract && extra.extract.enabled && serviceDetail) Object.assign(out, _extractFills(wo, serviceDetail, extra));
+  return out;
+}
+
+// WR destination (tow target). AMAZON_FACILITY yard tows carry type + code; dealer tows carry
+// type:null, code:null plus a street address, so those map street / city / lat-lng too.
+// Each key is set only when its source exists.
+function _destinationFields(wo) {
+  const out = {};
+  const _nz = (v) => (v == null ? '' : String(v).trim());
+  const dst = wo && wo.destination && typeof wo.destination === 'object' ? wo.destination : null;
+  if (!dst) return out;
+  const lat = Number(dst.latitude != null ? dst.latitude : dst.lat);
+  const lng = Number(dst.longitude != null ? dst.longitude : (dst.lng != null ? dst.lng : dst.lon));
+  const hasLatLng = dst.latitude != null || dst.lat != null ? Number.isFinite(lat) && Number.isFinite(lng) : false;
+  const street = _nz(dst.street || dst.streetAddress || dst.address1);
+  if (_nz(dst.type) || _nz(dst.code)) {
     if (_nz(dst.type)) out.destinationType = _nz(dst.type);
     if (_nz(dst.code)) out.destinationName = _nz(dst.code);
     if (_nz(dst.city)) out.destinationCity = _nz(dst.city);
     if (_nz(dst.subRegion)) out.destinationState = _nz(dst.subRegion);
+  } else if (street || _nz(dst.city) || hasLatLng) {
+    if (street) out.destinationStreet = street;
+    if (_nz(dst.city)) out.destinationCity = _nz(dst.city);
+    if (_nz(dst.subRegion || dst.state)) out.destinationState = _nz(dst.subRegion || dst.state);
+    if (hasLatLng) out.destinationLatLng = { lat, lng };
   }
-  if (extra && extra.extract && extra.extract.enabled && serviceDetail) Object.assign(out, _extractFills(wo, serviceDetail, extra));
   return out;
+}
+
+const _INTEGRATION_TYPES = { NONE: 'None', DIRECT: 'Direct', REACH: 'Reach', VENDORUI: 'VendorUi' };
+// 'None' | 'Direct' | 'Reach' | 'VendorUi', or '' when absent or unrecognised. The search item
+// spells it 'None' / 'Direct'; the WR detail spells it 'DIRECT'.
+function _normIntegration(v) {
+  const k = typeof v === 'string' ? v.trim().replace(/[\s_-]/g, '').toUpperCase() : '';
+  return _INTEGRATION_TYPES[k] || '';
+}
+
+// Fields the autopilot needs to classify and route a WR (FIX-PLAN item 1): integration type
+// (per WR, not per vendor), WR creation time, the copied-from link, repair-complete flag,
+// the WR title and the raw vendor code (row.vendor is the display name).
+function _wrKindFields(wo, serviceDetail) {
+  const w = wo || {};
+  const wr = (serviceDetail && serviceDetail.workRequest) || {};
+  const rc = wr.isRepairComplete;
+  return {
+    vendorIntegrationType:   _normIntegration(w.vendorIntegrationType) || _normIntegration(wr.vendorIntegrationType),
+    wrCreatedAt:             _epochToIso(wr.createdDateTime) || _epochToIso(w.createdDateTime) || _epochToIso(w.scheduledDateTime),
+    copiedFromWorkRequestId: wr.copiedFromWorkRequestId ? String(wr.copiedFromWorkRequestId) : '',
+    isRepairComplete:        rc === true || rc === false ? rc : null,
+    wrTitle:                 typeof w.title === 'string' ? w.title : '',
+    vendorCode:              String(w.vendor || '').trim().toUpperCase(),
+  };
 }
 
 // Map ONE work-order aggregate into the lightweight "secondary WR card" shape
@@ -568,7 +614,7 @@ function toSecondaryWR(wo, serviceDetail, opts) {
   const extComments = collectAllComments(serviceDetail);
   const cat = wo.category || '';
   const _st = woStatus(wo);
-  return {
+  return Object.assign({
     workRequestId:   id,
     vendorWorkOrderId: Array.isArray(wo.vendorWorkOrderIds) ? wo.vendorWorkOrderIds.join('; ') : '',
     vendor:          mapVendor(wo.vendor),
@@ -590,7 +636,7 @@ function toSecondaryWR(wo, serviceDetail, opts) {
     // Split View: the Relay URL for THIS work order.
     _serviceUUID:    id,
     _relayUrl:       id ? ('https://aap-na.corp.amazon.com/v2/service/' + id) : '',
-  };
+  }, _wrKindFields(wo, serviceDetail), _destinationFields(wo));
 }
 
 // Keep secondary WOs from an older row that a fresher result could not see.

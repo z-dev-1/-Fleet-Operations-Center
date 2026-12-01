@@ -41,7 +41,7 @@ function mkRow(extra) {
 const input = (row, o) => Object.assign({ row, canonicalUnit: {}, decisivCase: null, ledger: [], commitments: [], partsEtas: [],
   caseReasons: [], aiVendorFollowUp: false, now: NOW, cfg: {} }, o || {});
 const ev = (row, o) => OF.evaluate(input(row, o));
-const dealerItem = (e) => e.items.find((i) => i.action === 'updateRequest' || i.action === 'proposalText');
+const dealerItem = (e) => e.items.find((i) => i.action === 'updateRequest' || i.action === 'updateRequestRelay' || i.action === 'proposalText');
 const render = (spec, refMode) => RAD.renderUpdateRequest(spec.facts, {}, {
   followUp: { templateId: spec.template, asks: spec.asks, confirmAsks: spec.confirmAsks, repeat: spec.repeat, commitment: spec.commitment, escalate: spec.escalate, refMode },
 }).text;
@@ -167,13 +167,24 @@ describe('gates', () => {
     expect(e.gate).toBe('RECORD_READY_UNVERIFIED');
     expect(e.items.filter((i) => i.action !== 'offsiteUpdate')).toEqual([]);
   });
-  it('G5: a DTNA-only off-site unit without a case -> one proposalText spec, REF DTNA CASE <#>', () => {
+  it('G5: a DTNA-only off-site unit without a pulled case, WR set -> one updateRequestRelay spec, why DTNA case not pulled', () => {
     const row = mkRow({ asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '',
+      offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
+    const e = ev(row);
+    expect(e).toMatchObject({ decision: 'stage', gate: 'NO_REPLY_REF', gateDetail: 'dtna' });
+    const p = dealerItem(e);
+    expect(p).toMatchObject({ action: 'updateRequestRelay', template: 'UPDATE_REQUEST_REVISED', escalate: false });
+    expect(p.ref).toMatchObject({ refMode: 'relay', wrId: 'wr-1' });
+    expect(p.why).toContain('DTNA case not pulled');
+  });
+  it('G5: the same DTNA-only unit with no Relay Garage WR -> one proposalText spec, REF DTNA CASE <#>', () => {
+    const row = mkRow({ workRequestId: '', asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '',
       offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
     const e = ev(row);
     expect(e).toMatchObject({ decision: 'proposal', gate: 'NO_REPLY_REF', gateDetail: 'dtna' });
     const p = dealerItem(e);
     expect(p).toMatchObject({ action: 'proposalText', template: 'UPDATE_REQUEST_REVISED' });
+    expect(p.why).toEqual(expect.arrayContaining(['DTNA case not pulled', 'no Relay Garage work order']));
     expect(render(p, 'proposal')).toMatch(/^REF: DTNA CASE 1234567$/m);
   });
   it('G5 with a fresh dealer note -> watch, no spec', () => {
@@ -184,12 +195,12 @@ describe('gates', () => {
     expect(e.watch.reason).toBe('DEALER_FRESH');
     expect(dealerItem(e)).toBeUndefined();
   });
-  it('G1 with scope all + aiVendorFollowUp -> proposalText, gate NOT_OFFSITE, no DM even with a dealer question; scope offsite -> nothing', () => {
+  it('G1 with scope all + aiVendorFollowUp -> updateRequestRelay, gate NOT_OFFSITE, no DM even with a dealer question; scope offsite -> nothing', () => {
     const row = mkRow({ asistSrUrl: '', lifecycleReason: 'Damaged-Moderate', asistNotes: utcLine(at(27, 9), DEALER, 'Please approve the estimate'),
       offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
     const e = ev(row, { aiVendorFollowUp: true, cfg: { followUp: { scope: 'all' } } });
     expect(e.gate).toBe('NOT_OFFSITE');
-    expect(e.items.map((i) => i.action)).toEqual(['proposalText']);
+    expect(e.items.map((i) => i.action)).toEqual(['updateRequestRelay']);
     expect(ev(row, { aiVendorFollowUp: true }).items).toEqual([]);
   });
   it('G6: far ETR, last dealer update yesterday -> watch FAR_ETR_QUIET', () => {
@@ -484,5 +495,76 @@ describe('MF-1: no SQL-looking text in the new autopilot modules', () => {
       const reqs = [...src.matchAll(/require\(\s*(['"])([^'"]+)\1\s*\)/g)].map((m) => m[2]);
       expect(reqs.filter((r) => !r.startsWith('./') && r !== 'crypto'), f).toEqual([]);
     }
+  });
+});
+
+describe('routeOf (autopilot defects item 2, user decision 3)', () => {
+  const DTNA_ID = '500AbCdEfGhIjKlMnO';
+  // 521008 shape: an Amerit WR, not off-site, no Decisiv or DTNA link, reached through scope 'all' + an AI vendor case.
+  const r521008 = (extra) => mkRow(Object.assign({ equipmentId: '521008', vendor: 'Amerit', vendorIntegrationType: 'Direct', workRequestId: '81739702-aaaa',
+    asistSrUrl: '', lifecycleReason: 'Damaged-Moderate', offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } }, extra || {}));
+  const evAll = (row, o) => ev(row, Object.assign({ aiVendorFollowUp: true, cfg: { followUp: { scope: 'all' } } }, o || {}));
+  it('521008 Amerit Direct -> updateRequestRelay, refMode relay, vendor_system, stage, NOT_OFFSITE, no escalation', () => {
+    const e = evAll(r521008());
+    expect(e).toMatchObject({ decision: 'stage', gate: 'NOT_OFFSITE' });
+    expect(e.items.map((i) => i.action)).toEqual(['updateRequestRelay']);
+    const it0 = e.items[0];
+    expect(it0).toMatchObject({ escalate: false, escalateReason: null });
+    expect(it0.ref).toMatchObject({ refMode: 'relay', wrId: '81739702-aaaa', vendorSync: 'vendor_system', vendor: 'Amerit' });
+    expect(e.summary.refMode).toBe('relay');
+    expect(it0.why).not.toContain('vendor integration unknown');
+  });
+  it('Reach -> vendor_system; None and VendorUi -> rg_only; all still updateRequestRelay', () => {
+    for (const [t, sync] of [['Reach', 'vendor_system'], ['None', 'rg_only'], ['VendorUi', 'rg_only']]) {
+      const it0 = evAll(r521008({ vendorIntegrationType: t })).items[0];
+      expect(it0.action, t).toBe('updateRequestRelay');
+      expect(it0.ref, t).toMatchObject({ refMode: 'relay', vendorSync: sync });
+    }
+  });
+  it("'' (unknown) with a WR -> updateRequestRelay, rg_only, why vendor integration unknown", () => {
+    const it0 = evAll(r521008({ vendorIntegrationType: '' })).items[0];
+    expect(it0.action).toBe('updateRequestRelay');
+    expect(it0.ref).toMatchObject({ refMode: 'relay', vendorSync: 'rg_only' });
+    expect(it0.why).toContain('vendor integration unknown');
+  });
+  it('not-integrated vendors (CEI, Ryder, DSP_ENTERED) with a WR -> updateRequestRelay, rg_only', () => {
+    for (const v of ['CEI (CEI)', 'Ryder', 'DSP_ENTERED']) {
+      const it0 = evAll(r521008({ vendor: v, vendorIntegrationType: 'None' })).items[0];
+      expect(it0.action, v).toBe('updateRequestRelay');
+      expect(it0.ref, v).toMatchObject({ refMode: 'relay', vendorSync: 'rg_only', vendor: v });
+    }
+  });
+  it('no Relay Garage WR -> proposalText, refMode proposal, decision proposal, why no Relay Garage work order', () => {
+    const e = evAll(r521008({ workRequestId: '' }));
+    expect(e.decision).toBe('proposal');
+    expect(e.items.map((i) => i.action)).toEqual(['proposalText']);
+    expect(e.items[0].ref.refMode).toBe('proposal');
+    expect(e.items[0].ref.vendorSync).toBeUndefined();
+    expect(e.items[0].why).toContain('no Relay Garage work order');
+  });
+  it('a Decisiv ref (even with Direct) -> updateRequest, refMode dealer, unchanged', () => {
+    const e = ev(mkRow({ vendorIntegrationType: 'Direct', offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } }));
+    expect(e.decision).toBe('stage');
+    const it0 = dealerItem(e);
+    expect(it0.action).toBe('updateRequest');
+    expect(it0.ref.refMode).toBe('dealer');
+    expect(it0.ref.vendorSync).toBeUndefined();
+    expect(render(it0)).toContain('REF: ' + EST_URL + ' \u00B7 RO 55');
+  });
+  it('DTNA owned + pulled with a repair order -> dtnaUpdateRequest, unchanged', () => {
+    const row = mkRow({ asistSrUrl: '', offsiteShopEventUrl: DTNA_URL + '/view', dtnaCaseNumber: '1234567', vendorIntegrationType: 'Direct',
+      offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] } });
+    const e = ev(row, { dtnaCase: { caseId: DTNA_ID, caseNumber: '1234567', repairOrderId: 'ro-1', pulledAt: iso(NOW - H), comments: [] } });
+    const it0 = e.items.find((i) => i.action === 'dtnaUpdateRequest');
+    expect(it0).toBeTruthy();
+    expect(it0.ref).toMatchObject({ refMode: 'dtna', dtnaCaseId: DTNA_ID });
+  });
+  it('routeOf direct: first match wins', () => {
+    expect(OF.routeOf({ workRequestId: 'w' }, { ref: { estimateId: '1' } }).route).toBe('decisiv');
+    expect(OF.routeOf({ workRequestId: 'w' }, { dtnaOn: true }).route).toBe('dtna');
+    expect(OF.routeOf({ workRequestId: 'w', vendorIntegrationType: 'Direct' }, {})).toEqual({ route: 'relay', vendorSync: 'vendor_system', why: [] });
+    expect(OF.routeOf({ workRequestId: 'w', vendorIntegrationType: 'None' }, { dtnaWhy: 'DTNA action off' }))
+      .toEqual({ route: 'relay', vendorSync: 'rg_only', why: ['DTNA action off'] });
+    expect(OF.routeOf({ workRequestId: '  ' }, {})).toEqual({ route: 'proposal', vendorSync: null, why: ['no Relay Garage work order'] });
   });
 });

@@ -51,7 +51,8 @@ function mkEntry(extra) {
 }
 const ev = (row, o) => OF.evaluate(Object.assign({ row, canonicalUnit: {}, decisivCase: null, dtnaCase: mkEntry(), ledger: [], commitments: [],
   partsEtas: [], caseReasons: [], aiVendorFollowUp: false, now: NOW, cfg: {} }, o || {}));
-const dealer = (e) => e.items.find((i) => i.action === 'dtnaUpdateRequest' || i.action === 'proposalText' || i.action === 'updateRequest');
+const dealer = (e) => e.items.find((i) => i.action === 'dtnaUpdateRequest' || i.action === 'proposalText' || i.action === 'updateRequest'
+  || i.action === 'updateRequestRelay');
 const render = (spec, refMode) => RAD.renderUpdateRequest(spec.facts, {}, {
   followUp: { templateId: spec.template, asks: spec.asks, confirmAsks: spec.confirmAsks, repeat: spec.repeat, commitment: spec.commitment, escalate: spec.escalate, refMode },
 }).text;
@@ -78,11 +79,12 @@ describe('gates for a DTNA unit', () => {
     expect(text).not.toMatch(/http|dtna\.my\.site\.com|amazon|relay/i);
   });
 
-  it('no entry, another case id, no repair order, or mode off -> today\'s proposalText (same text) plus one why line', () => {
+  it('no entry, another case id, no repair order, or mode off -> updateRequestRelay on the WR (same text) plus one why line', () => {
     const base = ev(mkRow(), { dtnaCase: null });
-    expect(base).toMatchObject({ decision: 'proposal', gate: 'NO_REPLY_REF', gateDetail: 'dtna' });
+    expect(base).toMatchObject({ decision: 'stage', gate: 'NO_REPLY_REF', gateDetail: 'dtna' });
     const p0 = dealer(base);
-    expect(p0.action).toBe('proposalText');
+    expect(p0.action).toBe('updateRequestRelay');
+    expect(p0.ref).toMatchObject({ refMode: 'relay', wrId: 'wr-9', vendorSync: 'rg_only' });
     const cases = [
       [{ dtnaCase: null }, 'DTNA case not pulled'],
       [{ dtnaCase: mkEntry({ caseId: '500gx000009Z9Z9ZZZ' }) }, 'DTNA case not pulled'],
@@ -91,15 +93,20 @@ describe('gates for a DTNA unit', () => {
     ];
     for (const [o, why] of cases) {
       const e = ev(mkRow(), o);
-      expect(e, why).toMatchObject({ decision: 'proposal', gate: 'NO_REPLY_REF', gateDetail: 'dtna' });
+      expect(e, why).toMatchObject({ decision: 'stage', gate: 'NO_REPLY_REF', gateDetail: 'dtna' });
       const p = dealer(e);
-      expect(p.action).toBe('proposalText');
+      expect(p.action).toBe('updateRequestRelay');
       expect(p.why).toContain(why);
       expect(p.why.filter((w) => /^DTNA /.test(w))).toEqual([why]);
-      expect(render(p, 'proposal')).toBe(render(p0, 'proposal'));
+      expect(render(p, 'relay')).toBe(render(p0, 'relay'));
       expect(p.facts).toEqual(p0.facts);
       expect(p.ref.dtnaCaseId).toBe(undefined);
     }
+    // No Relay Garage work order: the old proposalText path, with the same DTNA why line.
+    const np = dealer(ev(mkRow({ workRequestId: '' }), { dtnaCase: null }));
+    expect(np.action).toBe('proposalText');
+    expect(np.why).toEqual(expect.arrayContaining(['DTNA case not pulled', 'no Relay Garage work order']));
+    expect(render(np, 'proposal').split('\n').pop()).toBe('REF: DTNA CASE 15739936');
   });
 
   it('a Decisiv reply ref always wins over a DTNA entry', () => {
@@ -297,21 +304,30 @@ describe('B12263-shaped pass', () => {
     expect(Object.keys(require.cache).some((p) => /[\\/]src[\\/]dtna[\\/]writes\.js$/.test(p))).toBe(false);
   });
 
-  it('no cache entry -> today\'s proposalText row', () => {
-    const env = setup({ entry: null });
+  // updateRequestRelay defaults to 'off'; the user's settings run it in 'approval' (report.md, defect 1).
+  const RELAY_ON = { actions: { offsiteUpdate: { mode: 'off' }, updateRequestRelay: { mode: 'approval' } } };
+  it('no cache entry -> one updateRequestRelay row on the WR (relay mode approval)', () => {
+    const env = setup({ entry: null, followUp: RELAY_ON });
     env.pass();
-    expect(env.fus().map((x) => x.action)).toEqual(['proposalText']);
+    expect(env.fus().map((x) => x.action)).toEqual(['updateRequestRelay']);
+    expect(env.fus()[0].ref).toMatchObject({ refMode: 'relay', wrId: 'wr-9' });
   });
 
-  it('mode off applies on the next pass: the DTNA row closes and the proposal is staged', () => {
-    const env = setup();
+  it('no cache entry, relay at its default off -> nothing staged', () => {
+    const env = setup({ entry: null });
+    env.pass();
+    expect(env.fus().map((x) => x.action)).toEqual([]);
+  });
+
+  it('mode off applies on the next pass: the DTNA row closes and the Relay WR request is staged', () => {
+    const env = setup({ followUp: RELAY_ON });
     env.pass();
     expect(env.fus().find((x) => x.action === 'dtnaUpdateRequest').status).toBe('pending');
     expect(env.ap.setConfig({ followUp: { actions: { dtnaUpdateRequest: { mode: 'off' } } } }).ok).toBe(true);
     env.clock.advance(MIN);
     env.pass();
     const open = env.fus().filter((x) => ['pending', 'shadow', 'watching'].includes(x.status));
-    expect(open.map((x) => x.action)).toEqual(['proposalText']);
+    expect(open.map((x) => x.action)).toEqual(['updateRequestRelay']);
   });
 
   it('mode shadow stages a shadow row; the global shadow switch does too', () => {

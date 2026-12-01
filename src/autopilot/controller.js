@@ -71,7 +71,7 @@ const DTNA_USABLE = new Set(['connected', 'pulling']);
 const FU_DOC_KEYS = Object.freeze(['fleetData', 'canonicalState', 'decisivCaseCache', 'dtnaCaseCache']);
 const FU_DEALER_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'proposalText', 'dealerQuestion', 'arrivalDealerNote']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
-const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'proposalText']);
+const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'updateRequestRelay', 'dtnaUpdateRequest', 'proposalText']);
 // Outside business hours no new pending row is created for these (shadow rows still are).
 const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'proposalText', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
 

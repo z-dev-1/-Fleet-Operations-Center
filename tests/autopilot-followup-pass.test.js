@@ -154,6 +154,21 @@ describe('closes (§B12.3 step 4)', () => {
     expect(F.cs.followUpById(id)).toMatchObject({ status: 'superseded', close_reason: 'offsite_update' });
   });
 
+  it('FEAT-1: a newer dealer update also supersedes a pending updateRequestRelay', () => {
+    const dtnaOnly = mkRow('U100', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+    setup({ rows: [dtnaOnly], autopilot: { followUp: { actions: { offsiteUpdate: { mode: 'off' }, updateRequestRelay: { mode: 'approval' } } } } });
+    pass();
+    const r = one();
+    expect(r).toMatchObject({ action: 'updateRequestRelay', status: 'pending' });
+    env.world.rows[0].offsiteFacts = {
+      facts: [etrFact('2026-11-26', at(24, 9)), etrFact('2026-12-05', NOW + H)],
+      events: [{ source: 'decisiv', side: 'dealer', via: 'note', author: 'Pat Advisor', at: iso(NOW + H) }],
+    };
+    env.clock.advance(2 * H);
+    pass();
+    expect(F.cs.followUpById(r.followup_id)).toMatchObject({ status: 'superseded', close_reason: 'offsite_update' });
+  });
+
   it('pendingExpiryHours (72 h) -> expired, and the same fingerprint is not re-staged inside the 24 h gap', () => {
     setup();
     pass();
@@ -267,8 +282,23 @@ describe('modes, global shadow, business hours, disabled', () => {
 });
 
 describe('proposalText, 28 down units, restart', () => {
-  it('a caseless DTNA-only off-site unit -> one proposalText row; mode off -> none; dismiss via unit:<U>', () => {
-    const dtna = mkRow('U300', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+  it('a caseless DTNA-only off-site unit with a Relay WR -> one updateRequestRelay row; relay mode off -> none; dismiss via unit:<U>', () => {
+    const dtna = mkRow('U301', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+    setup({ rows: [dtna] });
+    setFu({ actions: { updateRequestRelay: { mode: 'off' } } });
+    pass();
+    expect(fus('U301')).toEqual([]);
+    setFu({ actions: { updateRequestRelay: { mode: 'approval' } } });
+    pass();
+    const p = one('U301');
+    expect(p).toMatchObject({ action: 'updateRequestRelay', status: 'pending', case_id: null });
+    expect(p.ref).toMatchObject({ refMode: 'relay', wrId: dtna.workRequestId });
+    expect(p.why).toContain('DTNA case not pulled');
+    expect(env.ap.review('unit:U301', 'dismiss-followup:updateRequestRelay')).toEqual({ ok: true, followupId: p.followup_id, status: 'dismissed' });
+  });
+
+  it('a caseless DTNA-only off-site unit with no Relay WR -> one proposalText row; mode off -> none; dismiss via unit:<U>', () => {
+    const dtna = mkRow('U300', { workRequestId: '', asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
     setup({ rows: [dtna] });
     setFu({ actions: { proposalText: { mode: 'off' } } });
     pass();

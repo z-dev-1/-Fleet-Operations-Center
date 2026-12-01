@@ -263,7 +263,7 @@ describe('Vendor follow-up logic (§B13)', () => {
     const by = Object.fromEntries(items.map((m) => [m.id, m]));
     expect(by.b).toMatchObject({ title: 'Proposal text — STATUS CHECK', label: L.FOLLOW_UP_PROPOSAL_LABEL, preview: 'proposal',
       buttons: { decisiv: false, relay: false, dismiss: true } });
-    expect(L.FOLLOW_UP_PROPOSAL_LABEL).toBe('Proposal — no send path; copy it into the vendor\'s portal or call');
+    expect(L.FOLLOW_UP_PROPOSAL_LABEL).toBe('Proposal — no Relay Garage work order; copy it into the vendor\'s portal or call');
     expect(by.d).toMatchObject({ title: 'Offsite Update (Relay comment)', preview: null, ai: 'AI: send — ' + XSS, buttons: { decisiv: false, relay: true, dismiss: true } });
     expect(by.e.buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false });
     expect(by.f).toMatchObject({ preview: 'relay', buttons: { relay: true, dismiss: true } });
@@ -297,6 +297,21 @@ describe('Vendor follow-up logic (§B13)', () => {
     expect(card.text.startsWith(L.offsiteSummaryText(ro.item.facts))).toBe(true);
     expect(L.cardModel(dn.item, null, {})).toMatchObject({ preview: 'dealer', text: '', recipient: 'Dealer (Decisiv thread)' });
     expect(L.FU_ACTION_LABELS.arrivalOffsiteUpdate).toBe('Arrival update (Relay comment)');
+  });
+
+  it('FEAT-1: updateRequestRelay recipient names the vendor and whether the comment also reaches the vendor system; proposal label', () => {
+    expect(L.recipientLabel('updateRequestRelay', { ref: { refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' } }))
+      .toBe('Amerit · Relay Garage comment (vendor-visible) · also synced to vendor system');
+    expect(L.recipientLabel('updateRequestRelay', { ref: { refMode: 'relay', vendor: 'CEI (CEI)', vendorSync: 'rg_only' } }))
+      .toBe('CEI (CEI) · Relay Garage comment (vendor-visible) · Relay Garage only');
+    expect(L.recipientLabel('updateRequestRelay', { ref: { refMode: 'relay' } })).toBe('Relay Garage comment (vendor-visible) · Relay Garage only');
+    expect(L.recipientLabel('updateRequestRelay', {})).toBe('Relay Garage comment (vendor-visible) · Relay Garage only');
+    expect(L.recipientLabel('proposalText', {})).toBe('Dealer portal or phone (no Relay Garage work order)');
+    expect(L.recipientLabel('offsiteUpdate', {})).toBe('Relay WR comment');
+    const [m] = L.followUpItems([{ followup_id: 'fu_00000000000000r1', unit_id: '521008', action: 'updateRequestRelay', template: 'STATUS_CHECK',
+      status: 'pending', facts: { unit: '521008' }, ref: { refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' } }]);
+    expect(m).toMatchObject({ preview: 'relay', buttons: { relay: true, decisiv: false, dtna: false } });
+    expect(L.cardModel(m.item, null, {}).recipient).toBe('Amerit · Relay Garage comment (vendor-visible) · also synced to vendor system');
   });
 
   it('watchLine: commitment wait with weekday, watching with ETR and next check, none without a watch', () => {

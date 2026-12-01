@@ -4,7 +4,8 @@
  * §B5; mandatory fixes MF-3, MF-8, MF-9). Pure: no I/O, no clock reads, no AI.
  *
  * evaluate(input) decides, for one down unit, what (if anything) to stage: an Offsite Update
- * Relay comment, a dealer template (or proposal text when the unit has no Decisiv reply ref),
+ * Relay comment, a dealer template (routeOf: Decisiv reply, DTNA, a Relay Garage WR comment, or
+ * proposal text only when the unit has no Relay Garage work order),
  * a dealer question for the user's private channel, or an internal repair-complete flag. Gates
  * G1-G9 run in order. The input is exactly { row, canonicalUnit, decisivCase, dtnaCase, ledger,
  * commitments, partsEtas, caseReasons, aiVendorFollowUp, now, cfg }; follow-up item rows are
@@ -17,6 +18,7 @@ const T = require('./fu-timing');
 const CM = require('./fu-commitments');
 const A = require('./fu-asks');
 const CE = require('./completion-evidence');
+const WK = require('./wr-kind');
 
 const DAY = T.DAY;
 const HOUR = T.HOUR;
@@ -134,6 +136,30 @@ function _ownedDecisivUrl(r) {
     } catch (_) { /* not a URL */ }
   }
   return null;
+}
+
+// ── Route (autopilot defects item 2, user decision 3) ──────────────────────
+const ROUTE_ACTION = Object.freeze({ decisiv: 'updateRequest', dtna: 'dtnaUpdateRequest', relay: 'updateRequestRelay', proposal: 'proposalText' });
+const ROUTE_REF_MODE = Object.freeze({ decisiv: 'dealer', dtna: 'dtna', relay: 'relay', proposal: 'proposal' });
+/**
+ * routeOf(row, { ref, dtnaOn, dtnaWhy }) -> { route, vendorSync, why[] }. First match wins:
+ * a Decisiv reply ref -> 'decisiv'; a usable DTNA ref -> 'dtna'; any Relay Garage work order ->
+ * 'relay' whatever the vendor integration (integration only sets vendorSync: 'vendor_system' when
+ * the comment also reaches the vendor's own system, else 'rg_only'); no work order -> 'proposal'.
+ */
+function routeOf(row, opts) {
+  const r = _isObj(row) ? row : {};
+  const o = _isObj(opts) ? opts : {};
+  if (o.ref) return { route: 'decisiv', vendorSync: null, why: [] };
+  if (o.dtnaOn) return { route: 'dtna', vendorSync: null, why: [] };
+  const why = o.dtnaWhy ? [o.dtnaWhy] : [];
+  if (_s(r.workRequestId).trim()) {
+    const integ = WK.integrationOf(r);
+    if (integ === 'unknown') why.push('vendor integration unknown');
+    return { route: 'relay', vendorSync: integ === 'integrated' ? 'vendor_system' : 'rg_only', why };
+  }
+  why.push('no Relay Garage work order');
+  return { route: 'proposal', vendorSync: null, why };
 }
 
 // ── Episode (MF-8) ─────────────────────────────────────────────────────────
@@ -293,7 +319,7 @@ function evaluate(input) {
   const ref = replyRefOf(row);
   const episodeKey = _s(row.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
   // DTNA-only unit: an owned DTNA case whose pulled cache entry has a repair order (the
-  // Post to DTNA path needs it) gets a dealer item; otherwise today's proposal path.
+  // Post to DTNA path needs it) gets a dealer item; otherwise routeOf falls through to the Relay WR.
   const dtnaRef = ref ? null : dtnaRefOf(row);
   const dtnaEntry = _isObj(x.dtnaCase) ? x.dtnaCase : null;
   let dtnaWhy = null;
@@ -335,10 +361,13 @@ function evaluate(input) {
   const partsEta = A.partsEtaOf({ row, partsEtas, episode, now });
   const facts = buildFacts({ row, dc, dtnaCase, resolver, approval, ref, caseNo, now, partsEta, F });
   const internal = internalFactsOf(row, pred);
-  const proposal = !pred.offsite || (!ref && !dtnaOn);
-  const refMode = proposal ? 'proposal' : (dtnaOn ? 'dtna' : 'dealer');
+  const rt = routeOf(row, { ref, dtnaOn, dtnaWhy });
+  const route = rt.route;
+  const proposal = route === 'proposal';
+  const refMode = ROUTE_REF_MODE[route];
   const refOf = () => Object.assign({ refMode, caseNo, refUrl: facts.refUrl, ro: facts.ro, dtnaCaseNo: facts.dtnaCaseNo, estimateId: facts.estimateId },
-    dtnaOn ? { dtnaCaseId: dtnaRef.caseId } : {});
+    dtnaOn ? { dtnaCaseId: dtnaRef.caseId } : {},
+    route === 'relay' ? { wrId: _s(row.workRequestId).trim(), vendorSync: rt.vendorSync, vendor: _first(row.vendor) } : {});
   // Part C: the dashboard's Watching / KPI summary of the unit (dealer-facing facts only).
   base.summary = {
     stage: facts.stage, stageLabel: facts.stageLabel, etr: facts.etr, etrMissed: facts.etrMissed, partsStatus: facts.partsStatus,
@@ -492,16 +521,16 @@ function evaluate(input) {
   const noUpd = facts.lastDealerUpdateAt == null ? (facts.downtimeDays != null && facts.downtimeDays * DAY > nDays)
     : now - facts.lastDealerUpdateAt > nDays;
   // A DTNA case entry has no contacts or roles: no escalation tier.
-  const escalate = !proposal && !dtnaOn && (callEsc || noUpd);
+  const escalate = route === 'decisiv' && (callEsc || noUpd);
   const why = ['template rule ' + pick.rule];
   if (facts.etrMissed) why.push('ETR ' + facts.etr + ' passed');
   if (facts.lastDealerUpdateAt) why.push('last dealer update ' + _md(facts.lastDealerUpdateAt));
   if (active) why.push('commitment due ' + _md(active.dueAt));
-  if (dtnaWhy && proposal) why.push(dtnaWhy);
+  for (const w of rt.why) why.push(w);
   const pulledAt = dtnaCase ? _ms(dtnaCase.pulledAt) : null;
   if (pulledAt != null && now - pulledAt > DAY) why.push('DTNA data pulled ' + _md(pulledAt));
   const spec = {
-    action: proposal ? 'proposalText' : (dtnaOn ? 'dtnaUpdateRequest' : 'updateRequest'), template, asks: kept, confirmAsks: resolver.confirmAsks.slice(0, 2),
+    action: ROUTE_ACTION[route], template, asks: kept, confirmAsks: resolver.confirmAsks.slice(0, 2),
     facts, internal, ref: refOf(), repeat: dd.repeat, commitment: template === 'FOLLOW_UP' && active ? active : null,
     escalate, escalateReason: escalate ? (facts.callAttempts > 0 ? 'call_attempts' : 'no_update_3d') : null, why,
   };
@@ -510,7 +539,7 @@ function evaluate(input) {
 }
 
 module.exports = {
-  GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, dtnaRefOf, caseNumberOf, episodeOf, downtimeDaysOf, evaluate,
+  GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, dtnaRefOf, caseNumberOf, episodeOf, downtimeDaysOf, routeOf, evaluate,
   parseNotes: L.parseNotes, LINE_RE: L.LINE_RE,
   _ownedDtnaCaseNumber, _ownedOffsiteUrls, _DTNA_CASE_URL_RE,
 };
