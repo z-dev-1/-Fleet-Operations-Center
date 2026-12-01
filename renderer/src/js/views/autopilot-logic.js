@@ -1139,7 +1139,9 @@ export function dmPreviewText(row) {
   // Rows without askedSide (staged before it existed, or gate-only cards) keep the dealerQuestion wording.
   const side = _str(f.askedSide || r.side);
   const asker = side ? DM_ASKED_SIDES.has(side) : r.action !== 'decisionNeeded';
-  const who = asker ? (_str(f.dealerName) || 'Dealer') + ' asked' : 'Decision needed (internal)';
+  // A vendor question is named after the vendor (askedBy), never the dealer.
+  const name = side === 'vendor' ? (_str(f.askedBy) || 'Vendor') : (_str(f.dealerName) || 'Dealer');
+  const who = asker ? name + ' asked' : 'Decision needed (internal)';
   const lines = [
     '❓ *' + (_str(f.unit) || _str(r.unit_id)) + '* · ' + who + asked + ': "' + (asker ? '‹question from the dealer thread›' : '‹question from the case summary›') + '"',
     'CONTEXT: ' + (_str(f.stageLabel) || 'STAGE UNKNOWN') + ' · ETR ' + (_md(f.etr) || 'NONE') + ' · PARTS ' + (_str(f.partsStatus) || '—')
@@ -1196,7 +1198,8 @@ export function cardModel(row, gate, opts) {
   const r = _obj(row) ? row : null;
   const g = _obj(gate) ? gate : null;
   const m = r ? followUpItems([r])[0] : null;
-  const action = r ? _str(r.action) : 'dealerQuestion';
+  // A gate-only card is a dealer question unless the pass said no dealer message backs the gate.
+  const action = r ? _str(r.action) : (g && g.gateDetail === 'decision_needed' ? 'decisionNeeded' : 'dealerQuestion');
   const f = r && _obj(r.facts) ? r.facts : (_sum(g) || {});
   const unit = _str((r && r.unit_id) || (g && g.unit) || f.unit);
   const status = r ? _str(r.status) : 'open';
@@ -1217,7 +1220,7 @@ export function cardModel(row, gate, opts) {
   if (action === 'proposalText') textLabel = 'Proposal text (copy it into the portal or a call)';
   else if (action === 'completeFlag') { text = completeFlagText(r); textLabel = 'Flag'; }
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
-  else if (action === 'decisionNeeded') { text = dmPreviewText(r); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }
+  else if (action === 'decisionNeeded') { text = dmPreviewText(r || { unit_id: unit, facts: f, action }); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }
   else if (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate') {
     const arrived = action === 'arrivalOffsiteUpdate' ? arrivalFactLine(f.arrivedAt) : '';
     text = offsiteSummaryText(f) + (arrived ? '\n' + arrived : '');

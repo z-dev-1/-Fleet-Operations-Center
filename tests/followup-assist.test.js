@@ -563,7 +563,7 @@ describe('§B11 dealer question -> Just Me DM', () => {
     expect(d2.slack.sendToChannel).not.toHaveBeenCalled();
   });
 
-  it('FEAT-2: a vendor-visible Relay vendor question is DMd as "<dealer> asked" with the Relay text', async () => {
+  it('FEAT-2: a vendor-visible Relay vendor question is DMd as "<vendor> asked" with the Relay text', async () => {
     const t = at(27, 9);
     const d = new Date(t);
     setup({ rows: [mkRow('U300', {
@@ -576,7 +576,9 @@ describe('§B11 dealer question -> Just Me DM', () => {
     const deps = mkDeps();
     await run(deps);
     expect(deps.slack.sendToChannel).toHaveBeenCalledTimes(1);
-    expect(deps.slack.sendToChannel.mock.calls[0][1]).toContain('*U300* \u00B7 Example Truck Center asked (11/27 09:00): "Please approve the estimate so we can proceed');
+    expect(question().facts.askedBy).toBe('COX');
+    expect(deps.slack.sendToChannel.mock.calls[0][1]).toContain('*U300* \u00B7 COX asked (11/27 09:00): "Please approve the estimate so we can proceed');
+    expect(deps.slack.sendToChannel.mock.calls[0][1]).not.toContain('Example Truck Center asked');
   });
 
   it('_dmText escapes Slack control sequences in dealer text', () => {

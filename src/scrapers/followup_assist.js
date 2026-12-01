@@ -400,8 +400,10 @@ async function _dmStep(ap, cfg, d, now, ch, out) {
     const f = _isObj(item.facts) ? item.facts : {};
     // Rows staged before askedSide existed: a note-backed question came from the dealer side.
     const side = _s(f.askedSide) || (CANONICAL_TRIGGERS.some((t) => _sha1('canonical|' + t) === _s(item.note_sha)) ? '' : 'dealer');
+    // A vendor question is named after the vendor (askedBy), never the dealer.
+    const asker = side === 'vendor' ? (_s(f.askedBy) || 'Vendor') : f.dealerName;
     const spec = {
-      unit: f.unit || item.unit_id, dealer: f.dealerName ? _clean(f.dealerName, 80, d) : null, side, askedAt: item.note_at, question,
+      unit: f.unit || item.unit_id, dealer: asker ? _clean(asker, 80, d) : null, side, askedAt: item.note_at, question,
       stageLabel: f.stageLabel, etr: f.etr, parts: f.partsStatus, downDays: Number.isFinite(f.downtimeDays) ? f.downtimeDays : null,
       decisivUrl: f.refUrl, serviceUrl: ur.row.serviceUrl,
     };

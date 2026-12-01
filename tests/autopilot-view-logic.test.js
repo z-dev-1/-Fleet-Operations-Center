@@ -321,10 +321,20 @@ describe('Vendor follow-up logic (§B13)', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0].row.action).toBe('decisionNeeded');
     // dmPreviewText by side: vendor / dealer / oem -> "<dealer> asked"; internal -> "Decision needed (internal)".
-    for (const side of ['dealer', 'oem', 'vendor']) {
+    for (const side of ['dealer', 'oem']) {
       expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', dealerName: 'Example Dealer', askedSide: side } }).split('\n')[0])
         .toBe('❓ *B1* · Example Dealer asked: "‹question from the dealer thread›"');
     }
+    // A vendor question names the vendor (askedBy), never the dealer.
+    expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', dealerName: 'Example Dealer', askedSide: 'vendor', askedBy: 'COX' } }).split('\n')[0])
+      .toBe('❓ *B1* · COX asked: "‹question from the dealer thread›"');
+    expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', dealerName: 'Example Dealer', askedSide: 'vendor' } }).split('\n')[0])
+      .toBe('❓ *B1* · Vendor asked: "‹question from the dealer thread›"');
+    // Gate-only card (decisionNeeded mode off): gateDetail decision_needed renders the internal decision, not "Dealer asked us".
+    const gOnly = L.cardModel(null, { unit: 'U321908', gate: 'WE_OWE_DECISION', gateDetail: 'decision_needed' }, {});
+    expect(gOnly).toMatchObject({ action: 'decisionNeeded', kind: { tag: '🧭 Decision needed (internal)' } });
+    expect(gOnly.text.split('\n')[0]).toBe('❓ *U321908* · Decision needed (internal): "‹question from the case summary›"');
+    expect(L.cardModel(null, { unit: 'U1', gate: 'WE_OWE_REPLY' }, {}).kind.tag).toBe('❓ Dealer asked us');
     expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', askedSide: 'internal' } }).split('\n')[0])
       .toBe('❓ *B1* · Decision needed (internal): "‹question from the case summary›"');
     expect(L.whySentence('vendor comment asks us')).toBe('The vendor\'s latest Relay comment asks us a question.');

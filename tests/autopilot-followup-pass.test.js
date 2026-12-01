@@ -154,6 +154,22 @@ describe('closes (§B12.3 step 4)', () => {
     expect(F.cs.followUpById(id)).toMatchObject({ status: 'superseded', close_reason: 'offsite_update' });
   });
 
+  it('FEAT-2 fix: a pending decisionNeeded closes sent_seen on our next Decisiv note and is not staged again', () => {
+    setup();
+    env.world.docs.canonicalState = { units: { U100: { decisionRequired: true, decisionQuestion: 'Approve the supplement?' } } };
+    pass();
+    const dn = fus().find((r) => r.action === 'decisionNeeded');
+    expect(dn).toMatchObject({ status: 'pending' });
+    expect(env.ctl.followUpGateFor('U100')).toMatchObject({ gate: 'WE_OWE_DECISION', gateDetail: 'decision_needed' });
+    env.world.rows[0].asistNotes = utcLine(NOW + 10 * MIN, US, 'Supplement approved, please proceed');
+    env.clock.advance(15 * MIN);
+    pass();
+    expect(F.cs.followUpById(dn.followup_id)).toMatchObject({ status: 'sent_seen', close_reason: 'our_note' });
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(fus().filter((r) => r.action === 'decisionNeeded').map((r) => r.status)).toEqual(['sent_seen']);
+  });
+
   it('FEAT-1: a newer dealer update also supersedes a pending updateRequestRelay', () => {
     const dtnaOnly = mkRow('U100', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
     setup({ rows: [dtnaOnly], autopilot: { followUp: { actions: { offsiteUpdate: { mode: 'off' }, updateRequestRelay: { mode: 'approval' } } } } });

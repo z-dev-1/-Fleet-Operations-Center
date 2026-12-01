@@ -276,12 +276,16 @@ function _questionTrigger(row, cu, dc, episode, now, dtnaMsgs) {
   // Relay: only a verified external vendor comment (not Internal Only, not RelayGarage, not tow logistics) counts.
   const relay = L.relayMessages(row, { now, episode });
   const ext = relay.filter(L.isExternalVendorMsg);
-  const relayOurs = relay.filter((m) => m.side === 'amazon');
+  // Only our vendor-visible Relay comments answer the vendor; an Internal Only note of ours does not.
+  const relayOurs = relay.filter((m) => m.side === 'amazon' && m.internal === false);
   const lastOursAt = Math.max(newestOurs || 0, relayOurs.length ? relayOurs[relayOurs.length - 1].at : 0) || null;
   const newestExt = ext.length ? ext[ext.length - 1] : null;
+  const vendorName = _first(row.vendor);
+  const extEntry = newestExt ? { side: 'dealer', text: newestExt.text, location: newestExt.author } : null;
+  // The author is matched against the dealer names and, separately, the vendor name.
   if (newestExt && (lastOursAt == null || newestExt.at > lastOursAt)
-    && L.isQuestionToUs({ side: 'dealer', text: newestExt.text, location: newestExt.author }, [row.dealerName, dc.dealerShortName, row.vendor])) {
-    return { trigger: null, noteAt: newestExt.at, noteSha: L.sha1(newestExt.text), side: 'vendor' };
+    && (L.isQuestionToUs(extEntry, [row.dealerName, dc.dealerShortName]) || L.isQuestionToUs(extEntry, [vendorName]))) {
+    return { trigger: null, noteAt: newestExt.at, noteSha: L.sha1(newestExt.text), side: 'vendor', askedBy: vendorName || _first(newestExt.author) };
   }
   let trigger = null;
   const awaiting = cu.awaitingReply;
@@ -295,6 +299,7 @@ function _questionTrigger(row, cu, dc, episode, now, dtnaMsgs) {
   return {
     trigger, noteAt: newestOff ? newestOff.at : 0, noteSha: L.sha1('canonical|' + trigger),
     side: backed ? (newestAny === newestExt ? 'vendor' : newestAny.side) : 'internal', canonicalOnly: !backed,
+    askedBy: backed && newestAny === newestExt ? vendorName || _first(newestExt.author) : null,
   };
 }
 
@@ -459,12 +464,14 @@ function evaluate(input) {
       const why = q.canonicalOnly ? 'canonical ' + q.trigger + ' (no vendor message)'
         : (q.trigger ? 'canonical ' + q.trigger : (q.side === 'vendor' ? 'vendor comment asks us' : 'dealer note asks us'));
       const spec = {
-        action, template: 'JUSTME_QUESTION', asks: [], confirmAsks: [], facts: Object.assign({}, facts, { askedSide: q.side }), internal, ref: refOf(),
+        action, template: 'JUSTME_QUESTION', asks: [], confirmAsks: [], internal, ref: refOf(),
+        facts: Object.assign({}, facts, { askedSide: q.side }, q.askedBy ? { askedBy: q.askedBy } : {}),
         repeat: null, commitment: null, escalate: false, escalateReason: null, noteAt: q.noteAt, noteSha: q.noteSha,
         side: q.side, trigger: q.trigger, gate, why: [why],
         fingerprint: L.sha1(episodeKey + '|' + action + '|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
       };
-      return done({ decision: 'stage', items: [spec], gate });
+      // gateDetail tells a gate-only card (action mode off) that no dealer message backs this gate.
+      return done({ decision: 'stage', items: [spec], gate, gateDetail: q.canonicalOnly ? 'decision_needed' : null });
     }
   }
 

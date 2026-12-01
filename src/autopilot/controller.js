@@ -377,7 +377,9 @@ function createController(deps) {
         const toClose = [];
         for (const r of openByUnit.get(u) || []) {
           if (r.episode_key !== episodeKey) continue;
-          const oursAt = FU_DEALER_ACTIONS.has(r.action) ? oursD : (FU_RELAY_ACTIONS.has(r.action) ? oursR : null);
+          // decisionNeeded (internal, on no channel) closes on our next post on either channel.
+          const oursAt = FU_DEALER_ACTIONS.has(r.action) ? oursD : (FU_RELAY_ACTIONS.has(r.action) ? oursR
+            : (r.action === 'decisionNeeded' && (oursD != null || oursR != null) ? Math.max(oursD || 0, oursR || 0) : null));
           const it = byAction.get(r.action);
           let close = null;
           if (oursAt != null && oursAt > r.staged_at) close = ['sent_seen', 'our_note'];

@@ -628,4 +628,29 @@ describe('FEAT-2: dealerQuestion only for a verified external message; canonical
     expect(dq.items[0]).toMatchObject({ side: 'dealer', trigger: 'decision_required' });
     expect(older.items[0].fingerprint).not.toBe(dq.items[0].fingerprint);
   });
+  it('fix: an Internal Only comment of ours after a vendor-visible question does not answer it', () => {
+    const e = ev(relayRow([[at(26, 9), 'COX', ASK, 'vendor', false], [at(27, 9), 'remalcol', 'Asked the DSP about the approval', 'amazon', true]]));
+    expect(acts(e)).toEqual(['dealerQuestion']);
+    expect(e.items[0]).toMatchObject({ side: 'vendor', noteAt: at(26, 9) });
+  });
+  it('fix: a vendor question names the vendor (row.vendor, else the author) in facts.askedBy', () => {
+    expect(ev(relayRow([[at(27, 9), 'COX', ASK, 'vendor', false]])).items[0].facts.askedBy).toBe('COX');
+    const named = ev(relayRow([[at(27, 9), 'jdoe', ASK, 'vendor', false]], { vendor: 'Velociti' }));
+    expect(named.items[0].facts.askedBy).toBe('Velociti');
+    const backed = ev(relayRow([[at(27, 9), 'jdoe', 'Unit is on the lift', 'vendor', false]], { vendor: 'Velociti' }), { canonicalUnit: { awaitingReply: ['approval'] } });
+    expect(backed.items[0].facts.askedBy).toBe('Velociti');
+    // A dealer note question carries no askedBy.
+    expect(ev(mkRow({ asistNotes: utcLine(at(26), DEALER, 'Unit is in the bay') }), { canonicalUnit: { decisionRequired: true } }).items[0].facts.askedBy).toBeUndefined();
+  });
+  it('fix: a "?" vendor comment whose author matches the vendor name (not the dealer name) -> dealerQuestion', () => {
+    const e = ev(relayRow([[at(27, 9), 'Velociti Svc', 'Which PO should we bill this to?', 'vendor', false]], { vendor: 'Velociti' }));
+    expect(acts(e)).toEqual(['dealerQuestion']);
+    expect(e.items[0]).toMatchObject({ side: 'vendor', why: ['vendor comment asks us'] });
+    // Without the vendor-name match the same "?" comment is not a question to us.
+    expect(acts(ev(relayRow([[at(27, 9), 'jdoe', 'Which PO should we bill this to?', 'vendor', false]], { vendor: 'Velociti' })))).not.toContain('dealerQuestion');
+  });
+  it('fix: gateDetail is decision_needed for a canonical-only decision, null for a dealerQuestion', () => {
+    expect(ev(relayRow([[at(27, 9), 'remalcol', 'note', 'amazon', true]]), { canonicalUnit: { decisionRequired: true } }).gateDetail).toBe('decision_needed');
+    expect(ev(relayRow([[at(27, 9), 'COX', ASK, 'vendor', false]])).gateDetail).toBeNull();
+  });
 });
