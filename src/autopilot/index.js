@@ -32,7 +32,7 @@ try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = {
 // Off-site follow-up facade (design §B12.4, §B13, §B19).
 const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
 const FU_DISMISS_PREFIX = 'dismiss-followup:';
-const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded']);
+const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
 const FU_JUDGE_SPACING_MS = 10 * 60000;
@@ -355,7 +355,8 @@ function createAutopilot(deps) {
     const relay = FU_RELAY_ACTIONS.has(action);
     const keys = (Array.isArray(row.asks) ? row.asks : []).map((a) => (a && typeof a === 'object' ? a.key : a)).filter(Boolean);
     const norm = row.resolver && row.resolver.norm ? row.resolver.norm : null;
-    const ledgerRow = {
+    // A tow check is about the tow WR, not a dealer ask: no ledger row (it must not dedupe a later dealer ask).
+    const ledgerRow = action === 'towCheck' ? null : {
       unit_id: unit, episode_key: row.episode_key, channel: relay ? 'relay' : (action === 'dtnaUpdateRequest' ? 'dtna' : 'decisiv'), what: relay ? 'facts' : 'asks',
       fp: relay ? fuLedger.factsFp(norm || {}) : fuLedger.asksFp(keys),
       keys_json: relay ? null : JSON.stringify(keys), facts_json: relay && norm ? JSON.stringify(norm) : null, at: now,

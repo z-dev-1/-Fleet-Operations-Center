@@ -111,10 +111,10 @@ const DEFAULTS = Object.freeze({
 });
 
 // Off-site follow-up loop (off-site follow-up design §B15). Not part of cfgFp.
-const FU_ACTIONS = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded']);
+const FU_ACTIONS = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck']);
 const FU_MODES = Object.freeze(['off', 'shadow', 'approval', 'auto']);
 // `auto` is refused for these actions in main (patch -> LOCKED_V2; stored -> approval + warning).
-const AUTO_LOCKED = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded']);
+const AUTO_LOCKED = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck']);
 const FU_SCOPES = Object.freeze(['offsite', 'all']);
 const FU_INT_FIELDS = Object.freeze({
   staleHours: { min: 1, max: 168 },
@@ -131,6 +131,9 @@ const FU_INT_FIELDS = Object.freeze({
   maxAsks: { min: 1, max: 5 },
   dmHourlyMax: { min: 1, max: 30 },
   pruneDays: { min: 7, max: 90 },
+  // Tow clock (autopilot defects item 6): wall-clock hours from the tow WR's creation.
+  towNudgeHours: { min: 1, max: 72 },
+  towBreachHours: { min: 1, max: 72 },
 });
 const FU_BOOL_FIELDS = Object.freeze(['enabled', 'shadow', 'businessDays', 'aiCommitmentFallback', 'aiJudgment', 'escalateOnCallAttempts', 'linksBlock', 'repeatRequestLine']);
 const FU_CONFIDENCE = Object.freeze({ min: 0.5, max: 1 });
@@ -149,6 +152,7 @@ const FU_DEFAULTS = Object.freeze({
     arrivalOffsiteUpdate: Object.freeze({ mode: 'shadow' }),
     arrivalDealerNote: Object.freeze({ mode: 'shadow' }),
     decisionNeeded: Object.freeze({ mode: 'approval' }),
+    towCheck: Object.freeze({ mode: 'approval' }),
   }),
   scope: 'offsite',
   staleHours: 24,
@@ -173,6 +177,8 @@ const FU_DEFAULTS = Object.freeze({
   dmHourlyMax: 6,
   businessHours: Object.freeze({ enabled: false, start: 7, end: 18, days: Object.freeze([1, 2, 3, 4, 5]) }),
   pruneDays: 30,
+  towNudgeHours: 20,
+  towBreachHours: 24,
 });
 
 const DOMICILE_RE = /^[A-Z0-9]{2,10}$/;
@@ -294,6 +300,7 @@ function _resolveFollowUp(src, warnings) {
     ourAskCooldownHours: out.ourAskCooldownHours, restageGapHours: out.restageGapHours, pendingExpiryHours: out.pendingExpiryHours,
     closeThresholdHours: out.closeThresholdHours, maxAsks: out.maxAsks, linksBlock: out.linksBlock,
     repeatRequestLine: out.repeatRequestLine, dmHourlyMax: out.dmHourlyMax, businessHours: out.businessHours, pruneDays: out.pruneDays,
+    towNudgeHours: out.towNudgeHours, towBreachHours: out.towBreachHours,
   };
 }
 

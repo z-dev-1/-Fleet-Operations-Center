@@ -420,9 +420,10 @@ const TITLES = Object.freeze({
   OFFSITE_UPDATE: 'OFFSITE',
   JUSTME_QUESTION: '\u2753',
   COMPLETE_FLAG: '\u2705 REPAIR COMPLETE',
+  TOW_CHECK: 'TOW CHECK',
 });
 const FU_TEMPLATE_IDS = Object.freeze(['CONFIRMATION_NEEDED', 'FOLLOW_UP', 'UPDATE_REQUEST_REVISED', 'PARTS_UPDATE_REQUEST',
-  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST']);
+  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST', 'TOW_CHECK']);
 const FU_REF_MODES = Object.freeze(['dealer', 'relay', 'proposal', 'dtna']);
 const FU_REASON_TEMPLATES = Object.freeze(['UPDATE_REQUEST', 'UPDATE_REQUEST_REVISED', 'FOLLOW_UP', 'PARTS_UPDATE_REQUEST']);
 const FU_MAX_LINES = 10;
@@ -541,6 +542,9 @@ function _renderFollowUp(facts, slots, fu, contacts) {
       const t = _fuStr(_fuPlain(c) ? c.text : c).toUpperCase();
       if (FU_CONFIRM_TEXT_RE.test(t)) known.push(t.replace(/\.$/, '') + '.');
     }
+  } else if (id === 'TOW_CHECK') {
+    const tl = towLine(f);
+    if (tl) known.push(tl);
   }
   const calls = Number(f.callAttempts) || 0;
   let note = null;
@@ -561,6 +565,26 @@ function _renderFollowUp(facts, slots, fu, contacts) {
   if (lines.length > FU_MAX_LINES) lines = build(false, false);
   lines = lines.slice(0, FU_MAX_LINES).filter(_fuLineSafe);
   return toCaps(lines.join('\n')).slice(0, DRAFT_MAX);
+}
+
+// Autopilot defects item 6: the TOW_CHECK fact line, or null without tow facts. Twin of renderer
+// relay-actions.js towLine (tests/followup-template-parity.test.js).
+// 'TOW <UNIT> <FROM> → <TO> (<DIRECTION>): WR CREATED 11/29 2:10 PM, 21 H AGO, NO PICKUP/COMPLETION SEEN'
+function towLine(f) {
+  const x = _fuPlain(f) ? f : {};
+  const created = typeof x.towCreatedAt === 'number' && Number.isFinite(x.towCreatedAt) ? x.towCreatedAt : null;
+  const dir = _fuStr(x.towDirection);
+  if (created == null && !dir) return null;
+  const route = [_fuStr(x.unit), (_fuStr(x.towFrom) || '?') + ' \u2192 ' + (_fuStr(x.towTo) || '?')].filter(Boolean).join(' ');
+  const tail = [];
+  if (created != null) {
+    const d = new Date(created);
+    const h = d.getHours();
+    tail.push('WR CREATED ' + _fuMd(created) + ' ' + (h % 12 || 12) + ':' + _pad(d.getMinutes()) + (h < 12 ? ' AM' : ' PM'));
+  }
+  if (typeof x.towHours === 'number' && Number.isFinite(x.towHours) && x.towHours >= 0) tail.push(Math.floor(x.towHours) + ' H AGO');
+  tail.push('NO PICKUP/COMPLETION SEEN');
+  return 'TOW ' + route + (dir ? ' (' + dir + ')' : '') + ': ' + tail.join(', ');
 }
 
 // opts.followUp (a plain object with a known templateId) renders an off-site follow-up
@@ -809,5 +833,5 @@ module.exports = {
   collectFacts, freshnessOf, guardSlot,
   renderOffsiteUpdate, renderUpdateRequest, renderHveEstSubmitted, renderEscalationReason,
   buildActionPrompt, draftAction, _setDepsForTest,
-  TITLES, FU_TEMPLATE_IDS, formatDays, ARRIVAL_TITLE, arrivalLine,
+  TITLES, FU_TEMPLATE_IDS, formatDays, ARRIVAL_TITLE, arrivalLine, towLine,
 };

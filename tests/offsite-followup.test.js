@@ -420,6 +420,22 @@ describe('repair timeline §11.2: AWAITING_TOW gate (320170, MF-1) and credible 
     expect(actions(e)[0]).toBe('completeFlag');
     expect(e.resolver.fields.stage).toMatchObject({ value: 'ready', source: 'offsite' });
   });
+  it('FEAT-3 item 6: u321908 with the tow WR 750793ca primary and no open repair WR -> TOW_WO: no dealerQuestion, no completeFlag', () => {
+    const towAt = U321908.NOW - 22 * H;
+    const tow = U321908.row({
+      workRequestId: '750793ca-0000-4000-8000-000000000002', vendor: 'FLEETNET', vendorCode: 'FLEETNET', vendorIntegrationType: 'Direct',
+      level1: 'Tow', level2: 'Mechanical Issue', wrTitle: 'TOW 321908 to the dealer', serviceState: 'Scheduled', completed: '',
+      wrCreatedAt: iso(towAt), created: iso(towAt), _secondaryWRs: [],
+    });
+    const e = evAt(tow, { decisivCase: U321908.decisivCase(), now: U321908.NOW, canonicalUnit: { decisionRequired: true } });
+    expect(e).toMatchObject({ decision: 'watch', gate: 'TOW_WO' });
+    expect(actions(e)).toEqual(['towCheck']);
+    expect(e.items[0]).toMatchObject({ escalate: false, ref: { refMode: 'internal' }, facts: { towHours: 22, towStage: 'nudge' } });
+    // The same row with the repair WR still open as a secondary is evaluated as before (no TOW_WO).
+    const withRepair = Object.assign({}, tow, { _secondaryWRs: [{ workRequestId: '983a3fb5-0eff-4380-a18f-07b836ddd53e', vendor: 'Volvo (ASIST)', vendorCode: 'VOLVO',
+      level1: 'Electrical; Body', serviceState: 'Scheduled', completed: '', _wrType: 'unplanned', serviceCategory: 'UNPLANNED' }] });
+    expect(evAt(withRepair, { decisivCase: U321908.decisivCase(), now: U321908.NOW }).gate).not.toBe('TOW_WO');
+  });
 });
 describe('repair timeline §16: arrival items (D11, D30, MF-11)', () => {
   const ARR = at(27, 14, 5);

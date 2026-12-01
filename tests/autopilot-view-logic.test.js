@@ -299,6 +299,35 @@ describe('Vendor follow-up logic (§B13)', () => {
     expect(L.FU_ACTION_LABELS.arrivalOffsiteUpdate).toBe('Arrival update (Relay comment)');
   });
 
+  it('FEAT-3 item 6: towCheck is an internal card at the nudge and a vendor-visible Relay comment on the tow WR at the breach', () => {
+    expect(L.CARD_KINDS.towCheck).toEqual({ key: 'relay', tag: '🚚 Tow check' });
+    expect(L.FU_ACTION_LABELS.towCheck).toBe('Tow check');
+    expect(L.STAGED_ACTIONS).toContain('towCheck');
+    expect(L.GATE_SENTENCES.TOW_WO).toBeTruthy();
+    const created = new Date(2026, 10, 27, 14, 5).getTime();
+    const facts = { unit: 'U321908', towWrId: 'tow-1', towFrom: 'ABE40', towTo: 'MIMY01', towDirection: 'yard-to-yard', towCreatedAt: created, towHours: 21 };
+    const nudge = FU({ action: 'towCheck', template: 'TOW_CHECK', asks: [], why: ['tow WR created 11/27 2:05 PM, 21 h ago, no pickup/completion seen'],
+      facts, ref: { refMode: 'internal', wrId: 'tow-1', vendor: 'FLEETNET' } });
+    const [ni] = L.followUpItems([nudge]);
+    expect(ni).toMatchObject({ title: 'Tow check', preview: null, buttons: { decisiv: false, dtna: false, relay: false, dismiss: true } });
+    const nc = L.cardModel(nudge, null, {});
+    expect(nc.kind.tag).toBe('🚚 Tow check');
+    expect(nc.recipient).toBe('You (internal tow check, nothing is sent)');
+    expect(nc.text).toBe('🚚 TOW U321908 ABE40 → MIMY01 (yard-to-yard): WR created 11/27 2:05 PM, 21 h ago, no pickup/completion seen');
+    expect(nc.textLabel).toMatch(/nothing is sent/);
+    const breach = FU({ action: 'towCheck', template: 'TOW_CHECK', escalate: true, escalate_reason: 'tow_overdue',
+      asks: [{ key: 'CURRENT_STATUS', text: 'PLEASE CONFIRM TOW ETA / PICKUP STATUS' }], facts: Object.assign({}, facts, { towHours: 25 }),
+      ref: { refMode: 'relay', wrId: 'tow-1', vendorSync: 'vendor_system', vendor: 'FLEETNET' } });
+    const [bi] = L.followUpItems([breach]);
+    expect(bi).toMatchObject({ preview: 'relay', buttons: { relay: true, dismiss: true, decisiv: false } });
+    const bc = L.cardModel(breach, null, {});
+    expect(bc.recipient).toBe('FLEETNET · Relay Garage comment on the tow WR (vendor-visible) · also synced to vendor system');
+    expect(bc.text).toBe('');
+    expect(L.recipientLabel('towCheck', Object.assign({}, breach, { ref: { refMode: 'relay', wrId: 'tow-1', vendorSync: 'rg_only', vendor: 'FLEETNET' } })))
+      .toBe('FLEETNET · Relay Garage comment on the tow WR (vendor-visible) · Relay Garage only');
+    expect(L.stagedEntries({ ok: true, enabled: true, items: [nudge], recent: [], gates: [] })).toHaveLength(1);
+  });
+
   it('FEAT-2: decisionNeeded card is "🧭 Decision needed (internal)", never "Dealer asked"; dealerQuestion keeps its label', () => {
     expect(L.CARD_KINDS.decisionNeeded).toEqual({ key: 'question', tag: '🧭 Decision needed (internal)' });
     expect(L.CARD_KINDS.dealerQuestion.tag).toBe('❓ Dealer asked us');
@@ -519,6 +548,11 @@ describe('the view in a fake DOM', () => {
         facts: { unit: 'B13014', dealerName: 'Example Truck Center', stageLabel: 'Repair', arrivedAt: new Date(2026, 10, 27, 14, 5).getTime() } }),
       FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa6', action: 'arrivalDealerNote', template: 'STATUS_CHECK',
         asks: [{ key: 'CURRENT_STATUS', text: 'CONFIRM CHECK-IN' }, { key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }] }),
+      // FEAT-3 item 6: an overdue tow (breach) opens the Relay comment on the TOW WR, not the primary WR.
+      FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa7', action: 'towCheck', template: 'TOW_CHECK', escalate: true, escalate_reason: 'tow_overdue',
+        asks: [{ key: 'CURRENT_STATUS', text: 'PLEASE CONFIRM TOW ETA / PICKUP STATUS' }],
+        facts: { unit: 'B13014', towWrId: 'tow-wr-0001', towFrom: 'ABE40', towTo: 'MIMY01', towDirection: 'yard-to-yard', towCreatedAt: new Date(2026, 10, 27, 14, 5).getTime(), towHours: 25 },
+        ref: { refMode: 'relay', wrId: 'tow-wr-0001', vendorSync: 'vendor_system', vendor: 'FLEETNET' } }),
     ];
     const kase = { case_id: 'ap_0123456789abcdef', unit_id: 'B13014', state: 'MONITORING', reasons: [],
       recommendation: { actionsRequiringApproval: [{ action: 'Ask the dealer for an update', actionClass: 'vendor_follow_up' }] } };
@@ -591,6 +625,13 @@ describe('the view in a fake DOM', () => {
     walk(box('fu_aaaaaaaaaaaaaaa6')).find((n) => n.textContent === 'Dismiss').click();
     await flush();
     expect(api.review).toHaveBeenLastCalledWith('ap_0123456789abcdef', 'dismiss-followup:arrivalDealerNote', undefined);
+    expect(btns(box('fu_aaaaaaaaaaaaaaa7'))).toEqual(['Open Relay comment', 'Dismiss']);
+    walk(box('fu_aaaaaaaaaaaaaaa7')).find((n) => n.textContent === 'Open Relay comment').click();
+    await flush();
+    const towCall = openCommentModal.mock.calls[openCommentModal.mock.calls.length - 1];
+    expect(towCall.slice(0, 3)).toEqual([ROW, 'tow-wr-0001', { modal, toast }]);
+    expect(towCall[3].initialText.split('\n').slice(0, 2)).toEqual(['TOW CHECK - B13014',
+      'TOW B13014 ABE40 \u2192 MIMY01 (YARD-TO-YARD): WR CREATED 11/27 2:05 PM, 25 H AGO, NO PICKUP/COMPLETION SEEN']);
 
     // Units: the filter checkbox sends followUp: true; the Follow-up button opens the same block with a unit: target.
     const label = walk(h.root).find((n) => n.tagName === 'LABEL' && (n.children || []).some((c) => c.textContent === 'Vendor follow-up pending'));

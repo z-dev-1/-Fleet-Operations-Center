@@ -1172,10 +1172,18 @@ async function buildFleetDataset(opts = {}) {
     const completed = w && (w.completedDateTime || w.completedDate);
     return OPEN_STATUSES.has(String(s).toUpperCase()) || (!completed && !/complet|closed|cancel/i.test(String(s)));
   };
+  // Autopilot defects item 6.1 (approved): between two open WOs the repair WO beats the tow WO, so a
+  // comment on the tow WR can no longer flip the primary (repair WR primary, tow WR secondary).
+  const WK = require('../autopilot/wr-kind');
+  const woIsTow = (w) => WK.kindOf(WK.wrKindInputOfWo(w)) === 'tow';
   const woBetter = (cand, prev) => {
     if (!prev) return true;
     const co = woIsOpen(cand), po = woIsOpen(prev);
     if (co !== po) return co;            // an open WO always beats a non-open one
+    if (co) {
+      const ct = woIsTow(cand), pt = woIsTow(prev);
+      if (ct !== pt) return !ct;         // open repair WO beats open tow WO
+    }
     return woTs(cand) > woTs(prev);      // otherwise newest wins
   };
   const woReq = Object.assign({}, opts.searchRequest || {});

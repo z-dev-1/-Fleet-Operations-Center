@@ -98,6 +98,38 @@ describe('buildFleetDataset paging', () => {
   });
 });
 
+describe('FEAT-3 item 6.1: the open repair WO beats an open tow WO (woBetter tie-break)', () => {
+  const T0 = Date.parse('2026-11-10T12:00:00Z');
+  const tow = (id, modified, extra) => Object.assign(mkWo({ id, aaid: 'aaid-t1', unit: 'T7001', vendor: 'FLEETNET', modified }),
+    { title: 'TOW 321908 to Example Truck Center', suggestedItems: [{ level1: 'Tow', level2: 'Mechanical Issue' }] }, extra || {});
+  const repair = (id, modified) => Object.assign(mkWo({ id, aaid: 'aaid-t1', unit: 'T7001', vendor: 'VOLVO', modified }),
+    { title: 'DEALER EVENT: ENGINE', suggestedItems: [{ level1: 'Engine', level2: 'Engine Assembly' }] });
+  const build = async (wos) => {
+    useRouter({ assets: { domicileSite: { 0: [mkAsset({ aaid: 'aaid-t1', unit: 'T7001' })] } }, unplanned: [wos] });
+    return byUnit(await aap.buildFleetDataset(Object.assign({ woFallback: false }, BASE))).T7001;
+  };
+  it('repair + a newer tow, both open -> the repair WR is primary and the tow WR is a secondary (either list order)', async () => {
+    for (const wos of [[repair('svc-rep', T0 - 86400000), tow('svc-tow', T0)], [tow('svc-tow', T0), repair('svc-rep', T0 - 86400000)]]) {
+      const u = await build(wos);
+      expect(u.workRequestId).toBe('svc-rep');
+      expect(u._secondaryWRs.map((s) => s.workRequestId)).toEqual(['svc-tow']);
+      aap.dispose();
+    }
+  });
+  it('a tow found only by its title ("tow to dealer", level1 Check Engine Light) also loses to the open repair WO', async () => {
+    const u = await build([repair('svc-rep', T0 - 86400000), tow('svc-tow', T0, { vendor: 'TA', title: 'tow to dealer', suggestedItems: [{ level1: 'Check Engine Light', level2: 'CEL Overall Issue' }] })]);
+    expect(u.workRequestId).toBe('svc-rep');
+  });
+  it('unchanged otherwise: two open repair WOs -> newest wins; an open tow beats a completed repair; two tows -> newest', async () => {
+    expect((await build([repair('svc-a', T0 - 86400000), repair('svc-b', T0)])).workRequestId).toBe('svc-b');
+    aap.dispose();
+    const done = Object.assign(repair('svc-done', T0), { status: { description: { value: 'COMPLETED' } }, completedDateTime: T0 });
+    expect((await build([done, tow('svc-tow', T0 - 86400000)])).workRequestId).toBe('svc-tow');
+    aap.dispose();
+    expect((await build([tow('svc-t1', T0 - 86400000), tow('svc-t2', T0)])).workRequestId).toBe('svc-t2');
+  });
+});
+
 describe('buildFleetDataset mapper over the recorded fixture', () => {
   it('maps unavailable units, clears the active zombie WO, counts open unplanned/planned', async () => {
     useRouter(fleetSpec());

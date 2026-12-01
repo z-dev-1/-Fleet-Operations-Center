@@ -11,6 +11,8 @@
 
 const crypto = require('crypto');
 const T = require('./fu-timing');
+const TOW = require('./tow');
+const WK = require('./wr-kind');
 
 const MIN = 60 * 1000;
 const DAY = T.DAY;
@@ -232,6 +234,7 @@ function relayMessages(row, opts) {
     .map((e) => ({ e, at: _ms(e.at) })).sort((a, b) => a.at - b.at);
   const used = new Set();
   const out = [];
+  const rowIsTow = WK.kindOf(r) === 'tow';
   const entries = _conversationEntries(r.fullConversation).slice().reverse();
   for (const en of entries) {
     const md = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/.exec(_s(en.date));
@@ -265,7 +268,10 @@ function relayMessages(row, opts) {
       side = _classifyRelayAuthor(author, { vendor: r.vendor }).side;
     }
     if (!Number.isFinite(at) || !cur(at)) continue;
-    out.push({ at, atFallback, side, author, text: en.body, echo: isOffsiteEcho(en.body), internal });
+    const m = { at, atFallback, side, author, text: en.body, echo: isOffsiteEcho(en.body), internal };
+    // Item 6: a tow-logistics comment (the tow vendor on a tow WR, or ETA / driver / pickup wording) is phase 'tow'.
+    if (TOW.isTowLogistics(m, { towWr: rowIsTow })) m.phase = 'tow';
+    out.push(m);
   }
   return out.sort((a, b) => a.at - b.at);
 }

@@ -681,6 +681,7 @@ export const GATE_SENTENCES = Object.freeze({
   NO_NEW_OFFSITE_FACTS: 'there are no new off-site facts for Relay',
   RELAY_CURRENT: 'Relay already has the latest off-site facts',
   AWAITING_TOW: 'the unit is waiting on the tow to the dealer',
+  TOW_WO: 'only a tow work order is open; Autopilot watches the tow',
   STAGED: 'a Vendor follow-up item is staged below',
 });
 
@@ -700,9 +701,12 @@ export const FU_ACTION_LABELS = Object.freeze({
   arrivalOffsiteUpdate: 'Arrival update (Relay comment)',
   arrivalDealerNote: 'Arrival note (Decisiv reply)',
   decisionNeeded: 'Decision needed (internal)',
+  towCheck: 'Tow check',
 });
 const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck']);
+// towCheck: an internal card at the nudge; a vendor-visible Relay comment on the tow WR once it escalates (breach).
+function _towBreach(r) { return !!r && r.action === 'towCheck' && _obj(r.ref) && r.ref.refMode === 'relay'; }
 const FU_STATUS_ORDER = Object.freeze({ pending: 0, shadow: 1, watching: 2 });
 
 function _md(v) {
@@ -735,17 +739,17 @@ export function followUpItems(list) {
     const ai = r.judge_decision ? 'AI: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') : '';
     return {
       id: _str(r.followup_id), unit: _str(r.unit_id), caseId: _str(r.case_id), action, template: _str(r.template), status,
-      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG)$/.test(r.template)
+      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK)$/.test(r.template)
         ? ' — ' + _str(r.template).replace(/_/g, ' ') : ''),
       why, ai,
       shadow: status === 'shadow',
       label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
-      preview: action === 'updateRequest' || action === 'arrivalDealerNote' ? 'dealer' : (action === 'updateRequestRelay' ? 'relay'
+      preview: action === 'updateRequest' || action === 'arrivalDealerNote' ? 'dealer' : (action === 'updateRequestRelay' || _towBreach(r) ? 'relay'
         : (action === 'proposalText' ? 'proposal' : (action === 'dtnaUpdateRequest' ? 'dtna' : null))),
       buttons: {
         decisiv: pending && (action === 'updateRequest' || action === 'arrivalDealerNote'),
         dtna: pending && action === 'dtnaUpdateRequest',
-        relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay'),
+        relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay' || _towBreach(r)),
         dismiss: pending && FU_DISMISSABLE.includes(action),
       },
       item: r,
@@ -798,7 +802,7 @@ export function followUpModesText(status) {
 
 export const TABS = Object.freeze([['needs', 'Needs You'], ['staged', 'Staged'], ['watching', 'Watching'], ['activity', 'Activity']]);
 export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck']);
 export const CARD_KINDS = Object.freeze({
   dealerQuestion: { key: 'question', tag: '❓ Dealer asked us' },
   updateRequest: { key: 'update', tag: '📨 Update request' },
@@ -810,6 +814,7 @@ export const CARD_KINDS = Object.freeze({
   arrivalOffsiteUpdate: { key: 'relay', tag: '📍 Arrival update' },
   arrivalDealerNote: { key: 'update', tag: '📍 Arrival note' },
   decisionNeeded: { key: 'question', tag: '🧭 Decision needed (internal)' },
+  towCheck: { key: 'relay', tag: '🚚 Tow check' },
 });
 export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
 export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
@@ -1097,12 +1102,13 @@ export function recipientLabel(action, r, cfg) {
       : (r.escalate_reason === 'no_update_3d' ? 'no update in ' + (c.escalateNoUpdateDays || 3) + ' days' : _str(r.escalate_reason).replace(/_/g, ' '));
     return 'Dealer (Decisiv thread) + escalation: ' + why;
   }
-  if (action === 'updateRequestRelay') {
+  if (action === 'updateRequestRelay' || _towBreach(r)) {
     const ref = r && _obj(r.ref) ? r.ref : {};
     const vendor = _str(ref.vendor).trim();
-    return (vendor ? vendor + ' · ' : '') + 'Relay Garage comment (vendor-visible) · '
+    return (vendor ? vendor + ' · ' : '') + 'Relay Garage comment' + (action === 'towCheck' ? ' on the tow WR' : '') + ' (vendor-visible) · '
       + (ref.vendorSync === 'vendor_system' ? 'also synced to vendor system' : 'Relay Garage only');
   }
+  if (action === 'towCheck') return 'You (internal tow check, nothing is sent)';
   return ({
     dtnaUpdateRequest: 'Dealer (DTNA case)', offsiteUpdate: 'Relay WR comment',
     arrivalOffsiteUpdate: 'Relay WR comment', arrivalDealerNote: 'Dealer (Decisiv thread)',
@@ -1163,6 +1169,22 @@ export function offsiteSummaryText(f) {
   return lines.join('\n');
 }
 
+/** towCheckText(facts) -> '🚚 TOW <unit> <from> → <to> (<direction>): WR created <m/d h:mm AM>, <n> h ago, no pickup/completion seen'. */
+export function towCheckText(f) {
+  const x = _obj(f) ? f : {};
+  const created = Number.isFinite(x.towCreatedAt) ? x.towCreatedAt : null;
+  let when = '';
+  if (created != null) {
+    const d = new Date(created);
+    const h = d.getHours();
+    when = 'WR created ' + _md(created) + ' ' + (h % 12 || 12) + ':' + _pad2(d.getMinutes()) + (h < 12 ? ' AM' : ' PM');
+  }
+  const head = '🚚 TOW ' + [_str(x.unit), (_str(x.towFrom) || '?') + ' → ' + (_str(x.towTo) || '?')].filter(Boolean).join(' ')
+    + (_str(x.towDirection) ? ' (' + _str(x.towDirection) + ')' : '');
+  const tail = [when, Number.isFinite(x.towHours) ? x.towHours + ' h ago' : '', 'no pickup/completion seen'].filter(Boolean);
+  return head + ': ' + tail.join(', ');
+}
+
 /** arrivalFactLine(ms) -> 'UNIT ARRIVED 11/29 2:10 PM PER GPS' or '' (same text as relay-actions.js arrivalLine). */
 export function arrivalFactLine(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
@@ -1221,6 +1243,7 @@ export function cardModel(row, gate, opts) {
   else if (action === 'completeFlag') { text = completeFlagText(r); textLabel = 'Flag'; }
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
   else if (action === 'decisionNeeded') { text = dmPreviewText(r || { unit_id: unit, facts: f, action }); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }
+  else if (action === 'towCheck' && !_towBreach(r)) { text = towCheckText(f); textLabel = 'Internal tow check (nothing is sent and no DM goes out)'; }
   else if (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate') {
     const arrived = action === 'arrivalOffsiteUpdate' ? arrivalFactLine(f.arrivedAt) : '';
     text = offsiteSummaryText(f) + (arrived ? '\n' + arrived : '');

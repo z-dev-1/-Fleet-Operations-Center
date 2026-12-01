@@ -1023,6 +1023,12 @@ export function init(mount, deps = {}) {
       } else if (m.action === 'updateRequestRelay') {
         const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
         await openComment(row, row.workRequestId, od, { initialText });
+      } else if (m.action === 'towCheck') {
+        // Tow overdue: a vendor-visible comment on the TOW WR (openCommentModal takes the WR id), not the primary.
+        const wrId = String((m.item.ref && m.item.ref.wrId) || '');
+        if (!wrId) { toast.show('warn', 'Tow work request id missing'); return; }
+        const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
+        await openComment(row, wrId, od, { initialText });
       } else if (m.action === 'dtnaUpdateRequest') {
         const caseId = String((m.item.ref && m.item.ref.dtnaCaseId) || '');
         if (!DTNA_CASE_ID_RE.test(caseId)) { toast.show('warn', 'DTNA case id missing; pull DTNA for this unit'); return; }

@@ -38,7 +38,8 @@ const ACTIONS = new Set(['pause', 'resume', 'stop', 'run-now', 'enable-superviso
 // §B13: the follow-up dismiss decisions also accept a 'unit:<UNIT>' target.
 const FU_DISMISS_DECISIONS = new Set(['dismiss-followup:offsiteUpdate', 'dismiss-followup:updateRequest', 'dismiss-followup:updateRequestRelay',
   'dismiss-followup:dealerQuestion', 'dismiss-followup:proposalText', 'dismiss-followup:dtnaUpdateRequest',
-  'dismiss-followup:arrivalOffsiteUpdate', 'dismiss-followup:arrivalDealerNote', 'dismiss-followup:decisionNeeded']);
+  'dismiss-followup:arrivalOffsiteUpdate', 'dismiss-followup:arrivalDealerNote', 'dismiss-followup:decisionNeeded',
+  'dismiss-followup:towCheck']);
 const DECISIONS = new Set(['acknowledge', 'accept', 'rerun', ...FU_DISMISS_DECISIONS]);
 const UNIT_TARGET_RE = /^unit:[A-Z0-9][A-Z0-9 ._\/-]{0,39}$/;
 const Q_MAX = 40;

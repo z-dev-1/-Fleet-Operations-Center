@@ -19,6 +19,7 @@ const CM = require('./fu-commitments');
 const A = require('./fu-asks');
 const CE = require('./completion-evidence');
 const WK = require('./wr-kind');
+const TOW = require('./tow');
 
 const DAY = T.DAY;
 const HOUR = T.HOUR;
@@ -30,6 +31,7 @@ const GATES = Object.freeze({
   FAR_ETR_QUIET: 'FAR_ETR_QUIET', COMMITMENT_PENDING: 'COMMITMENT_PENDING', DUPLICATE_PENDING: 'DUPLICATE_PENDING',
   DISMISSED: 'DISMISSED', ANSWERED: 'ANSWERED', OUR_NOTE_COOLDOWN: 'OUR_NOTE_COOLDOWN', NOTHING_DUE: 'NOTHING_DUE',
   NO_NEW_OFFSITE_FACTS: 'NO_NEW_OFFSITE_FACTS', RELAY_CURRENT: 'RELAY_CURRENT', AWAITING_TOW: 'AWAITING_TOW',
+  TOW_WO: 'TOW_WO',
 });
 const INTERNAL_FACT_KEYS = Object.freeze([
   'serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName', 'destinationCity', 'destinationState',
@@ -39,6 +41,7 @@ const DEFAULTS = Object.freeze({
   scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, preEtrBusinessDays: 1,
   businessDays: true, commitmentGraceHours: 3, escalateNoUpdateDays: 3, escalateOnCallAttempts: true,
   ourAskCooldownHours: 48, closeThresholdHours: 4, maxAsks: 3,
+  towNudgeHours: TOW.DEFAULT_NUDGE_HOURS, towBreachHours: TOW.DEFAULT_BREACH_HOURS,
 });
 const PART_RE = /^[A-Z0-9][A-Z0-9_+./-]{0,39}$/i;
 
@@ -355,6 +358,50 @@ function _commitmentsOf(list) {
   })).filter((c) => c.at != null);
 }
 
+function _mdHm(ms) {
+  const d = new Date(ms);
+  const h = d.getHours();
+  return _md(ms) + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0') + (h < 12 ? ' AM' : ' PM');
+}
+/**
+ * towCheckItems({ row, now, cfg, episodeKey, internal }) -> [] | [towCheck item] (item 6 tow clock). From
+ * towNudgeHours without pickup / completion: an internal card. From towBreachHours: the same row escalates
+ * (tow_overdue) with a vendor-visible Relay Garage comment on the tow WR (routeOf on the tow WR).
+ */
+function towCheckItems(t) {
+  const row = t.row;
+  const pick = TOW.towWrOf(row);
+  if (!pick) return [];
+  const w = pick.wr;
+  const clk = TOW.towClock({ row, towWr: w, now: t.now, cfg: t.cfg });
+  if (!clk.stage) return [];
+  const towId = _s(w.workRequestId).trim();
+  const breach = clk.stage === 'breach';
+  const facts = {
+    unit: _first(row.equipmentId), towWrId: towId, towVendor: _first(w.vendor), towFrom: _first(clk.tow.from), towTo: _first(clk.tow.to),
+    towDirection: clk.tow.direction, towCreatedAt: clk.tow.createdAt, towHours: clk.hours, towStage: clk.stage,
+  };
+  const dd = downtimeDaysOf(row, t.now);
+  if (dd != null) facts.downtimeDays = dd;
+  const why = ['tow WR created ' + _mdHm(clk.tow.createdAt) + ', ' + clk.hours + ' h ago, no pickup/completion seen'];
+  let ref;
+  if (breach) {
+    // A tow WR is a Relay Garage WR, so routeOf gives relay; integration only sets vendorSync.
+    const rt = routeOf(w, {});
+    ref = { refMode: ROUTE_REF_MODE[rt.route], wrId: towId, vendorSync: rt.vendorSync, vendor: _first(w.vendor) };
+    for (const y of rt.why) why.push(y);
+    if (rt.route === 'relay' && rt.vendorSync !== 'vendor_system') why.push('tow vendor not integrated: also call the tow provider');
+  } else {
+    ref = { refMode: 'internal', wrId: towId, vendor: _first(w.vendor) };
+  }
+  return [{
+    action: 'towCheck', template: 'TOW_CHECK', asks: breach ? [{ key: 'CURRENT_STATUS', text: 'PLEASE CONFIRM TOW ETA / PICKUP STATUS' }] : [],
+    confirmAsks: [], facts, internal: t.internal, ref, repeat: null, commitment: null,
+    escalate: breach, escalateReason: breach ? 'tow_overdue' : null, why,
+    fingerprint: L.sha1(t.episodeKey + '|towCheck|' + towId + '|' + clk.stage),
+  }];
+}
+
 /** evaluate(input) -> Evaluation (§B5). */
 function evaluate(input) {
   const x = _isObj(input) ? input : {};
@@ -385,7 +432,19 @@ function evaluate(input) {
     decision: 'none', items: [], gate: null, gateDetail: null, relayGate: null, watch: null,
     resolver: null, approval: null, last: null, episodeKey, predicate: pred,
   };
-  const done = (o) => Object.assign(base, o);
+  // Item 6: the tow clock item rides along on every outcome (an open tow WR primary or secondary).
+  const towItems = towCheckItems({ row, now, cfg, episodeKey, internal: internalFactsOf(row, pred) });
+  const done = (o) => {
+    Object.assign(base, o);
+    if (towItems.length && !base.items.some((it) => it.action === 'towCheck')) base.items = base.items.concat(towItems);
+    return base;
+  };
+
+  // G0: the primary WR is a tow and the unit has no open repair WR -> watch the tow only.
+  const towPick = TOW.towWrOf(row);
+  if (towPick && towPick.primary && !TOW.hasOpenRepair(row)) {
+    return done({ decision: 'watch', gate: GATES.TOW_WO, watch: { reason: GATES.TOW_WO }, items: [] });
+  }
 
   // G1
   const viaScopeAll = !pred.offsite && cfg.scope === 'all' && x.aiVendorFollowUp === true;
