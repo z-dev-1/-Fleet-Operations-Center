@@ -68,27 +68,48 @@ const _s = (v) => (v == null ? '' : String(v));
 function _aap() { return require('../scrapers/aap_api'); }
 
 // ── 1. down & at-dealer/offsite units from the built fleet dataset ─────────
-function _fleetPath() {
-  if (process.env.FLEET_DEV_AP_LIVECHECK_FLEET) return process.env.FLEET_DEV_AP_LIVECHECK_FLEET;
-  try { return require('../config/paths').fleetData; } catch (_) { return path.join(os.homedir(), 'AppData', 'Roaming', 'fleet-ops-app', 'fleet_data.json'); }
+// Candidate fleet_data.json paths, in order. Each step is guarded; falsy results are skipped.
+// (paths.js exports { P, getDataDir }, so the path is P.fleetData, not a top-level fleetData.)
+function _fleetCandidates() {
+  const c = [];
+  const add = (source, fn) => {
+    try { const p = fn(); if (typeof p === 'string' && p) c.push({ source, path: p }); }
+    catch (e) { c.push({ source, path: null, error: String((e && e.message) || e).slice(0, 200) }); }
+  };
+  add('env FLEET_DEV_AP_LIVECHECK_FLEET', () => process.env.FLEET_DEV_AP_LIVECHECK_FLEET);
+  add('config/paths P.fleetData', () => { const m = require('../config/paths'); return m && m.P && m.P.fleetData; });
+  add('electron app.getPath(userData)', () => { const d = require('electron').app.getPath('userData'); return d ? path.join(d, 'fleet_data.json') : null; });
+  add('env APPDATA', () => (process.env.APPDATA ? path.join(process.env.APPDATA, 'fleet-ops-app', 'fleet_data.json') : null));
+  return c;
 }
 function _readFleet() {
-  const p = _fleetPath();
-  const raw = JSON.parse(fs.readFileSync(p, 'utf8'));   // read-only: parsed in-memory copy
-  const rows = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.rows) ? raw.rows : []);
-  return { path: p, rows, scrapedAt: (raw && (raw.syncedAt || raw.scrapedAt)) || null };
+  const tried = _fleetCandidates();
+  const hit = tried.find((t) => { if (!t.path) return false; try { t.exists = fs.existsSync(t.path); } catch (_) { t.exists = false; } return t.exists; });
+  if (!hit) {
+    const e = new Error('fleet_data.json not found; tried: ' + tried.map((t) => t.source + '=' + (t.path || 'unresolved')).join(' | '));
+    e.code = 'FLEET_DATA_NOT_FOUND';
+    e.tried = tried;
+    throw e;
+  }
+  const raw = JSON.parse(fs.readFileSync(hit.path, 'utf8'));   // read-only: parsed in-memory copy
+  const rows = Array.isArray(raw) ? raw
+    : (raw && (Array.isArray(raw.rows) ? raw.rows : Array.isArray(raw.fleet) ? raw.fleet : Array.isArray(raw.units) ? raw.units : [])) || [];
+  return { path: hit.path, source: hit.source, tried, rows, scrapedAt: (raw && (raw.syncedAt || raw.scrapedAt)) || null };
 }
+const _unitId = (r) => r && (r.equipmentId || r.unit || r.assetDisplayName);
 const OEM_DEALER_VENDOR_RE = /\((ASIST|PACCAR|DAIMLER|DTNA|NAVISTAR|MACK|CEI)\)|\bryder\b|\bpenske\b/i;
 const DEALER_NAME_RE = /truck cent|truck sales|freightliner|kenworth|peterbilt|volvo|mack\b|international|navistar|uptime center/i;
 function _daysDown(r) {
   const n = Number(r.daysDown);
-  if (Number.isFinite(n)) return { daysDown: n, daysDownBasis: 'row.daysDown' };
+  if (r.daysDown != null && Number.isFinite(n)) return { daysDown: n, daysDownBasis: 'row.daysDown' };
+  const m = Number(r.downtimeDays);
+  if (r.downtimeDays != null && Number.isFinite(m)) return { daysDown: m, daysDownBasis: 'row.downtimeDays' };
   const c = _ms(r.created);
   if (c == null) return { daysDown: null, daysDownBasis: null };
   return { daysDown: Math.round(((Date.now() - c) / 86400000) * 10) / 10, daysDownBasis: 'since current WO created' };
 }
 function _isDown(r) {
-  return /unavail/i.test(_s(r.lifecycleState)) || Number(r.daysDown) > 0;
+  return /unavail/i.test(_s(r.lifecycleState)) || Number(r.daysDown) > 0 || Number(r.downtimeDays) > 0;
 }
 function _atDealerBasis(r) {
   const b = [];
@@ -111,13 +132,13 @@ function _selectUnits(rows) {
   const picked = [];
   let downCount = 0;
   for (const r of rows) {
-    if (!r || !r.equipmentId || !_isDown(r)) continue;
+    if (!r || !_unitId(r) || !_isDown(r)) continue;
     downCount++;
     const basis = _atDealerBasis(r);
     if (!basis.length) continue;
     picked.push(Object.assign({
-      unit: String(r.equipmentId),
-      aaid: r.assetId || null,
+      unit: String(_unitId(r)),
+      aaid: r.assetId || r.aaid || null,
       atDealerBasis: basis,
       dealerName: r.dealerName || null,
       currentVendor: r.vendor || null,
@@ -362,7 +383,7 @@ async function run() {
   try {
     const fleet = _readFleet();
     const sel = _selectUnits(fleet.rows);
-    res.fleetSource = { path: fleet.path, syncedAt: fleet.scrapedAt, rows: fleet.rows.length, downCount: sel.downCount, matched: sel.matched, capped: sel.matched > MAX_UNITS ? MAX_UNITS : null };
+    res.fleetSource = { path: fleet.path, resolvedVia: fleet.source, tried: fleet.tried, syncedAt: fleet.scrapedAt, rows: fleet.rows.length, downCount: sel.downCount, matched: sel.matched, capped: sel.matched > MAX_UNITS ? MAX_UNITS : null };
     res.unitCount = sel.units.length;
     if (!res.warm.aap) {
       res.skipped = 'AAP_NOT_WARM (no AAP calls made; the probe never opens an AAP window)';
@@ -370,7 +391,7 @@ async function run() {
     } else {
       for (const u of sel.units) res.units.push(await _unitHistory(u));
     }
-  } catch (e) { res.error = _err(e); }
+  } catch (e) { res.error = Object.assign(_err(e), e && e.tried ? { tried: e.tried } : {}); }
   try { res.summary = _summarize(res.units, selfLogin); } catch (e) { res.summary = _err(e); }
   res.finishedAt = new Date().toISOString();
   try {
@@ -399,4 +420,4 @@ function start({ log } = {}) {
   setTimeout(tick, START_DELAY_MS);
 }
 
-module.exports = { run, start, _selectUnits, _summarize };
+module.exports = { run, start, _readFleet, _selectUnits, _summarize };
