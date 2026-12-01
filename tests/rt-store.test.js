@@ -28,6 +28,17 @@ describe('schema', () => {
     expect(S.ready()).toBe(true);
     expect(S.getMeta('schema_version')).toBe(String(rtSchema.SCHEMA_VERSION));
   });
+  it('autopilot defects item 4: the additive migration adds rt_unit_state.journey_json once (idempotent) and the DAO round-trips it', () => {
+    expect(rtSchema.MIGRATED_COLUMNS_BY_TABLE).toEqual({ rt_unit_state: [['journey_json', 'TEXT']] });
+    expect(rtSchema.ensureSchema()).toBe(true);
+    rtSchema._migrate();
+    rtSchema._resetForTests();
+    expect(rtSchema.ensureSchema()).toBe(true);
+    const cols = engine.prepare('PRAGMA table_info(rt_unit_state)').all().map((r) => r.name);
+    expect(cols.filter((c) => c === 'journey_json')).toHaveLength(1);
+    S.setJourneyState('U9', { episodeId: 'U9:1', members: [] }, NOW);
+    expect(S.getUnitState('U9')).toMatchObject({ rev: 0, journey: { episodeId: 'U9:1', members: [] }, location: null });
+  });
   it('alters no existing table (ap_* / ri_* / kv columns unchanged)', () => {
     apSchema.ensureSchema();
     const q = "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'rt\\_%' ESCAPE '\\' AND name NOT LIKE 'ix_rt%' AND name NOT LIKE 'ux_rt%' AND name NOT LIKE 'sqlite_autoindex_rt%' ORDER BY name";
