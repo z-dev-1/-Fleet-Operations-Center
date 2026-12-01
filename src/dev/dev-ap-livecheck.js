@@ -11,9 +11,11 @@
  * Decisiv: GETs only (activity_logs feed + roster). Never calls a create/update/post/reply path,
  * never touches Slack, never sends anything. run() never throws; every error lands in the JSON.
  *
- * Decisiv windows: by default only an ALREADY-warm Decisiv window is used (no new window, no sign-in).
- * FLEET_DEV_AP_LIVECHECK_DECISIV_OPEN=1 lets check 3 use the app's normal Decisiv read path
- * (decisiv-reply.loadCaseRoster etc.), which may open the app's own hidden Decisiv window.
+ * Decisiv warm-up (check 3b): before the roster reads the probe triggers the app's normal read
+ * path for Volvo estimate 21404878 (decisiv_api.getCaseStatusSummary, a GET of
+ * case_repair_status_changes.json). That path opens the app's own hidden, painted Decisiv window
+ * and auto-signs-in. The probe then polls isWarm() up to DECISIV_WARM_WAIT_MS (180 s).
+ * FLEET_DEV_AP_LIVECHECK_DECISIV_OPEN=0 disables the trigger (only an already-warm window is used).
  */
 
 const fs = require('fs');
@@ -25,7 +27,11 @@ const START_DELAY_MS = 20000;
 const WARM_POLL_MS = 5000;
 const WARM_WAIT_MS = 20 * 60 * 1000;
 const MAX_STR = 6000;
-const DECISIV_OPEN = process.env.FLEET_DEV_AP_LIVECHECK_DECISIV_OPEN === '1';
+const DECISIV_OPEN = process.env.FLEET_DEV_AP_LIVECHECK_DECISIV_OPEN !== '0';
+const DECISIV_WARM_WAIT_MS = 180000;
+const VOLVO_HOST = 'https://volvopg.asist.decisiv.net';
+const PARENT_ESTIMATE = '21404878';
+const ROSTER_ESTIMATES = ['21404878', '21409444'];
 
 function _err(e) {
   return { error: String((e && e.message) || e).slice(0, 500), code: (e && e.code) || null, status: (e && e.status) || null };
@@ -91,30 +97,62 @@ function _woSummary(w) {
   };
 }
 
-// All the unit's WOs: the default-body search (statuses cleared) + the widened search
-// (category/lifecycle/program/fleet nulled), merged by id. Same bodies findOpenWO uses.
-async function _listWOs(unit) {
+// Search tiers, all with statuses cleared (closed/cancelled WOs included). Tier 1 is the exact
+// body findOpenWO attempt 1 sends (worked live, returns closed WOs). The widened tiers null
+// category/lifecycleStates/assetPrograms but NEVER send fleetIds:null (AAP 400s: fleetIds is a
+// non-nullable Kotlin field). Tier 2 keeps the default fleetIds, tier 3 omits the key, tier 4
+// sends []. Every tier is tried; results merge by id and each tier's outcome is recorded.
+const WIDEN = { category: null, lifecycleStates: null, assetPrograms: null };
+const LIST_TIERS = [
+  { name: 'tier1_default_statusesCleared', patch: {} },
+  { name: 'tier2_widened_defaultFleetIds', patch: WIDEN },
+  { name: 'tier3_widened_fleetIdsOmitted', patch: WIDEN, omit: ['fleetIds'] },
+  { name: 'tier4_widened_fleetIdsEmpty', patch: Object.assign({}, WIDEN, { fleetIds: [] }) },
+];
+const LIST_MAX_PAGES = 3;
+
+function _defaultSearchBody() {
+  try { return Object.assign({}, require('../scrapers/aap_longdwell').DEFAULT_SEARCH_REQUEST); } catch (_) { return {}; }
+}
+
+async function _searchTier(u, tier, page) {
   const aap = _aap();
+  if (!tier.omit && tier.name.startsWith('tier1')) {
+    return aap.searchServices({ equipmentIds: [u], statuses: [], page });
+  }
+  const body = Object.assign(_defaultSearchBody(), { equipmentIds: [u], statuses: [], page }, tier.patch);
+  for (const k of tier.omit || []) delete body[k];
+  return aap.apiPost('/api/v1/serviceaggregates/search', body);
+}
+
+// All the unit's WOs (open + closed + cancelled) across LIST_TIERS, merged by id.
+async function _listWOs(unit) {
   const u = String(unit).toUpperCase();
-  const out = { unit: u, attempt1: null, attempt2: null, merged: [] };
+  const out = { unit: u, tiers: {}, merged: [] };
   const byId = new Map();
-  try {
-    const r1 = await aap.searchServices({ equipmentIds: [u], statuses: [], page: 1 });
-    const l1 = (r1 && r1.serviceAggregates) || [];
-    out.attempt1 = { count: l1.length, ids: l1.map((w) => w.id || w.workRequestId) };
-    for (const w of l1) byId.set(w.id || w.workRequestId, w);
-  } catch (e) { out.attempt1 = _err(e); }
-  try {
-    const r2 = await aap.searchServices({ equipmentIds: [u], statuses: [], category: null, lifecycleStates: null, assetPrograms: null, fleetIds: null, page: 1 });
-    const l2 = (r2 && r2.serviceAggregates) || [];
-    out.attempt2 = { count: l2.length, ids: l2.map((w) => w.id || w.workRequestId) };
-    for (const w of l2) if (!byId.has(w.id || w.workRequestId)) byId.set(w.id || w.workRequestId, w);
-  } catch (e) { out.attempt2 = _err(e); }
+  for (const tier of LIST_TIERS) {
+    const t = { count: 0, newIds: 0, pages: 0 };
+    try {
+      for (let page = 1; page <= LIST_MAX_PAGES; page++) {
+        const r = await _searchTier(u, tier, page);
+        const l = (r && r.serviceAggregates) || [];
+        t.pages = page;
+        if (page === 1) t.totalField = r && (r.total != null ? r.total : (r.totalCount != null ? r.totalCount : null));
+        let fresh = 0;
+        for (const w of l) {
+          const id = w.id || w.workRequestId;
+          t.count++;
+          if (!byId.has(id)) { byId.set(id, w); fresh++; t.newIds++; }
+        }
+        if (!l.length || !fresh) break;
+      }
+    } catch (e) { Object.assign(t, _err(e)); }
+    out.tiers[tier.name] = t;
+  }
   const ts = (w) => Number(w.modifiedTimestamp || w.actualStartDateTime || w.scheduledDateTime || 0);
   out._raw = [...byId.values()].sort((a, b) => ts(b) - ts(a));
   out.merged = out._raw.map(_woSummary);
   out.openCount = out.merged.filter((w) => w.isOpen).length;
-  out.firstReturnedByAttempt1 = out.attempt1 && out.attempt1.ids ? (out.attempt1.ids[0] || null) : null;
   return out;
 }
 
@@ -221,17 +259,6 @@ async function check2() {
 }
 
 // ── check 3: Decisiv roster ids ─────────────────────────────────────────────
-function _decisivCandidates(estimateId, given, rowRefs) {
-  const urls = [given];
-  for (const r of rowRefs || []) {
-    const m = /^https:\/\/([a-z0-9.-]+\.decisiv\.net)\/fleet\/estimates\/(\d+)/i.exec(String(r.value || ''));
-    if (m) urls.push('https://' + m[1].toLowerCase() + '/fleet/estimates/' + estimateId);
-  }
-  urls.push('https://pssmfleet.decisiv.net/fleet/estimates/' + estimateId);
-  urls.push('https://volvopg.asist.decisiv.net/fleet/estimates/' + estimateId);
-  return [...new Set(urls)];
-}
-
 function _noteSummary(n) {
   const o = { id: n.id, estimate_id: n.estimate_id, created_at: n.created_at, draft: n.draft, public: n.public };
   for (const x of _findKeys(n, /author|user|sender|from|creator|name|location|side|dealer|group|role|subject|type/i)) {
@@ -242,123 +269,241 @@ function _noteSummary(n) {
   return o;
 }
 
-async function check3(rowRefs) {
+const _sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// Warm the Decisiv origin for srUrl: trigger the app's normal read path once (a GET that makes
+// decisiv_api open its own hidden painted window + auto-login), then poll isWarm() until warm
+// or DECISIV_WARM_WAIT_MS. A trigger that ends (ok or not) before the deadline is retried once.
+async function _warmDecisiv(srUrl) {
+  const dapi = require('../scrapers/decisiv_api');
+  const out = { srUrl, origin: dapi.originFor(srUrl), warmAtStart: false, triggerAllowed: DECISIV_OPEN, triggers: [], waitedMs: 0, warm: false };
+  try { out.warmAtStart = dapi.isWarm(srUrl); } catch (_) {}
+  if (out.warmAtStart) { out.warm = true; return out; }
+  const t0 = Date.now();
+  let pending = null;
+  const fire = () => {
+    const rec = { at: new Date().toISOString(), path: 'getCaseStatusSummary(' + PARENT_ESTIMATE + ')' };
+    out.triggers.push(rec);
+    pending = Promise.resolve()
+      .then(() => dapi.getCaseStatusSummary(PARENT_ESTIMATE, { srUrl }))
+      .then((r) => { rec.result = { ok: !!(r && r.ok), stage: r && r.stage, status: r && r.status, code: (r && r.code) || null, error: (r && r.error) || null }; })
+      .catch((e) => { rec.result = _err(e); })
+      .then(() => { rec.endedMs = Date.now() - t0; pending = null; });
+  };
+  if (DECISIV_OPEN) fire();
+  while (Date.now() - t0 < DECISIV_WARM_WAIT_MS) {
+    let w = false;
+    try { w = dapi.isWarm(srUrl); } catch (_) {}
+    if (w) { out.warm = true; break; }
+    if (DECISIV_OPEN && !pending && out.triggers.length < 2) fire();
+    await _sleep(WARM_POLL_MS);
+  }
+  out.waitedMs = Date.now() - t0;
+  return out;
+}
+
+// ── check 3b: Decisiv roster ids, after waiting for / triggering a warm Volvo window ──
+async function check3b() {
   const dr = require('../writes/decisiv-reply');
   const dapi = require('../scrapers/decisiv_api');
-  const out = { decisivOpenAllowed: DECISIV_OPEN, rosterFilters: dr.ROSTER_FILTERS, directorySize: dr.DIRECTORY_SIZE, attempts: [] };
-  const urls = _decisivCandidates('21404878', 'https://fleet.decisiv.net/fleet/estimates/21404878', rowRefs);
-  for (const srUrl of urls) {
-    const a = { srUrl, origin: dapi.originFor(srUrl), warm: false };
-    try { a.warm = dapi.isWarm(srUrl); } catch (_) {}
-    if (!a.warm && !DECISIV_OPEN) { a.skipped = 'DECISIV_NOT_WARM'; out.attempts.push(a); continue; }
-    try { a.latestNoteId = await dr.latestNoteId({ estimateId: '21404878', srUrl }); }
-    catch (e) { a.latestNoteId = _err(e); }
+  const srUrl = VOLVO_HOST + '/fleet/estimates/' + PARENT_ESTIMATE;
+  const out = { rosterFilters: dr.ROSTER_FILTERS, directorySize: dr.DIRECTORY_SIZE };
+  out.warmup = await _warmDecisiv(srUrl);
+  if (!out.warmup.warm) { out.skipped = 'DECISIV_NOT_WARM after ' + Math.round(out.warmup.waitedMs / 1000) + 's'; return out; }
+  out.byEstimate = {};
+  for (const est of ROSTER_ESTIMATES) {
+    const url = VOLVO_HOST + '/fleet/estimates/' + est;
+    const r = { srUrl: url };
     try {
-      const feed = a.warm
-        ? await dapi.getActivityLogsIfWarm('21404878', { srUrl })
-        : await dapi.getActivityLogs('21404878', { srUrl, page: 1, perPage: 50 });
-      const notes = feed && Array.isArray(feed.notes) ? feed.notes : (Array.isArray(feed) ? feed : []);
-      a.feed = {
-        topKeys: feed && typeof feed === 'object' ? Object.keys(feed) : [],
-        total_count: feed && feed.total_count,
-        noteCount: notes.length,
-        noteKeys: notes[0] ? Object.keys(notes[0]) : [],
-        distinctEstimateIds: [...new Set(notes.map((n) => n && n.estimate_id).filter((x) => x != null).map(String))],
-        notes: notes.map(_noteSummary),
-      };
-    } catch (e) { a.feed = _err(e); }
-    a.rosters = {};
-    for (const est of ['21404878', '21409444']) {
-      const url = srUrl.replace(/\/fleet\/estimates\/\d+/, '/fleet/estimates/' + est);
-      const r = {};
+      const ln = await dr.latestNoteId({ estimateId: est, srUrl: url });
+      r.latestNoteId = ln ? { ok: !!ln.ok, noteId: ln.noteId || null, noteEstimateId: ln.noteEstimateId || null,
+        caseId: ln.caseId || null, caseIdFrom: ln.caseIdFrom || null, by: ln.by || null, code: ln.code || null } : null;
+    } catch (e) { r.latestNoteId = _err(e); }
+    try {
+      const lr = await dr.loadCaseRoster({ estimateId: est, srUrl: url });
+      r.loadCaseRoster = { ok: !!(lr && lr.ok), caseId: (lr && lr.caseId) || null, filter: (lr && lr.filter) || null,
+        total: lr && Array.isArray(lr.contacts) ? lr.contacts.length : null, code: (lr && lr.code) || null };
+    } catch (e) { r.loadCaseRoster = _err(e); }
+    // Roster size with THIS id passed straight as estimate_id (no note -> case hop), per filter.
+    r.direct = {};
+    for (const f of dr.ROSTER_FILTERS) {
       try {
-        const lr = await dr.loadCaseRoster({ estimateId: est, srUrl: url });
-        r.loadCaseRoster = { ok: !!(lr && lr.ok), caseId: lr && lr.caseId, filter: lr && lr.filter,
-          contacts: lr && Array.isArray(lr.contacts) ? lr.contacts.length : null, code: (lr && lr.code) || null };
-      } catch (e) { r.loadCaseRoster = _err(e); }
-      // Direct per-filter roster size with THIS id as estimate_id (no note->case hop).
-      r.direct = {};
+        const raw = await dapi.apiGetForCase(url, dr.rosterPath(est, f));
+        const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.contacts) ? raw.contacts : []);
+        r.direct[f] = { ok: true, total: list.length, looksLikeDirectory: list.length > dr.DIRECTORY_SIZE };
+      } catch (e) { r.direct[f] = { ok: false, code: (e && e.code) || null, error: String((e && e.message) || e).slice(0, 300) }; }
+    }
+    // When latestNoteId hopped to a different case id, size that id's roster directly too.
+    const cid = r.latestNoteId && r.latestNoteId.caseId;
+    if (cid && String(cid) !== est) {
+      r.directViaCaseId = { caseId: String(cid) };
       for (const f of dr.ROSTER_FILTERS) {
         try {
-          const raw = await dapi.apiGetForCase(url, dr.rosterPath(est, f));
+          const raw = await dapi.apiGetForCase(url, dr.rosterPath(String(cid), f));
           const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.contacts) ? raw.contacts : []);
-          r.direct[f] = { ok: true, total: list.length };
-        } catch (e) { r.direct[f] = { ok: false, code: (e && e.code) || null }; }
+          r.directViaCaseId[f] = { ok: true, total: list.length, looksLikeDirectory: list.length > dr.DIRECTORY_SIZE };
+        } catch (e) { r.directViaCaseId[f] = { ok: false, code: (e && e.code) || null }; }
       }
-      a.rosters[est] = r;
     }
-    out.attempts.push(a);
-    if (a.feed && a.feed.noteCount) break; // first host that serves the feed is the right one
+    try {
+      const feed = await dapi.getActivityLogsIfWarm(est, { srUrl: url });
+      const notes = feed && Array.isArray(feed.notes) ? feed.notes : (Array.isArray(feed) ? feed : []);
+      r.feed = {
+        total_count: feed && feed.total_count,
+        noteCount: notes.length,
+        distinctEstimateIds: [...new Set(notes.map((n) => n && n.estimate_id).filter((x) => x != null).map(String))],
+        notes: notes.slice(0, 15).map(_noteSummary),
+      };
+    } catch (e) { r.feed = _err(e); }
+    out.byEstimate[est] = r;
   }
   return out;
 }
 
-// ── check 4: tow WR fields (321908) ─────────────────────────────────────────
-const TOW_KEY_RE = /destination|reportedLocation|location(Type|Name)?$|city|state|areasOfConcern|concern|level1|level2|level3|issueDetail|damageDescription|description|towing|transload|scheduledDateTime|actualStartDateTime|createdDateTime|createdTimestamp|creationTime|modifiedTimestamp|modifiedDateTime|needByDateTime|repairType|serviceType|category|wrSource/i;
-async function check4() {
-  const out = {};
+// ── checks 4b / 5b: specific WRs by id (closed WOs included) ───────────────
+const DETAIL_MAX = 15;   // getService calls per unit (newest first)
+
+function _wrComments(detail) {
+  const out = [];
+  const add = (list, source) => {
+    for (const c of Array.isArray(list) ? list : []) {
+      if (!c) continue;
+      const ext = Array.isArray(c.externalConsumers) ? c.externalConsumers : [];
+      out.push({
+        source,
+        author: c.createdBy || null,
+        onBehalfOf: c.onBehalfOf || null,
+        internalOnly: c.internalOnly == null ? null : !!c.internalOnly,
+        externalConsumers: ext,
+        side: c.internalOnly ? 'Internal Only' : (ext.length ? 'Shared with ' + ext.join('/') : 'not internal, no consumers'),
+        createdDateTime: _iso(c.timestamp || c.createdDateTime || c.createdTimestamp),
+        type: c.commentType || c.type || c.tag || c.category || null,
+        text: c.text == null ? null : String(c.text),
+        keys: Object.keys(c),
+      });
+    }
+  };
+  const d = detail || {};
+  add(d.workRequest && d.workRequest.comments, 'workRequest');
+  (Array.isArray(d.workRequests) ? d.workRequests : []).forEach((w, i) => add(w && w.comments, 'workRequests[' + i + ']'));
+  (Array.isArray(d.workOrders) ? d.workOrders : []).forEach((w, i) => add(w && w.comments, 'workOrders[' + i + ']'));
+  out.sort((a, b) => String(a.createdDateTime || '').localeCompare(String(b.createdDateTime || '')));
+  return out;
+}
+
+function _items(s, wr) {
+  const a = Array.isArray(wr && wr.suggestedItem) ? wr.suggestedItem : (Array.isArray(s && s.suggestedItems) ? s.suggestedItems : []);
+  return a.map((x) => (x && typeof x === 'object')
+    ? { level1: x.level1 || null, level2: x.level2 || null, level3: x.level3 || null, tirePosition: x.tirePosition || null }
+    : { raw: x });
+}
+
+// One WO row from the search item s and (when fetched) the getService detail d.
+function _woRecord(s, d) {
+  const wr = (d && d.workRequest) || {};
+  const items = _items(s, wr);
+  return {
+    id: s.id || wr.id || null,
+    workRequestId: s.workRequestId || wr.id || null,
+    vendor: wr.vendor || s.vendor || null,
+    status: _woStatus(s) || null,
+    state: wr.state || null,
+    stateDisplay: wr.stateDisplay || null,
+    category: wr.category || s.category || null,
+    source: wr.source || s.workRequestSource || null,
+    createdBy: wr.createdBy || null,
+    createdDateTime: _iso(wr.createdDateTime),
+    scheduledDateTime: _iso(s.scheduledDateTime),
+    completedDateTime: _iso(wr.completedDateTime || s.completedDateTime),
+    modifiedTimestamp: _iso(s.modifiedTimestamp || wr.modifiedDateTime),
+    level1: items.map((x) => x.level1).filter(Boolean),
+    level2: items.map((x) => x.level2).filter(Boolean),
+    suggestedItems: items,
+    title: wr.title || null,
+    damageDescription: wr.damageDescription || s.damageDescription || null,
+    destination: wr.destination !== undefined ? wr.destination : (s.destinationLocation || null),
+    isTransloadingRequired: wr.isTransloadingRequired == null ? null : wr.isTransloadingRequired,
+    reportedLocation: wr.reportedLocation || s.reportedLocation || null,
+    callType: wr.callType || null,
+    vendorIntegrationType: s.vendorIntegrationType || null,
+    workRequestVendorIntegrationType: wr.vendorIntegrationType || null,
+    isRepairComplete: wr.isRepairComplete == null ? (s.isRepairComplete == null ? null : s.isRepairComplete) : wr.isRepairComplete,
+    caseNumber: wr.caseNumber || null,
+    detailFetched: !!d,
+  };
+}
+
+// Lists every WO for the unit, then getService's the newest DETAIL_MAX plus any id matching
+// mustPrefix. Returns { list, rows, details: Map(id -> detail), errors }.
+async function _unitWOs(unit, mustPrefix) {
+  const list = await _listWOs(unit);
+  const details = new Map();
+  const errors = {};
+  const ids = list._raw.map((w) => w.id || w.workRequestId);
+  const want = ids.slice(0, DETAIL_MAX);
+  for (const id of ids) if (mustPrefix && mustPrefix.test(String(id)) && !want.includes(id)) want.push(id);
+  for (const id of want) {
+    const s = await _getService(id);
+    if (s.ok) details.set(id, s.detail || {});
+    else errors[id] = { error: s.error, code: s.code, status: s.status };
+  }
+  const rows = list._raw.map((w) => _woRecord(w, details.get(w.id || w.workRequestId) || null));
+  return { list, rows, details, errors };
+}
+
+function _pickTarget(rows, prefixRe, matchFn) {
+  const byPrefix = rows.find((r) => prefixRe.test(String(r.id || r.workRequestId || '')));
+  if (byPrefix) return { row: byPrefix, reason: 'id prefix ' + prefixRe.source };
+  const m = rows.filter(matchFn);
+  if (m.length) return { row: m[0], reason: 'content match (newest of ' + m.length + ')' };
+  return { row: null, reason: 'no WO matched' };
+}
+
+async function _targetCheck(unit, prefixRe, matchFn) {
+  const out = { unit };
   try {
-    const list = await _listWOs('321908');
-    out.wos = list.merged;
-    out.openCount = list.openCount;
-    out.firstReturnedByAttempt1 = list.firstReturnedByAttempt1;
-    out.primary = await _primary('321908');
-    const id = _pickId(list, out.primary);
-    out.serviceIdUsed = id;
-    if (id) {
-      const s = await _getService(id);
-      if (s.ok) {
-        const d = s.detail || {};
+    const u = await _unitWOs(unit, prefixRe);
+    out.listTiers = u.list.tiers;
+    out.woCount = u.rows.length;
+    out.openCount = u.list.openCount;
+    out.wos = u.rows;
+    out.getServiceErrors = u.errors;
+    const pick = _pickTarget(u.rows, prefixRe, matchFn);
+    out.pickReason = pick.reason;
+    if (pick.row) {
+      const id = pick.row.id || pick.row.workRequestId;
+      out.serviceIdUsed = id;
+      let d = u.details.get(id);
+      if (!d) { const s = await _getService(id); if (s.ok) d = s.detail || {}; else out.getService = s; }
+      if (d) {
         const wr = d.workRequest || {};
+        out.target = _woRecord(u.list._raw.find((w) => (w.id || w.workRequestId) === id) || {}, d);
+        out.aggregateTopKeys = Object.keys(d);
         out.workRequestKeys = Object.keys(wr);
-        out.fields = _findKeys(d, TOW_KEY_RE)
-          .filter((x) => !/comments\.\d+/.test(x.path))
-          .map((x) => ({ path: x.path, value: x.value, iso: /DateTime|Timestamp|Time$/i.test(x.path) && typeof x.value !== 'object' ? _iso(x.value) : undefined }));
-        out.workRequestRaw = Object.assign({}, wr, { comments: Array.isArray(wr.comments) ? '[' + wr.comments.length + ' comments omitted]' : wr.comments });
-      } else out.getService = s;
+        out.comments = _wrComments(d);
+        out.workRequestRaw = Object.assign({}, wr, { comments: Array.isArray(wr.comments) ? '[' + wr.comments.length + ' comments, see .comments]' : wr.comments });
+        out.workOrders = (Array.isArray(d.workOrders) ? d.workOrders : []).map((w) => Object.assign({}, w, { comments: Array.isArray(w && w.comments) ? '[' + w.comments.length + ' comments, see .comments]' : (w && w.comments) }));
+      }
     }
   } catch (e) { out.error = _err(e); }
   return out;
 }
 
-// ── check 5: 324040 out-of-scope fixture (COX WO comment thread) ────────────
-async function check5() {
-  const out = {};
-  try {
-    const list = await _listWOs('324040');
-    out.wos = list.merged;
-    out.closedRetrievable = list.merged.some((w) => !w.isOpen);
-    out.primary = await _primary('324040');
-    const cands = list._raw.filter((w) => /^3175f2e7/i.test(String(w.id || w.workRequestId || '')));
-    const cox = list._raw.filter((w) => /\bcox\b/i.test(JSON.stringify(_findKeys(w, /vendor/i))));
-    const pick = cands[0] || cox[0] || null;
-    out.pickReason = cands[0] ? 'id-prefix 3175f2e7' : (cox[0] ? 'vendor field matches COX' : 'none (dumping every WO)');
-    const targets = pick ? [pick] : list._raw.slice(0, 5);
-    out.threads = [];
-    for (const w of targets) {
-      const id = w.id || w.workRequestId;
-      const t = { serviceId: id, status: _woStatus(w), isOpen: _isOpen(w) };
-      const s = await _getService(id);
-      if (s.ok) {
-        let comments = [];
-        try { comments = require('../scrapers/aap_api_mapper').collectAllComments(s.detail); }
-        catch (_) { comments = ((s.detail && s.detail.workRequest) || {}).comments || []; }
-        t.commentKeys = comments[0] ? Object.keys(comments[0]) : [];
-        t.comments = comments.map((c) => ({
-          timestamp: _iso(c.timestamp), createdBy: c.createdBy, onBehalfOf: c.onBehalfOf,
-          internalOnly: c.internalOnly, visibility: c.visibility, externalConsumers: c.externalConsumers,
-          commentType: c.commentType || c.type || c.tag || c.source, text: c.text,
-        }));
-        t.vendorFields = _findKeys(s.detail || {}, /vendor/i).filter((x) => typeof x.value !== 'object').slice(0, 20);
-      } else t.getService = s;
-      out.threads.push(t);
-    }
-  } catch (e) { out.error = _err(e); }
-  return out;
+const _isTow = (r) => r.level1.some((x) => /^tow/i.test(x)) || /please tow/i.test(String(r.damageDescription || '')) || /please tow/i.test(String(r.title || ''));
+const _isCox = (r) => /cox/i.test(String(r.vendor || ''));
+
+// 321908 tow WR (episode key 750793ca…): Areas of Concern level1 'Tow', destination ABE40.
+function check4b() { return _targetCheck('321908', /^750793ca/i, _isTow); }
+// 324040 COX WR 3175f2e7…: full comment thread for the out-of-scope detector fixture.
+function check5b() { return _targetCheck('324040', /^3175f2e7/i, _isCox); }
+
+function _readPrevious() {
+  try { return JSON.parse(fs.readFileSync(OUT_PATH, 'utf8')); } catch (_) { return null; }
 }
 
 async function run() {
   const res = { generatedAt: new Date().toISOString(), warm: { aap: false, decisiv: null }, checks: {} };
+  const prev = _readPrevious();
   const aap = _aap();
   try { res.warm.aap = aap.isWarm(); } catch (_) {}
   const step = async (name, fn) => {
@@ -369,15 +514,33 @@ async function run() {
   } else {
     await step('1_vendorIntegrationShape', check1);
     await step('2_woSearchIntegrationField', check2);
-    await step('4_towWrFields', check4);
-    await step('5_outOfScopeFixture_324040', check5);
-    const refs = (((res.checks['2_woSearchIntegrationField'] || {})['321838'] || {}).primary || {}).refreshUnit;
-    await step('3_decisivRosterIds', () => check3(refs && refs.dealerRefs));
+    await step('4b_towWr_321908_byId', check4b);
+    await step('5b_coxWr_324040_byId', check5b);
+  }
+  // Decisiv does not need AAP; it waits for / triggers its own warm window.
+  await step('3b_decisivRosterIds_warm', check3b);
+  // Keep the earlier run: confirmed #1/#2 carry over when this run could not redo them, and the
+  // first run's failed #3/#4/#5 stay under previousRun for comparison.
+  if (prev && prev.checks) {
+    res.previousRun = { generatedAt: prev.generatedAt || null, checks: {} };
+    for (const k of Object.keys(prev.checks)) {
+      if (/^(1_|2_)/.test(k)) {
+        const cur = res.checks[k];
+        if (!cur || cur.error) { res.checks[k] = prev.checks[k]; res.checks[k + '_carriedFrom'] = prev.generatedAt || 'previous run'; }
+      } else if (k !== 'skipped' && !/_carriedFrom$/.test(k)) {
+        res.previousRun.checks[k] = prev.checks[k];
+      }
+    }
+    if (prev.previousRun && prev.previousRun.checks) {
+      for (const k of Object.keys(prev.previousRun.checks)) {
+        if (!(k in res.previousRun.checks)) res.previousRun.checks[k] = prev.previousRun.checks[k];
+      }
+    }
   }
   try {
     const dapi = require('../scrapers/decisiv_api');
     res.warm.decisiv = {
-      volvo: dapi.isWarm('https://volvopg.asist.decisiv.net/'),
+      volvo: dapi.isWarm(VOLVO_HOST + '/'),
       pssmfleet: dapi.isWarm('https://pssmfleet.decisiv.net/'),
       paccarpg: dapi.isWarm('https://paccarpg.decisiv.net/'),
     };
@@ -400,6 +563,7 @@ function start({ log } = {}) {
     try { warm = _aap().isWarm(); } catch (_) {}
     if (!warm && waited < WARM_WAIT_MS) { waited += WARM_POLL_MS; setTimeout(tick, WARM_POLL_MS); return; }
     try {
+      L.info('[ap-livecheck] running (Decisiv warm-up may take up to ' + (DECISIV_WARM_WAIT_MS / 1000) + 's)');
       const r = await run();
       if (r.outPath) L.info('[ap-livecheck] wrote ' + r.outPath);
       else L.warn('[ap-livecheck] write failed: ' + ((r.writeError && r.writeError.error) || 'unknown'));
