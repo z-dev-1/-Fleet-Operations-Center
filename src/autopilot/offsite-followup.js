@@ -273,13 +273,29 @@ function _questionTrigger(row, cu, dc, episode, now, dtnaMsgs) {
     && L.isQuestionToUs(newestOff, [row.dealerName, dc.dealerShortName])) {
     return { trigger: null, noteAt: newestOff.at, noteSha: L.sha1(newestOff.text), side: newestOff.side };
   }
+  // Relay: only a verified external vendor comment (not Internal Only, not RelayGarage, not tow logistics) counts.
+  const relay = L.relayMessages(row, { now, episode });
+  const ext = relay.filter(L.isExternalVendorMsg);
+  const relayOurs = relay.filter((m) => m.side === 'amazon');
+  const lastOursAt = Math.max(newestOurs || 0, relayOurs.length ? relayOurs[relayOurs.length - 1].at : 0) || null;
+  const newestExt = ext.length ? ext[ext.length - 1] : null;
+  if (newestExt && (lastOursAt == null || newestExt.at > lastOursAt)
+    && L.isQuestionToUs({ side: 'dealer', text: newestExt.text, location: newestExt.author }, [row.dealerName, dc.dealerShortName, row.vendor])) {
+    return { trigger: null, noteAt: newestExt.at, noteSha: L.sha1(newestExt.text), side: 'vendor' };
+  }
   let trigger = null;
   const awaiting = cu.awaitingReply;
   if (cu.decisionRequired === true) trigger = 'decision_required';
   else if (cu.nextActionType === 'reply_to_vendor') trigger = 'reply_to_vendor';
   else if ((Array.isArray(awaiting) && awaiting.length) || (typeof awaiting === 'string' && awaiting.trim())) trigger = 'awaiting_reply';
   if (!trigger) return null;
-  return { trigger, noteAt: newestOff ? newestOff.at : 0, noteSha: L.sha1('canonical|' + trigger), side: newestOff ? newestOff.side : null };
+  // Canonical-only: no external message newer than our last message backs the trigger.
+  const newestAny = newestExt && (!newestOff || newestExt.at > newestOff.at) ? newestExt : newestOff;
+  const backed = !!newestAny && (lastOursAt == null || newestAny.at > lastOursAt);
+  return {
+    trigger, noteAt: newestOff ? newestOff.at : 0, noteSha: L.sha1('canonical|' + trigger),
+    side: backed ? (newestAny === newestExt ? 'vendor' : newestAny.side) : 'internal', canonicalOnly: !backed,
+  };
 }
 
 function _hasEpisodeEvidence(row, resolver, F, episode, dc, dtnaMsgs) {
@@ -438,11 +454,15 @@ function evaluate(input) {
     if (q) {
       const gate = approval.state === 'pending' ? GATES.WE_OWE_APPROVAL
         : (q.trigger === 'decision_required' ? GATES.WE_OWE_DECISION : GATES.WE_OWE_REPLY);
+      // A canonical trigger no external message backs is an internal decision card, never a "dealer asked" DM.
+      const action = q.canonicalOnly ? 'decisionNeeded' : 'dealerQuestion';
+      const why = q.canonicalOnly ? 'canonical ' + q.trigger + ' (no vendor message)'
+        : (q.trigger ? 'canonical ' + q.trigger : (q.side === 'vendor' ? 'vendor comment asks us' : 'dealer note asks us'));
       const spec = {
-        action: 'dealerQuestion', template: 'JUSTME_QUESTION', asks: [], confirmAsks: [], facts, internal, ref: refOf(),
+        action, template: 'JUSTME_QUESTION', asks: [], confirmAsks: [], facts: Object.assign({}, facts, { askedSide: q.side }), internal, ref: refOf(),
         repeat: null, commitment: null, escalate: false, escalateReason: null, noteAt: q.noteAt, noteSha: q.noteSha,
-        side: q.side, trigger: q.trigger, gate, why: [q.trigger ? 'canonical ' + q.trigger : 'dealer note asks us'],
-        fingerprint: L.sha1(episodeKey + '|dealerQuestion|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
+        side: q.side, trigger: q.trigger, gate, why: [why],
+        fingerprint: L.sha1(episodeKey + '|' + action + '|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
       };
       return done({ decision: 'stage', items: [spec], gate });
     }

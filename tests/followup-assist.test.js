@@ -537,8 +537,50 @@ describe('§B11 dealer question -> Just Me DM', () => {
     expect(sqlRow(q.followup_id)).toMatchObject({ status: 'pending', dm_attempts: 0 });
   });
 
+  it('FEAT-2 _dmText wording: "<dealer> asked" only for dealer / oem / vendor; otherwise "Decision needed (internal)"', () => {
+    const head = (side) => A._dmText('U123', { unit: 'U1', dealer: 'Example Truck Center', side, askedAt: at(27, 10), question: 'q?' }).split('\n')[0];
+    for (const side of ['dealer', 'oem', 'vendor']) expect(head(side), side).toBe('<@U123> \u2753 *U1* \u00B7 Example Truck Center asked (11/27 10:00): "q?"');
+    for (const side of ['internal', 'amazon', 'system', '', undefined]) {
+      expect(head(side), String(side)).toBe('<@U123> \u2753 *U1* \u00B7 Decision needed (internal) (11/27 10:00): "q?"');
+    }
+  });
+
+  it('FEAT-2: a canonical-only trigger stages decisionNeeded (approval) and is never DMd', async () => {
+    setup({ rows: [mkRow('U300')] });
+    env.world.docs.canonicalState = { units: { U300: { decisionRequired: true, decisionQuestion: 'Approve the supplement?' } } };
+    pass();
+    const rows = fus('U300');
+    expect(rows.map((r) => [r.action, r.status])).toEqual([['decisionNeeded', 'pending']]);
+    const deps = mkDeps();
+    const r = await run(deps);
+    expect(r.dms || 0).toBe(0);
+    expect(deps.slack.sendToChannel).not.toHaveBeenCalled();
+    expect(sqlRow(rows[0].followup_id)).toMatchObject({ status: 'pending', dm_attempts: 0 });
+    // Even if a decisionNeeded row reached the DM queue, _dmStep skips it.
+    const ap = Object.assign({}, env.ap, { followUpDmDue: () => ({ ok: true, items: [Object.assign({}, rows[0], { action: 'decisionNeeded' })] }) });
+    const d2 = mkDeps();
+    await A.runOnce(ap, d2);
+    expect(d2.slack.sendToChannel).not.toHaveBeenCalled();
+  });
+
+  it('FEAT-2: a vendor-visible Relay vendor question is DMd as "<dealer> asked" with the Relay text', async () => {
+    const t = at(27, 9);
+    const d = new Date(t);
+    setup({ rows: [mkRow('U300', {
+      fullConversation: (d.getMonth() + 1) + '/' + d.getDate() + ' - COX: Please approve the estimate so we can proceed',
+      relayFacts: { facts: [], events: [{ at: iso(t), author: 'COX', side: 'vendor', role: null, internal: false, via: 'comment' }] },
+    })] });
+    pass();
+    expect(question().facts.askedSide).toBe('vendor');
+    setFu({ aiJudgment: false });
+    const deps = mkDeps();
+    await run(deps);
+    expect(deps.slack.sendToChannel).toHaveBeenCalledTimes(1);
+    expect(deps.slack.sendToChannel.mock.calls[0][1]).toContain('*U300* \u00B7 Example Truck Center asked (11/27 09:00): "Please approve the estimate so we can proceed');
+  });
+
   it('_dmText escapes Slack control sequences in dealer text', () => {
-    const t = A._dmText('U123', { unit: 'U1', dealer: 'Dealer <!channel>', askedAt: at(27, 10), question: 'hi <@U999> & <!here>', etr: '2026-12-01' });
+    const t = A._dmText('U123', { unit: 'U1', dealer: 'Dealer <!channel>', side: 'dealer', askedAt: at(27, 10), question: 'hi <@U999> & <!here>', etr: '2026-12-01' });
     expect(t.startsWith('<@U123> ')).toBe(true);
     expect(t).not.toContain('<@U999>');
     expect(t).not.toContain('<!here>');

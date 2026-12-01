@@ -43,6 +43,7 @@ const DTNA_KINDS = new Set(['dtnaComment', 'dtnaChatter']);
 const DTNA_CASE_ID_RE = /^500[A-Za-z0-9]{15}$/;
 const CHANNEL_LABEL = Object.freeze({ relay: 'AAP', dtna: 'DTNA', decisiv: 'Decisiv' });
 const CANONICAL_TRIGGERS = ['decision_required', 'reply_to_vendor', 'awaiting_reply'];
+const DM_ASKED_SIDES = new Set(['dealer', 'oem', 'vendor']);
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const PHONE_RE = /(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
 const MONEY_RE = /\$\s?\d[\d,]*(?:\.\d+)?/g;
@@ -251,12 +252,15 @@ function _commitmentPrompt(m) {
 // ── §B11 Just Me DM ────────────────────────────────────────────────────────
 /**
  * _dmText(userId, spec) -> Slack mrkdwn (<= 1800 chars). The first token is the user's own
- * mention so the Just Me watcher skips the message. spec: { unit, dealer, askedAt, question,
- * stageLabel, etr, parts, downDays, suggestion, decisivUrl, serviceUrl }.
+ * mention so the Just Me watcher skips the message. spec: { unit, dealer, side, askedAt, question,
+ * stageLabel, etr, parts, downDays, suggestion, decisivUrl, serviceUrl }. side: who wrote the question
+ * (dealer | oem | vendor -> "<dealer> asked"; anything else -> "Decision needed (internal)").
  */
 function _dmText(userId, spec) {
   const s = spec || {};
-  const head = '<@' + _s(userId) + '> \u2753 *' + _esc(s.unit) + '* \u00B7 ' + _esc(s.dealer || 'Dealer') + ' asked'
+  // "<dealer> asked" only when an off-site party (dealer, OEM, vendor) actually wrote the question.
+  const who = DM_ASKED_SIDES.has(s.side) ? _esc(s.dealer || 'Dealer') + ' asked' : 'Decision needed (internal)';
+  const head = '<@' + _s(userId) + '> \u2753 *' + _esc(s.unit) + '* \u00B7 ' + who
     + (Number.isFinite(s.askedAt) && s.askedAt > 0 ? ' (' + _mdhm(s.askedAt) + ')' : '') + ': "' + _esc(s.question) + '"';
   const ctx = 'CONTEXT: ' + _esc(s.stageLabel || 'STAGE UNKNOWN') + ' \u00B7 ETR ' + (_ymdMd(s.etr) || 'NONE')
     + ' \u00B7 PARTS ' + _esc(s.parts || '\u2014') + (Number.isFinite(s.downDays) ? ' \u00B7 DOWN ' + s.downDays + ' DAYS' : '');
@@ -292,7 +296,8 @@ function _questionOf(item, row, d, store, dtnaCase, now) {
   const trigger = CANONICAL_TRIGGERS.find((t) => _sha1('canonical|' + t) === sha) || null;
   const dtna = _isObj(dtnaCase) ? L.dtnaMessages(dtnaCase, { now }) : [];
   if (!trigger) {
-    const e = L.parseNotes(row).concat(dtna).find((n) => n.at === item.note_at && _sha1(n.text) === sha);
+    const relay = L.relayMessages(row, { now }).filter(L.isExternalVendorMsg);
+    const e = L.parseNotes(row).concat(dtna, relay).find((n) => n.at === item.note_at && _sha1(n.text) === sha);
     return e ? _clean(e.text, DM_CLIP, d) : null;
   }
   let cu = null;
@@ -386,13 +391,17 @@ async function _dmStep(ap, cfg, d, now, ch, out) {
   try { auth = await slack.checkLiveAuth(); } catch (_) { auth = null; }
   if (!auth || !auth.authenticated || !auth.userId) { log.info('[followup-assist] Slack not authenticated — DM skipped'); return; }
   for (const item of due.items) {
+    // Only a dealerQuestion is DM'd; decisionNeeded (canonical-only, internal) never is.
+    if (!_isObj(item) || (item.action != null && item.action !== 'dealerQuestion')) continue;
     const ur = _chk(ap.unitRow(item.unit_id));
     if (!ur.ok) continue;
     const question = _questionOf(item, ur.row, d, store, ur.dtnaCase, now);
     if (!question) { log.debug('[followup-assist] question text not found'); continue; }
     const f = _isObj(item.facts) ? item.facts : {};
+    // Rows staged before askedSide existed: a note-backed question came from the dealer side.
+    const side = _s(f.askedSide) || (CANONICAL_TRIGGERS.some((t) => _sha1('canonical|' + t) === _s(item.note_sha)) ? '' : 'dealer');
     const spec = {
-      unit: f.unit || item.unit_id, dealer: f.dealerName ? _clean(f.dealerName, 80, d) : null, askedAt: item.note_at, question,
+      unit: f.unit || item.unit_id, dealer: f.dealerName ? _clean(f.dealerName, 80, d) : null, side, askedAt: item.note_at, question,
       stageLabel: f.stageLabel, etr: f.etr, parts: f.partsStatus, downDays: Number.isFinite(f.downtimeDays) ? f.downtimeDays : null,
       decisivUrl: f.refUrl, serviceUrl: ur.row.serviceUrl,
     };

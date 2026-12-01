@@ -568,3 +568,64 @@ describe('routeOf (autopilot defects item 2, user decision 3)', () => {
     expect(OF.routeOf({ workRequestId: '  ' }, {})).toEqual({ route: 'proposal', vendorSync: null, why: ['no Relay Garage work order'] });
   });
 });
+
+describe('FEAT-2: dealerQuestion only for a verified external message; canonical-only -> decisionNeeded', () => {
+  const md = (ms) => { const d = new Date(ms); return (d.getMonth() + 1) + '/' + d.getDate(); };
+  // entries: [ms, author, text, side, internal]
+  const relayRow = (list, extra) => mkRow(Object.assign({
+    fullConversation: list.map(([ms, who, text]) => md(ms) + ' - ' + who + ': ' + text).join('\n'),
+    relayFacts: { facts: [], events: list.map(([ms, who, , side, internal]) => ({ at: iso(ms), author: who, side, role: null, internal, via: 'comment' })) },
+  }, extra || {}));
+  const ASK = 'Please approve the estimate so we can proceed';
+  const acts = (e) => e.items.map((i) => i.action);
+
+  it('321908 shape: canonical decisionRequired, only RelayGarage posts + a remalcol Internal Only comment -> decisionNeeded, no dealerQuestion', () => {
+    const row = relayRow([
+      [at(26, 9), 'RelayGarage', 'Please confirm that all repairs on this unit are complete', 'system', false],
+      [at(27, 9), 'remalcol', 'Repair verification results: pending road test', 'amazon', true],
+    ]);
+    const e = ev(row, { canonicalUnit: { decisionRequired: true, decisionQuestion: 'Approve the road test?' } });
+    expect(e).toMatchObject({ decision: 'stage', gate: 'WE_OWE_DECISION' });
+    expect(acts(e)).toEqual(['decisionNeeded']);
+    expect(e.items[0]).toMatchObject({
+      template: 'JUSTME_QUESTION', side: 'internal', trigger: 'decision_required', why: ['canonical decision_required (no vendor message)'],
+      noteSha: L.sha1('canonical|decision_required'), escalate: false,
+    });
+    expect(e.items[0].facts.askedSide).toBe('internal');
+  });
+  it('a vendor-visible Relay vendor comment that asks us -> dealerQuestion (side vendor); the same text Internal Only -> nothing', () => {
+    const ext = ev(relayRow([[at(27, 9), 'COX', ASK, 'vendor', false]]));
+    expect(ext.gate).toBe('WE_OWE_REPLY');
+    expect(acts(ext)).toEqual(['dealerQuestion']);
+    expect(ext.items[0]).toMatchObject({ side: 'vendor', trigger: null, noteAt: at(27, 9), noteSha: L.sha1(ASK), why: ['vendor comment asks us'] });
+    expect(ext.items[0].facts.askedSide).toBe('vendor');
+    const int = ev(relayRow([[at(27, 9), 'COX', ASK, 'vendor', true]]));
+    expect(acts(int)).not.toContain('dealerQuestion');
+    expect(acts(int)).not.toContain('decisionNeeded');
+    // Unknown visibility (no matching relayFacts event) fails closed.
+    const unk = ev(mkRow({ fullConversation: md(at(27, 9)) + ' - COX: ' + ASK }));
+    expect(acts(unk)).not.toContain('dealerQuestion');
+  });
+  it('an Internal Only vendor comment does not back a canonical trigger -> decisionNeeded', () => {
+    const e = ev(relayRow([[at(27, 9), 'COX', 'Need approval on this one', 'vendor', true]]), { canonicalUnit: { nextActionType: 'reply_to_vendor' } });
+    expect(acts(e)).toEqual(['decisionNeeded']);
+    expect(e.items[0]).toMatchObject({ side: 'internal', trigger: 'reply_to_vendor', gate: 'WE_OWE_REPLY' });
+  });
+  it('a vendor question older than our latest Relay comment is answered -> no dealerQuestion', () => {
+    const e = ev(relayRow([[at(26, 9), 'COX', ASK, 'vendor', false], [at(27, 9), 'fasuser1', 'Approved, go ahead', 'amazon', false]]));
+    expect(acts(e)).not.toContain('dealerQuestion');
+  });
+  it('canonical trigger backed by an external message newer than ours -> dealerQuestion with that side; an older one -> decisionNeeded', () => {
+    const backed = ev(relayRow([[at(27, 9), 'COX', 'Unit is on the lift', 'vendor', false]]), { canonicalUnit: { awaitingReply: ['approval'] } });
+    expect(acts(backed)).toEqual(['dealerQuestion']);
+    expect(backed.items[0]).toMatchObject({ side: 'vendor', trigger: 'awaiting_reply', why: ['canonical awaiting_reply'] });
+    const notes = [utcLine(at(26), DEALER, 'Unit is in the bay'), utcLine(at(27), US, 'Thanks, please send the estimate')].join('\n');
+    const older = ev(mkRow({ asistNotes: notes }), { canonicalUnit: { decisionRequired: true } });
+    expect(acts(older)).toEqual(['decisionNeeded']);
+    expect(older.items[0].side).toBe('internal');
+    const dq = ev(mkRow({ asistNotes: utcLine(at(26), DEALER, 'Unit is in the bay') }), { canonicalUnit: { decisionRequired: true } });
+    expect(acts(dq)).toEqual(['dealerQuestion']);
+    expect(dq.items[0]).toMatchObject({ side: 'dealer', trigger: 'decision_required' });
+    expect(older.items[0].fingerprint).not.toBe(dq.items[0].fingerprint);
+  });
+});

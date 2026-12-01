@@ -299,6 +299,38 @@ describe('Vendor follow-up logic (§B13)', () => {
     expect(L.FU_ACTION_LABELS.arrivalOffsiteUpdate).toBe('Arrival update (Relay comment)');
   });
 
+  it('FEAT-2: decisionNeeded card is "🧭 Decision needed (internal)", never "Dealer asked"; dealerQuestion keeps its label', () => {
+    expect(L.CARD_KINDS.decisionNeeded).toEqual({ key: 'question', tag: '🧭 Decision needed (internal)' });
+    expect(L.CARD_KINDS.dealerQuestion.tag).toBe('❓ Dealer asked us');
+    expect(L.FU_ACTION_LABELS.decisionNeeded).toBe('Decision needed (internal)');
+    const dn = FU({ followup_id: 'fu_' + '1'.repeat(16), unit_id: 'U321908', action: 'decisionNeeded', template: 'JUSTME_QUESTION', asks: [],
+      why: ['canonical decision_required (no vendor message)'], note_at: 0,
+      facts: { unit: 'U321908', dealerName: 'Example Truck Center', askedSide: 'internal', stageLabel: 'IN REPAIR' } });
+    const [item] = L.followUpItems([dn]);
+    expect(item).toMatchObject({ title: 'Decision needed (internal)', preview: null, buttons: { decisiv: false, dtna: false, relay: false, dismiss: true } });
+    const gate = { unit: 'U321908', gate: 'WE_OWE_DECISION' };
+    const card = L.cardModel(dn, gate, {});
+    expect(card.kind.tag).toBe('🧭 Decision needed (internal)');
+    expect(card.recipient).toBe('You (internal, not sent or DM\'d)');
+    expect(card.text.split('\n')[0]).toBe('❓ *U321908* · Decision needed (internal): "‹question from the case summary›"');
+    expect(card.text).not.toMatch(/asked/);
+    expect(card.why).toEqual(['The case summary flags a decision for us, but no vendor-visible message asks for it.']);
+    expect(card.buttons.answer).toBe(true);
+    // Needs You: the unit's WE_OWE gate picks up the decisionNeeded row instead of a gate-only "Dealer asked us" card.
+    const entries = L.needsYouEntries({ ok: true, enabled: true, items: [Object.assign({}, dn, { staged_at: 1 })], recent: [], gates: [gate] });
+    expect(entries).toHaveLength(1);
+    expect(entries[0].row.action).toBe('decisionNeeded');
+    // dmPreviewText by side: vendor / dealer / oem -> "<dealer> asked"; internal -> "Decision needed (internal)".
+    for (const side of ['dealer', 'oem', 'vendor']) {
+      expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', dealerName: 'Example Dealer', askedSide: side } }).split('\n')[0])
+        .toBe('❓ *B1* · Example Dealer asked: "‹question from the dealer thread›"');
+    }
+    expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', askedSide: 'internal' } }).split('\n')[0])
+      .toBe('❓ *B1* · Decision needed (internal): "‹question from the case summary›"');
+    expect(L.whySentence('vendor comment asks us')).toBe('The vendor\'s latest Relay comment asks us a question.');
+    expect(L.whySentence('canonical reply_to_vendor (no vendor message)')).toBe('The case summary flags a reply for us, but no vendor-visible message asks for it.');
+  });
+
   it('FEAT-1: updateRequestRelay recipient names the vendor and whether the comment also reaches the vendor system; proposal label', () => {
     expect(L.recipientLabel('updateRequestRelay', { ref: { refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' } }))
       .toBe('Amerit · Relay Garage comment (vendor-visible) · also synced to vendor system');

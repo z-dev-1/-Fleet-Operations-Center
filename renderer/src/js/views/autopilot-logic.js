@@ -699,9 +699,10 @@ export const FU_ACTION_LABELS = Object.freeze({
   dtnaUpdateRequest: 'Dealer request (Post to DTNA)',
   arrivalOffsiteUpdate: 'Arrival update (Relay comment)',
   arrivalDealerNote: 'Arrival note (Decisiv reply)',
+  decisionNeeded: 'Decision needed (internal)',
 });
 const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded']);
 const FU_STATUS_ORDER = Object.freeze({ pending: 0, shadow: 1, watching: 2 });
 
 function _md(v) {
@@ -808,6 +809,7 @@ export const CARD_KINDS = Object.freeze({
   proposalText: { key: 'proposal', tag: '📋 Proposal' },
   arrivalOffsiteUpdate: { key: 'relay', tag: '📍 Arrival update' },
   arrivalDealerNote: { key: 'update', tag: '📍 Arrival note' },
+  decisionNeeded: { key: 'question', tag: '🧭 Decision needed (internal)' },
 });
 export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
 export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
@@ -816,6 +818,10 @@ export const SUB_FILTERS = Object.freeze({
   dealer: 'Waiting on dealer', parts: 'Waiting on parts', ready: 'Ready / Release', sent: 'Sent today',
 });
 const WE_OWE = new Set(['WE_OWE_REPLY', 'WE_OWE_DECISION', 'WE_OWE_APPROVAL']);
+// Needs You question cards: a real dealer question, or a canonical-only decision (internal, never DM'd).
+const QUESTION_ACTIONS = new Set(['dealerQuestion', 'decisionNeeded']);
+// dmPreviewText: "<dealer> asked" only when an off-site party wrote the question (twin of followup_assist).
+const DM_ASKED_SIDES = new Set(['dealer', 'oem', 'vendor']);
 const OPEN_CARD = new Set(['pending', 'shadow']);
 const HOUR_MS = 3600000;
 const PARTS_TEXT = Object.freeze({ ordered: 'Parts ordered', backorder: 'Parts on backorder', arrived: 'Parts arrived', unconfirmed: 'Parts status unconfirmed' });
@@ -888,7 +894,7 @@ export function needsYouEntries(board) {
   const gateBy = new Map(_arr(board.gates).filter(_obj).map((g) => [_str(g.unit), g]));
   const out = [];
   const seen = new Set();
-  const latestQ = (u) => all.filter((r) => r.unit_id === u && r.action === 'dealerQuestion').sort(_byStagedDesc)[0] || null;
+  const latestQ = (u) => all.filter((r) => r.unit_id === u && QUESTION_ACTIONS.has(r.action)).sort(_byStagedDesc)[0] || null;
   for (const g of _arr(board.gates)) {
     if (!_obj(g) || !WE_OWE.has(g.gate)) continue;
     const u = _str(g.unit);
@@ -896,7 +902,7 @@ export function needsYouEntries(board) {
     out.push({ row: latestQ(u), gate: g });
   }
   for (const r of items) {
-    if (r.action !== 'dealerQuestion' || !OPEN_CARD.has(r.status) || seen.has(r.unit_id)) continue;
+    if (!QUESTION_ACTIONS.has(r.action) || !OPEN_CARD.has(r.status) || seen.has(r.unit_id)) continue;
     seen.add(r.unit_id);
     out.push({ row: r, gate: gateBy.get(r.unit_id) || null });
   }
@@ -1072,6 +1078,11 @@ export function whySentence(w, cfg) {
   if (s === 'canonical decision_required') return 'The dealer needs a decision from us.';
   if (s === 'canonical awaiting_reply') return 'A reply from us is still pending.';
   if (s === 'dealer note asks us') return 'The dealer\'s latest note asks us a question.';
+  if (s === 'vendor comment asks us') return 'The vendor\'s latest Relay comment asks us a question.';
+  if ((m = /^canonical (decision_required|reply_to_vendor|awaiting_reply) \(no vendor message\)$/.exec(s))) {
+    return 'The case summary flags ' + ({ decision_required: 'a decision', reply_to_vendor: 'a reply', awaiting_reply: 'a pending reply' })[m[1]]
+      + ' for us, but no vendor-visible message asks for it.';
+  }
   if (s === 'repair complete') return 'The dealer or AAP reports the repair complete, but AAP still shows the unit Unavailable.';
   if ((m = /^new off-site (.+)$/.exec(s))) return 'New off-site ' + m[1].replace(/\betr\b/gi, 'ETR') + ' to record in Relay.';
   return _cap(s);
@@ -1095,7 +1106,7 @@ export function recipientLabel(action, r, cfg) {
   return ({
     dtnaUpdateRequest: 'Dealer (DTNA case)', offsiteUpdate: 'Relay WR comment',
     arrivalOffsiteUpdate: 'Relay WR comment', arrivalDealerNote: 'Dealer (Decisiv thread)',
-    dealerQuestion: 'You (Just Me DM)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no Relay Garage work order)',
+    dealerQuestion: 'You (Just Me DM)', decisionNeeded: 'You (internal, not sent or DM\'d)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no Relay Garage work order)',
   })[action] || '';
 }
 
@@ -1118,14 +1129,19 @@ export function sourceLinks(f, ref, fleetRow) {
 /**
  * dmPreviewText(row) -> the Just Me DM a dealerQuestion row becomes (twin of followup_assist _dmText without the
  * self-mention; the question itself is read from the dealer thread when the DM is sent, so a placeholder stands in).
+ * A decisionNeeded row (never DM'd) renders the same lines with "Decision needed (internal)".
  */
 export function dmPreviewText(row) {
   const r = _obj(row) ? row : {};
   const f = _obj(r.facts) ? r.facts : {};
   const at = Number(r.note_at);
   const asked = Number.isFinite(at) && at > 0 ? ' (' + _md(at) + ' ' + _pad2(new Date(at).getHours()) + ':' + _pad2(new Date(at).getMinutes()) + ')' : '';
+  // Rows without askedSide (staged before it existed, or gate-only cards) keep the dealerQuestion wording.
+  const side = _str(f.askedSide || r.side);
+  const asker = side ? DM_ASKED_SIDES.has(side) : r.action !== 'decisionNeeded';
+  const who = asker ? (_str(f.dealerName) || 'Dealer') + ' asked' : 'Decision needed (internal)';
   const lines = [
-    '❓ *' + (_str(f.unit) || _str(r.unit_id)) + '* · ' + (_str(f.dealerName) || 'Dealer') + ' asked' + asked + ': "‹question from the dealer thread›"',
+    '❓ *' + (_str(f.unit) || _str(r.unit_id)) + '* · ' + who + asked + ': "' + (asker ? '‹question from the dealer thread›' : '‹question from the case summary›') + '"',
     'CONTEXT: ' + (_str(f.stageLabel) || 'STAGE UNKNOWN') + ' · ETR ' + (_md(f.etr) || 'NONE') + ' · PARTS ' + (_str(f.partsStatus) || '—')
       + (Number.isFinite(f.downtimeDays) ? ' · DOWN ' + f.downtimeDays + ' DAYS' : ''),
   ];
@@ -1201,6 +1217,7 @@ export function cardModel(row, gate, opts) {
   if (action === 'proposalText') textLabel = 'Proposal text (copy it into the portal or a call)';
   else if (action === 'completeFlag') { text = completeFlagText(r); textLabel = 'Flag'; }
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
+  else if (action === 'decisionNeeded') { text = dmPreviewText(r); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }
   else if (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate') {
     const arrived = action === 'arrivalOffsiteUpdate' ? arrivalFactLine(f.arrivedAt) : '';
     text = offsiteSummaryText(f) + (arrived ? '\n' + arrived : '');
@@ -1215,14 +1232,15 @@ export function cardModel(row, gate, opts) {
   for (const w of rawWhy) if (!(etrPassed && w === 'template rule 3')) add(whySentence(w, cfg));
   if (n >= 2) add('Asked ' + n + ' times; last asked ' + (_md(r.last_asked_at) || 'earlier') + '.');
   if (r && r.judge_decision) add('AI review: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') + '.');
-  if (g && WE_OWE.has(g.gate)) add(_cap(gateSentence(g.gate)));
+  // The WE_OWE sentences say "the dealer is waiting"; a decisionNeeded card has no dealer message behind it.
+  if (g && WE_OWE.has(g.gate) && action !== 'decisionNeeded') add(_cap(gateSentence(g.gate)));
   if (!why.length) add(_cap(gateSentence((g && g.gate) || 'NOTHING_DUE')));
 
   const ref = r && _obj(r.ref) ? r.ref : {};
   const sum = _sum(g) || {};
   const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false };
   const caseId = _str((r && r.case_id) || (g && g.caseId));
-  buttons.answer = action === 'dealerQuestion';
+  buttons.answer = QUESTION_ACTIONS.has(action);
   buttons.openCase = !!caseId;
   return {
     id: m ? m.id : 'gate:' + unit, unit, action, kind: CARD_KINDS[action] || { key: 'update', tag: _str(action) }, tags, status, shadow,
