@@ -892,16 +892,6 @@ function _startAutoSync() {
     try { require('./dev/dev-quick-smoke').start({ log }); } catch (_) {}
   }
 
-  // TEMPORARY, DEV-ONLY, READ-ONLY autopilot live check v3: FLEET_DEV_AP_LIVECHECK=1.
-  // Inert unless set. Waits for the app's own warm AAP page, then once dumps the WO history of
-  // the current down-at-dealer units to .agents/tasks/autopilot-deepdive/fleet-wo-history.json
-  // and logs '[ap-livecheck] wrote <path>'. Never writes to AAP/Decisiv/Slack.
-  // REMOVE with src/dev/dev-ap-livecheck.js after capture.
-  if (process.env.FLEET_DEV_AP_LIVECHECK === '1') {
-    try { require('./dev/dev-ap-livecheck').start({ log }); }
-    catch (e) { log.warn('[ap-livecheck] could not start: ' + (e && e.message)); }
-  }
-
   // One-shot READ-ONLY RCA API self-test (dev aid): FLEET_RCA_SELFTEST=<wrUuid>.
   // GETs the RCA template + that WR's saved responses through the AAP page and
   // logs the outcome. Never submits anything.
