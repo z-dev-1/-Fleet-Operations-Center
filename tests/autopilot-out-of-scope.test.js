@@ -138,6 +138,22 @@ describe('evaluate: mcsBuddyEscalation (item 9)', () => {
     expect(e.items.find((i) => i.action === 'mcsBuddyEscalation').ref.wrId).toBe('3175f2e7');
   });
 
+  it('the retired member carries its vendor work order id -> the item has RO <ro>', () => {
+    const row = convRow({ workRequestId: '', vendor: 'VOLVO', vendorCode: 'VOLVO', vendorIntegrationType: 'None', vendorWorkOrderId: 'VOLVO-RO-1',
+      journey: { id: 'J:324040', members: [coxMember({ ro: '892713265' })] }, fullConversation: '', relayFacts: { facts: [], events: [] } });
+    const it = ev(row).items.find((i) => i.action === 'mcsBuddyEscalation');
+    expect(it.facts.ro).toBe('892713265');
+  });
+
+  it('324040 shape: a VOLVO primary (d2b97974) with a retired COX out-of-scope member -> no mcsBuddyEscalation', () => {
+    const row = convRow({ workRequestId: 'd2b97974', vendor: 'VOLVO', vendorCode: 'VOLVO', vendorIntegrationType: 'None',
+      wrCreatedAt: iso(at(30, 20, 11)), serviceState: 'Scheduled', completed: '', isRepairComplete: null,
+      serviceUrl: 'https://aap-na.corp.amazon.com/v2/service/d2b97974', dealerName: 'Volvo dealer',
+      journey: { id: 'J:324040', members: [coxMember(), volvoMember()] }, fullConversation: '', relayFacts: { facts: [], events: [] } });
+    const e = ev(row);
+    expect(acts(e)).not.toContain('mcsBuddyEscalation');
+  });
+
   it('a non-1P primary never stages the item and never suppresses', () => {
     const e = ev(convRow({ vendor: 'VOLVO', vendorCode: 'VOLVO', vendorIntegrationType: 'None', fullConversation: '', relayFacts: { facts: [], events: [] } }));
     expect(acts(e)).not.toContain('mcsBuddyEscalation');

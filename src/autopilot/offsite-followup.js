@@ -421,7 +421,7 @@ function mcsBuddyItems(t) {
   const ownDtna = _ownedDtnaCaseNumber(row);
   const facts = {
     unit: _first(row.equipmentId), vendor: oos.vendor || null, wrId: oos.wrId, signals: oos.signals.slice(), quote: oos.quote || null,
-    outOfScopeAt: oos.at, ro: oos.wrId === _s(row.workRequestId).trim() ? _first(row.vendorWorkOrderId) : null,
+    outOfScopeAt: oos.at, ro: oos.wrId === _s(row.workRequestId).trim() ? _first(row.vendorWorkOrderId) : (oos.ro || null),
     serviceUrl: _serviceUrlOf(row, oos.wrId), refUrl: _ownedDecisivUrl(row),
     dtnaCaseNo: ownDtna && /^\d{1,12}$/.test(ownDtna) ? ownDtna : null, domicile: _first(row.domicileSite),
   };

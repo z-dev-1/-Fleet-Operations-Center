@@ -622,7 +622,7 @@ export function init(mount, deps = {}) {
       if (b.decisiv) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Decisiv reply', () => openFollowUp(m, ctx)));
       if (b.dtna) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Post to DTNA', () => openFollowUp(m, ctx)));
       if (b.relay) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Relay comment', () => openFollowUp(m, ctx)));
-      if (b.mcs) act.appendChild(btnc('ap-btn--primary ap-act', 'Send to MCS Buddy', () => sendMcs(m)));
+      if (b.mcs) { const mb = btnc('ap-btn--primary ap-act', 'Send to MCS Buddy', () => sendMcs(m, mb)); act.appendChild(mb); }
     }
     if (b.answer) act.appendChild(btnc('ap-btn--primary ap-act', 'Answer', () => answer(c)));
     if (b.openCase) act.appendChild(btnc('ap-act', 'Open case', () => openCase(c.caseId, 0)));
@@ -1060,10 +1060,13 @@ export function init(mount, deps = {}) {
   }
 
   // Item 9: the one Slack DM to the Contact Book MCS Buddy (main refuses with NO_MCS_BUDDY / MULTIPLE_MCS_BUDDIES).
-  async function sendMcs(m) {
+  // The button stays disabled while the call runs, and after a DM that went out (main also refuses a second send).
+  async function sendMcs(m, b) {
     if (typeof api.sendMcs !== 'function') { toast.show('warn', L.codeMessage('UNAVAILABLE')); return; }
+    if (b) b.disabled = true;
     let r;
     try { r = await api.sendMcs(m.id); } catch (_) { r = { ok: false, code: 'INTERNAL' }; }
+    if (b && !(r && (r.ok || r.sent))) b.disabled = false;
     if (!r || r.ok === false) { toast.show('warn', L.codeMessage(r && r.code)); return; }
     toast.show('success', 'Sent to MCS Buddy');
     refreshBoard();

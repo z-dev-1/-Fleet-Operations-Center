@@ -484,11 +484,31 @@ function mcsBuddiesOf(list) {
  * MULTIPLE_MCS_BUDDIES, both before any Slack call and with no fallback of any kind (no sender-profile inference,
  * no Slack search, no Just Me channel). Delivery is recorded with markFollowUpDelivered(id, { channel:'slack_mcs' }).
  */
+// At most one MCS Buddy DM per follow-up id in this process: _mcsInFlight refuses a second call while one runs
+// (IN_FLIGHT), and _mcsSent remembers a DM that went out but was not recorded, so a retry only re-records it.
+const _mcsInFlight = new Set();
+const _mcsSent = new Set();
+
 async function sendMcsBuddy(ap, followupId, deps) {
+  if (typeof followupId !== 'string' || !MCS_FU_ID_RE.test(followupId)) return { ok: false, code: 'INVALID_INPUT' };
+  if (_mcsInFlight.has(followupId)) return { ok: false, code: 'IN_FLIGHT' };
+  _mcsInFlight.add(followupId);
+  try { return await _sendMcsOnce(ap, followupId, deps); } finally { _mcsInFlight.delete(followupId); }
+}
+
+function _markMcsDelivered(ap, followupId, d, log) {
+  const clock = _dep(d, 'clock', () => Date.now);
+  const m = ap.markFollowUpDelivered(followupId, { at: clock(), channel: 'slack_mcs' });
+  if (!m || !m.ok) { log.warn('[followup-assist] MCS Buddy DM sent but not recorded: ' + ((m && m.code) || 'UNKNOWN')); return { ok: false, code: 'NOT_RECORDED', sent: true }; }
+  _mcsSent.delete(followupId);
+  return { ok: true, status: 'sent_dm', channel: 'slack_mcs' };
+}
+
+async function _sendMcsOnce(ap, followupId, deps) {
   const d = deps || {};
   const log = _logger(d);
-  if (typeof followupId !== 'string' || !MCS_FU_ID_RE.test(followupId)) return { ok: false, code: 'INVALID_INPUT' };
   try {
+    if (_mcsSent.has(followupId)) return _markMcsDelivered(ap, followupId, d, log);   // never a second DM
     let leader = true;
     try {
       const c = _dep(d, 'cluster', () => require('../cluster'));
@@ -521,10 +541,8 @@ async function sendMcsBuddy(ap, followupId, deps) {
       log.warn('[followup-assist] MCS Buddy DM failed');
       return { ok: false, code: 'SEND_FAILED' };
     }
-    const clock = _dep(d, 'clock', () => Date.now);
-    const m = ap.markFollowUpDelivered(followupId, { at: clock(), channel: 'slack_mcs' });
-    if (!m || !m.ok) { log.warn('[followup-assist] MCS Buddy DM sent but not recorded: ' + ((m && m.code) || 'UNKNOWN')); return { ok: false, code: 'NOT_RECORDED', sent: true }; }
-    return { ok: true, status: 'sent_dm', channel: 'slack_mcs' };
+    _mcsSent.add(followupId);
+    return _markMcsDelivered(ap, followupId, d, log);
   } catch (e) {
     log.warn('[followup-assist] MCS Buddy send failed: ' + ((e && e.code) || 'INTERNAL'));
     return { ok: false, code: (e && typeof e.code === 'string' && e.code) || 'INTERNAL' };
@@ -601,7 +619,7 @@ function start(ctx, deps) {
   return true;
 }
 
-function _resetForTests() { _started = false; _busy = false; }
+function _resetForTests() { _started = false; _busy = false; _mcsInFlight.clear(); _mcsSent.clear(); }
 
 module.exports = {
   start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText, _mcsText, mcsBuddiesOf, sendMcsBuddy,

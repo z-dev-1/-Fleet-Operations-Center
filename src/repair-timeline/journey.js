@@ -80,6 +80,7 @@ function memberInputOf(wr) {
     completedAt: _iso(w.completed),
     copiedFrom: _s(w.copiedFromWorkRequestId).trim(),
     isRepairComplete: w.isRepairComplete === true || w.isRepairComplete === false ? w.isRepairComplete : null,
+    ro: _s(Array.isArray(w.vendorWorkOrderId) ? w.vendorWorkOrderId[0] : w.vendorWorkOrderId).trim().slice(0, 40),
   };
 }
 function _kindInput(m) {
@@ -296,7 +297,7 @@ function compactOf(j) {
       wrId: m.wrId, vendor: m.vendor, kind: m.kind, role: m.role, integrationType: m.integrationType || '', title: m.title || '',
       level1: m.level1 || '', level2: m.level2 || '', wrCreatedAt: m.wrCreatedAt || null, status: m.status || '', completedAt: m.completedAt || null,
       retiredAt: m.retiredAt || null, copiedFrom: m.copiedFrom || '', isRepairComplete: m.isRepairComplete == null ? null : m.isRepairComplete,
-      link: m.link || { to: null, basis: 'none' }, digest: m.digest || null,
+      link: m.link || { to: null, basis: 'none' }, digest: m.digest || null, ro: m.ro || '',
     })),
     handoffs: (Array.isArray(j.handoffs) ? j.handoffs : []).slice(),
   };

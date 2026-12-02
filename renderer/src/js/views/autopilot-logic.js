@@ -354,6 +354,7 @@ export function codeMessage(code) {
     NOT_PENDING: 'The item is no longer pending.',
     SEND_FAILED: 'The Slack DM could not be sent.',
     NOT_RECORDED: 'The DM was sent, but it could not be recorded.',
+    IN_FLIGHT: 'The MCS Buddy DM is already being sent.',
   };
   return M[code] || ('Error: ' + String(code || 'unknown'));
 }

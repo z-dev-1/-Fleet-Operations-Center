@@ -110,7 +110,7 @@ function _memberFinding(m) {
   if (!_isHit(signals)) return null;
   return {
     wrId: _s(m.wrId).trim(), vendor: _s(m.vendor).trim(), vendorKey: WK.vendorKeyOf(m), signals,
-    quote: vendorHit ? quoteOf(vc.text) : null,
+    quote: vendorHit ? quoteOf(vc.text) : null, ro: _s(m.ro).trim() || null,
     at: vendorHit && _ms(vc.at) != null ? _ms(vc.at) : (_ms(m.completedAt) != null ? _ms(m.completedAt) : _ms(m.retiredAt)),
     open: false, createdAt: WK.createdAtOf(m),
   };

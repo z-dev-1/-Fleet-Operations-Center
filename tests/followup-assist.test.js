@@ -673,6 +673,38 @@ describe('FEAT-6 item 9: sendMcsBuddy — one MCS Buddy or nobody', () => {
     expect(d.slack.sendToChannel).not.toHaveBeenCalled();
   });
 
+  it('two concurrent sends for one follow-up -> exactly one DM; the second call is IN_FLIGHT', async () => {
+    A._resetForTests();
+    let releaseAuth;
+    const slack = fakeSlack();
+    slack.checkLiveAuth = vi.fn(() => new Promise((res) => { releaseAuth = () => res({ authenticated: true }); }));
+    slack.openConversation = vi.fn(async () => 'D0MCS');
+    const d = deps({ slack });
+    const ap = mkAp();
+    const p1 = A.sendMcsBuddy(ap, FU_ID, d);
+    const p2 = A.sendMcsBuddy(ap, FU_ID, d);
+    await new Promise((r) => setTimeout(r, 0));
+    releaseAuth();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ ok: true, status: 'sent_dm', channel: 'slack_mcs' });
+    expect(r2).toEqual({ ok: false, code: 'IN_FLIGHT' });
+    expect(slack.sendToChannel).toHaveBeenCalledTimes(1);
+    A._resetForTests();
+  });
+
+  it('a retry after NOT_RECORDED re-records only and never sends a second DM', async () => {
+    A._resetForTests();
+    let marks = 0;
+    const ap = mkAp({ markFollowUpDelivered: () => (++marks === 1 ? { ok: false, code: 'INTERNAL' } : { ok: true }) });
+    const d = deps();
+    d.slack.openConversation = vi.fn(async () => 'D0MCS');
+    expect(await A.sendMcsBuddy(ap, FU_ID, d)).toEqual({ ok: false, code: 'NOT_RECORDED', sent: true });
+    expect(await A.sendMcsBuddy(ap, FU_ID, d)).toEqual({ ok: true, status: 'sent_dm', channel: 'slack_mcs' });
+    expect(d.slack.sendToChannel).toHaveBeenCalledTimes(1);
+    expect(marks).toBe(2);
+    A._resetForTests();
+  });
+
   it('mcsBuddiesOf keeps only identityType mcs, enabled !== false and a non-empty slackId', () => {
     const list = [mcsContact(), mcsContact({ id: 'c2', enabled: false }), mcsContact({ id: 'c3', slackId: '' }),
       { id: 'c4', identityType: 'internal', enabled: true, slackId: 'U9' }, mcsContact({ id: 'c5', slackId: 'U0MCSBUD5' })];
