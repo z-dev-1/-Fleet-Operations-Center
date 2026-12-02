@@ -892,15 +892,6 @@ function _startAutoSync() {
     try { require('./dev/dev-quick-smoke').start({ log }); } catch (_) {}
   }
 
-  // TEMPORARY, DEV-ONLY, READ-ONLY data-validation probe (dev aid): FLEET_DEV_AP_LIVECHECK=1. Inert unless set.
-  // After AAP (and, bounded, Decisiv) are warm it compares live AAP / offsite reads of the down units' open WOs
-  // with the cached timeline + autopilot inputs and writes only .agents/tasks/data-validation/validation-raw.json.
-  // REMOVE with src/dev/dev-data-validation.js after capture.
-  if (process.env.FLEET_DEV_AP_LIVECHECK === '1') {
-    try { require('./dev/dev-data-validation').start({ log }); }
-    catch (e) { log.warn('[data-validation] could not start: ' + (e && e.message)); }
-  }
-
   // One-shot READ-ONLY RCA API self-test (dev aid): FLEET_RCA_SELFTEST=<wrUuid>.
   // GETs the RCA template + that WR's saved responses through the AAP page and
   // logs the outcome. Never submits anything.

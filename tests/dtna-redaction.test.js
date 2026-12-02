@@ -854,10 +854,7 @@ describe('DTNA static guards', () => {
     const RE = /require\(\s*['"][^'"]*dtna\/(client|aura|session|capture)(\.js)?['"]\s*\)/;
     // Fleet Autopilot V1: autopilot/ports.js requires dtna/session to pick only status() (its pinned picks
     // are enforced by tests/autopilot-no-write.test.js; no sign-in or context function is reachable).
-    // TEMPORARY: dev/dev-data-validation.js (read-only probe: getCaseRecord/getComments behind the fresh-capture
-    // gate, canAutoSync/current/ageMs only). REMOVE this entry with the probe.
-    const allowed = (r) => r === 'ipc/dtna.js' || r === 'dev/dev-dtna-probe.js' || r.startsWith('dtna/') || r === 'autopilot/ports.js'
-      || r === 'dev/dev-data-validation.js';
+    const allowed = (r) => r === 'ipc/dtna.js' || r === 'dev/dev-dtna-probe.js' || r.startsWith('dtna/') || r === 'autopilot/ports.js';
     const offenders = files(SRC).filter((p) => RE.test(fs.readFileSync(p, 'utf8'))).map(rel).filter((r) => !allowed(r));
     expect(offenders).toEqual([]);
     // The facade deep-scan uses reaches the network only through src/dtna/auto.js (Phase D).
