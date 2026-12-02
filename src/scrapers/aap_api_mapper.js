@@ -241,6 +241,26 @@ function _pickLocation(wo, assetSummary) {
 // thread). Returns { url, label, source } or null. serviceDetail may be the
 // full aggregate (with workRequest.comments[]) or anything collectAllComments
 // can read.
+// F3 (320170): Decisiv estimate ids increase over time on one portal host, so a
+// later comment that re-mentions an OLDER estimate must not pull the row back
+// to it. Among the estimates on the same host as the last-mentioned one, take
+// the highest numeric id; ties / non-numeric ids keep the last mention.
+function _newestEstimate(urls) {
+  const parse = (u) => {
+    const m = /^https?:\/\/([a-z0-9.\-]+)\/fleet\/estimates\/([A-Za-z0-9_\-]+)/i.exec(u);
+    return m ? { host: m[1].toLowerCase(), id: /^\d{1,15}$/.test(m[2]) ? Number(m[2]) : null } : { host: '', id: null };
+  };
+  let best = urls[urls.length - 1];
+  const last = parse(best);
+  if (last.id == null) return best;
+  let bestId = last.id;
+  for (const u of urls) {
+    const p = parse(u);
+    if (p.host === last.host && p.id != null && p.id > bestId) { best = u; bestId = p.id; }
+  }
+  return best;
+}
+
 function extractOffsiteFromComments(serviceDetail) {
   const comments = collectAllComments(serviceDetail);
   if (!comments.length) return null;
@@ -258,7 +278,7 @@ function extractOffsiteFromComments(serviceDetail) {
   const req = grabAll(/https?:\/\/[a-z0-9.\-]+decisiv\.net\/service_requests\/[A-Za-z0-9_\-]+/gi);
   const dtna = grabAll(/https?:\/\/dtna\.my\.site\.com\/Servicetracker\/s\/case\/[A-Za-z0-9_\-]+/gi);
   // newest-wins: last element of the preferred non-empty list.
-  if (est.length)  return { url: est[est.length - 1],  label: 'Fleet Estimate', source: 'estimate' };
+  if (est.length)  return { url: _newestEstimate(est), label: 'Fleet Estimate', source: 'estimate' };
   if (req.length)  return { url: req[req.length - 1],  label: 'Service Request', source: 'service_request' };
   if (dtna.length) return { url: dtna[dtna.length - 1], label: 'DTNA Case', source: 'dtna' };
   return null;

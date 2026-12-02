@@ -43,4 +43,31 @@ function clearOffsite(row) {
   return was;
 }
 
-module.exports = { OFFSITE_FIELDS, offsiteUrlOf, clearOffsite };
+// The Decisiv Fleet Estimate id in a URL ('' when it is not an estimate link).
+const _DECISIV_EST_RE = /decisiv\.net\/fleet\/estimates\/(\d{1,15})/i;
+function decisivEstimateIdOf(url) {
+  const m = typeof url === 'string' ? _DECISIV_EST_RE.exec(url) : null;
+  return m ? m[1] : '';
+}
+
+// Notes read from one estimate; stale once the row names another estimate.
+const ESTIMATE_NOTE_FIELDS = ['asistNotes', 'asistScrapedAt', 'offsiteFacts', 'dtnaEstimateText'];
+
+// F3 (2026-12-01, 320170): the comment-derived link (offsiteShopEventUrl /
+// savedOffsiteUrl, re-read every hydration) is the authority. When it names a
+// DIFFERENT Decisiv estimate than asistSrUrl (enrich's copy, which the dealer
+// reply ref reads first), point asistSrUrl at the current estimate and blank
+// the old estimate's notes so the deep-scan re-reads them. Links, _offsiteWrId
+// and the stage trio are untouched. In place; returns true when it changed.
+function alignEstimateRef(row) {
+  if (!row) return false;
+  const cur = row.offsiteShopEventUrl || row.savedOffsiteUrl || '';
+  const curId = decisivEstimateIdOf(cur);
+  const srId = decisivEstimateIdOf(row.asistSrUrl);
+  if (!curId || !srId || curId === srId) return false;
+  row.asistSrUrl = cur;
+  for (const k of ESTIMATE_NOTE_FIELDS) if (k in row) row[k] = '';
+  return true;
+}
+
+module.exports = { OFFSITE_FIELDS, offsiteUrlOf, clearOffsite, decisivEstimateIdOf, alignEstimateRef };

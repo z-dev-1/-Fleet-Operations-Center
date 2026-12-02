@@ -35,7 +35,7 @@ const { isSetupComplete } = require('../../setup/state');
 const { buildWRUrls } = require('./wr_capture');
 
 const ROOT_DIR = path.join(__dirname, '..', '..');
-const { OFFSITE_FIELDS, offsiteUrlOf, clearOffsite } = require('../utils/offsite-owner');
+const { OFFSITE_FIELDS, offsiteUrlOf, clearOffsite, alignEstimateRef } = require('../utils/offsite-owner');
 
 // auth.propagation (default OFF, F2): the six auth toasts below advise
 // "mwinit --refresh-aea" / "mwinit -f", which is the wrong remedy during a
@@ -1193,6 +1193,9 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
                   if (blankV(row[k]) && !blankV(p[k])) row[k] = p[k];
                 }
                 if (p._offsiteWrId && blank(row._offsiteWrId)) row._offsiteWrId = p._offsiteWrId;
+                // F3: a carried row with split state (link on estimate B,
+                // asistSrUrl still on older A) follows the link.
+                alignEstimateRef(row);
                 // Extra open WOs (secondary / planned WR cards in the unit panel).
                 // The bulk build attaches them from the same lists as the U/P
                 // counts, so its result wins (a closed WO drops off). Carry the
@@ -1484,6 +1487,10 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
                       if (fr[k] != null && fr[k] !== '' && fr[k] !== '--') r[k] = fr[k];
                     }
                     r._offsiteWrId = fr.workRequestId;
+                    // F3: the comments name the current (newest) estimate; an
+                    // asistSrUrl still on an older estimate follows it (and its
+                    // notes go stale) so the dealer reply ref matches the link.
+                    alignEstimateRef(r);
                   } else if (rowUrl) {
                     // Current WR's comments don't name the row's offsite. Keep it
                     // only if something ties it to THIS WR; otherwise it's left over
