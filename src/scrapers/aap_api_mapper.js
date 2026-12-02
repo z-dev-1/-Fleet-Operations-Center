@@ -601,6 +601,9 @@ function toSecondaryWR(wo, serviceDetail, opts) {
 // keep.outsideBulk: also carry prev's planned entries tagged _outsideBulk
 // (see markOutsideBulkPlanned), even when keep.planned is false.
 // An entry already in `fresh` (or its primary) is never added twice.
+// keep.outsideBulk also carries prev's UNPLANNED entries tagged _outsideBulk
+// (hydration found them; markOutsideBulkPlanned(..., { unplanned: true })),
+// even when keep.unplanned is false.
 // Returns { secondary, planned }; inputs are not modified.
 function keepPrevSecondaryWRs(fresh, prev, keep) {
   const f = fresh || {};
@@ -613,7 +616,7 @@ function keepPrevSecondaryWRs(fresh, prev, keep) {
   const add = [];
   for (const s of (Array.isArray(p._secondaryWRs) ? p._secondaryWRs : [])) {
     if (!s || !s.workRequestId || have.has(s.workRequestId)) continue;
-    if (!(s._wrType === 'planned' ? keepPlanned(s) : k.unplanned)) continue;
+    if (!(s._wrType === 'planned' ? keepPlanned(s) : (k.unplanned || (k.outsideBulk && s._outsideBulk)))) continue;
     have.add(s.workRequestId);
     add.push(s);
   }
@@ -629,7 +632,12 @@ function keepPrevSecondaryWRs(fresh, prev, keep) {
 // carry-forward keeps them. The next hydration replaces them with its own
 // result, so a closed one drops off there. Returns { secondary, planned }
 // with tagged copies; inputs are not modified.
-function markOutsideBulkPlanned(kept, bulkRow) {
+// opts.unplanned: also tag UNPLANNED secondaries the bulk row lacks (the bulk
+// keeps only one open unplanned WR per unit as primary + counted siblings, so
+// a rebuild that counted >=1 open unplanned WR would drop the extra ones
+// hydration found). Without opts, only planned entries are tagged.
+function markOutsideBulkPlanned(kept, bulkRow, opts) {
+  const o = opts || {};
   const b = bulkRow || {};
   const bulkIds = new Set((Array.isArray(b._secondaryWRs) ? b._secondaryWRs : [])
     .concat(b._plannedWRData ? [b._plannedWRData] : [])
@@ -637,7 +645,8 @@ function markOutsideBulkPlanned(kept, bulkRow) {
     .map((s) => s.workRequestId));
   const tagged = new Map();
   const tag = (s) => {
-    if (!s || s._wrType !== 'planned' || !s.workRequestId || bulkIds.has(s.workRequestId) || s._outsideBulk) return s;
+    if (!s || !(s._wrType === 'planned' || o.unplanned === true)) return s;
+    if (!s.workRequestId || bulkIds.has(s.workRequestId) || s._outsideBulk) return s;
     if (!tagged.has(s.workRequestId)) tagged.set(s.workRequestId, Object.assign({}, s, { _outsideBulk: true }));
     return tagged.get(s.workRequestId);
   };

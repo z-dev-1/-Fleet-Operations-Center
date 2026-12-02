@@ -1199,8 +1199,8 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
                 // previous ones only where the bulk build could not see them:
                 // planned WOs when its PLANNED pass failed, unplanned ones when
                 // it counted no open unplanned WO for this unit (per-unit
-                // fallback primary). Planned WOs hydration tagged _outsideBulk
-                // are always carried: the bulk filters can't return them.
+                // fallback primary). WOs hydration tagged _outsideBulk (planned
+                // or unplanned) are always carried: the bulk can't return them.
                 const _kept = _wrMapper.keepPrevSecondaryWRs(row, p, {
                   planned: _plannedPassFailed,
                   unplanned: !(Number(row.openUnplanned) > 0),
@@ -1222,6 +1222,13 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
                   const pw = row._plannedWRData;
                   if (pw && blank(pw.fullConversation) && prevConv.has(pw.workRequestId)) pw.fullConversation = prevConv.get(pw.workRequestId);
                 }
+              } else if (row.workRequestId) {
+                // The bulk picked a different primary WR: carry only the open
+                // WOs hydration tagged _outsideBulk (planned or unplanned) — the
+                // bulk can't return them; the next hydration re-decides them.
+                const _kx = _wrMapper.keepPrevSecondaryWRs(row, p, { outsideBulk: true });
+                row._secondaryWRs = _kx.secondary;
+                row._plannedWRData = _kx.planned;
               }
             }
           }
@@ -1437,10 +1444,11 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
               if (fr && Array.isArray(fr._secondaryWRs)) {
                 // refreshUnit's PLANNED search failed or timed out: keep the
                 // planned WO the bulk build attached to this row.
-                // Planned WOs the bulk filters can't return get tagged so the
-                // next rebuild's carry-forward keeps them.
+                // Planned AND unplanned WOs the bulk row lacks get tagged so the
+                // next rebuild's carry-forward keeps them (F2: an extra open
+                // unplanned WR was dropped whenever the bulk counted >=1).
                 const _m = require('../scrapers/aap_api_mapper');
-                const kept = _m.markOutsideBulkPlanned(_m.keepPrevSecondaryWRs(fr, r, { planned: fr._plannedPassOk === false }), r);
+                const kept = _m.markOutsideBulkPlanned(_m.keepPrevSecondaryWRs(fr, r, { planned: fr._plannedPassOk === false }), r, { unplanned: true });
                 r._secondaryWRs = kept.secondary;
                 r._plannedWRData = kept.planned;
               }
