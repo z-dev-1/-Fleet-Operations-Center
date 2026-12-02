@@ -1333,11 +1333,14 @@ export async function openDecisivReplyModal(unit, ref, deps, opts) {
   if (!r0) { d.toast.show('error', _decisivErr('DECISIV_BAD_REF')); return; }
   if (!d.bridge || typeof d.bridge.decisivReplyRoster !== 'function') { d.toast.show('error', 'Decisiv reply bridge unavailable.'); return; }
   d.toast.show('info', 'Loading the Decisiv case roster\u2026', 3000);
+  // The row's Decisiv case id from the Autopilot follow-up path (digits only), sent to main as a hint.
+  const hintRaw = String(opts && typeof opts === 'object' && opts.caseIdHint != null ? opts.caseIdHint : '').trim();
+  const hint = /^\d{1,15}$/.test(hintRaw) ? { caseIdHint: hintRaw } : {};
   let roster;
   try {
-    roster = await d.bridge.decisivReplyRoster(fu
+    roster = await d.bridge.decisivReplyRoster(Object.assign(fu
       ? { estimateId: r0.estimateId, srUrl: r0.srUrl, unit: u.equipmentId, escalate: fu.escalate }
-      : { estimateId: r0.estimateId, srUrl: r0.srUrl, unit: u.equipmentId });
+      : { estimateId: r0.estimateId, srUrl: r0.srUrl, unit: u.equipmentId }, hint));
   }
   catch (e) { roster = { ok: false, code: (e && e.message) || 'unknown' }; }
   if (!roster || !roster.ok) { d.toast.show('error', _decisivErr(roster && (roster.code || roster.error))); return; }
@@ -1431,7 +1434,7 @@ export async function openDecisivReplyModal(unit, ref, deps, opts) {
     d.toast.show('info', 'Waiting for your approval\u2026', 3000);
     let r;
     try {
-      r = await d.bridge.decisivReply({ unit: u.equipmentId, estimateId: r0.estimateId, srUrl: r0.srUrl, caseId, text, recipients: ids });
+      r = await d.bridge.decisivReply(Object.assign({ unit: u.equipmentId, estimateId: r0.estimateId, srUrl: r0.srUrl, caseId, text, recipients: ids }, hint));
     } catch (e) { r = { ok: false, error: e && e.message }; }
     const o = outcomeMessage(r, 'Decisiv reply');
     if (r && r.outcome === 'sent') o.text = 'Reply posted to Decisiv case ' + caseId + ' for ' + ids.length + ' recipient(s).';

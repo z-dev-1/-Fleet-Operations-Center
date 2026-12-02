@@ -323,6 +323,27 @@ describe('follow-up mode (Autopilot Vendor follow-up item)', () => {
     expect(bridge.decisivReplyRoster).toHaveBeenCalledWith({ estimateId: EST, srUrl: SR, unit: 'U100' });
   });
 
+  it('FEAT-5 8b: a digits caseIdHint goes to the roster read and the reply; a bad one is dropped', async () => {
+    const openHint = (caseIdHint) => {
+      const d = deps();
+      fakeModal.show.mockImplementationOnce((o) => {
+        fakeModal.st.opts = o;
+        fakeModal.st.panel = mkPanel(o.body);
+        if (o.onMount) o.onMount(fakeModal.st.panel);
+      });
+      return ra.openDecisivReplyModal(UNIT, ra.decisivReplyRefOf(UNIT), d, { followUp: ITEM, caseIdHint });
+    };
+    await (await openHint('21409444')).draft;
+    expect(bridge.decisivReplyRoster).toHaveBeenLastCalledWith({ estimateId: EST, srUrl: SR, unit: 'U100', escalate: true, caseIdHint: '21409444' });
+    fakeModal.st.panel.boxes[0].checked = true;
+    fakeModal.st.panel.map['#ra-dr-text'].value = 'ANY ETA?';
+    await action('Stage reply').onClick();
+    expect(bridge.decisivReply).toHaveBeenLastCalledWith({ unit: 'U100', estimateId: EST, srUrl: SR, caseId: CASE, text: 'ANY ETA?',
+      recipients: [fakeModal.st.panel.boxes[0].getAttribute('data-dr-id')], caseIdHint: '21409444' });
+    await (await openHint('abc')).draft;
+    expect(bridge.decisivReplyRoster).toHaveBeenLastCalledWith({ estimateId: EST, srUrl: SR, unit: 'U100', escalate: true });
+  });
+
   it('one ai.ask with the item\'s asks; the template text fills the box with the live roster caseId in REF; nothing is posted', async () => {
     const ask = vi.fn(async () => ({ ok: true, text: JSON.stringify({ lastStatus: 'Waiting on tech', drop: [], note: '' }) }));
     const { draft } = await openFu(ITEM, ask);

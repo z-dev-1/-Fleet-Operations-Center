@@ -116,6 +116,40 @@ function engagementFromNotes(json, { maxNotes = 20 } = {}) {
 }
 
 /**
+ * Set of lower-case contact ids of every dealer-side (groupId -1) author or
+ * recipient on the feed's non-draft notes, system-generated ones included
+ * (live: some dealer contacts appear only on those). Used to scope a
+ * directory-sized roster to the people engaged on the case. Ids only; a
+ * person without a UUID id cannot be matched to a roster entry and is skipped.
+ */
+const _UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+function engagedDealerIds(json) {
+  const all = json && Array.isArray(json.notes) ? json.notes : (Array.isArray(json) ? json : []);
+  const out = new Set();
+  const add = (p) => {
+    if (!p || typeof p !== 'object' || Number(p.groupId) !== DEALER_GROUP_ID) return;
+    const id = String(p.id == null ? '' : p.id).trim().toLowerCase();
+    if (_UUID_RE.test(id)) out.add(id);
+  };
+  for (const n of all) {
+    if (!n || typeof n !== 'object' || n.draft === true) continue;
+    add(n.from);
+    (Array.isArray(n.recipients) ? n.recipients : []).forEach(add);
+  }
+  return out;
+}
+
+/**
+ * Roster entries (normalizeRoster shape) whose id is in engagedIds, Amazon-side
+ * contacts excluded. Order follows the roster.
+ */
+function scopeRosterByEngagement(contacts, engagedIds) {
+  const ids = engagedIds instanceof Set ? engagedIds : new Set(Array.isArray(engagedIds) ? engagedIds : []);
+  return (Array.isArray(contacts) ? contacts : [])
+    .filter((c) => c && c.id && ids.has(String(c.id).toLowerCase()) && !isAmazonSide(c));
+}
+
+/**
  * opts.escalate === true (off-site follow-up, design §B14): from the base tier at index i in
  * TIERS, the first non-empty tier above i, plus the engaged Service Advisor when the base pick
  * was 'engaged'. No higher tier -> the base result.
@@ -170,4 +204,5 @@ function suggestRecipients(contacts, engaged, opts) {
 
 module.exports = {
   ROLE_CLASSES, TIER_LABELS, normalizeRole, classifyRole, isAmazonSide, engagementFromNotes, suggestRecipients,
+  engagedDealerIds, scopeRosterByEngagement,
 };

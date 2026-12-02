@@ -337,6 +337,157 @@ describe('loadCaseRoster / latestNoteId (mocked transport)', () => {
   });
 });
 
+// FEAT-5 item 8b, option (b). Probe-shaped (livecheck-roster.json, case 321838):
+// every id / group_id / filter returns the dealer directory (212 on the parent,
+// 172-173 on the case id), both filters alike with filter_name subcase_dealer;
+// the latest notes are from Uptime (-3); the dealer (Bergey's, -1) wrote 10
+// notes; 9 dealer-side people are engaged and 4 of them are in the directory.
+describe('engagement scoping of a directory-sized roster (probe-shaped)', () => {
+  const PARENT = '3000001';
+  const CASE_ID = '3000002';
+  const SUBCASE = '3000003';
+  const PSR = 'https://volvopg.asist.decisiv.net/fleet/estimates/' + PARENT;
+  const ENG = [901, 902, 903, 904, 905, 906, 907, 908, 909].map(cid);
+  const IN_ROSTER = [901, 902, 903, 904].map(cid);
+  const dirEntry = (n, id) => ({ id: id || cid(n), name: 'Directory ' + n, email: 'd' + n + '@example.test', job_role: n % 3 ? '' : 'service_advisor',
+    sub_group: 'Dealer Directory', filter_name: 'subcase_dealer' });
+  // size entries; the 4 engaged people sit at the given indexes (one past MAX_ROSTER 200 in the 212 list).
+  const directory = (size, at) => Array.from({ length: size }, (_, i) => {
+    const k = at.indexOf(i);
+    return dirEntry(i + 1, k >= 0 ? IN_ROSTER[k] : null);
+  });
+  const DIR_212 = directory(212, [5, 50, 150, 205]);
+  const DIR_172 = directory(172, [3, 40, 99, 171]);
+  const dealer = (i) => ({ id: ENG[i], name: 'Dealer Person ' + (i + 1), groupId: -1, groupName: null, jobRole: i === 0 ? 'service_advisor' : null });
+  const amazon = (n) => ({ id: cid(950 + n), name: 'Amazon Person ' + n, groupId: -2, groupName: null, jobRole: null });
+  const uptime = (n) => ({ id: cid(970 + n), name: 'Uptime Person ' + n, groupId: -3, groupName: null, jobRole: 'customer_service_representative' });
+  const n = (id, est, at, from, recipients, extra = {}) => Object.assign({ id, estimate_id: est, created_at: at, draft: false, system_generated: false, from, recipients }, extra);
+  const FEED = { total_count: 15, notes: [
+    // Uptime-latest: the newest notes are from Uptime (-3), on the case id.
+    n(8000015, CASE_ID, '11/30/26 06:01 pm EST', uptime(1), [amazon(1), dealer(1), dealer(2)]),
+    n(8000014, CASE_ID, '11/28/26 09:23 am EST', amazon(2), [uptime(1), dealer(1)]),
+    n(8000013, CASE_ID, '11/24/26 12:51 pm EST', uptime(1), [amazon(1)]),
+    // 10 Bergey's notes at groupId -1 (two system-generated; the 4th roster person appears only there).
+    n(8000012, CASE_ID, '11/17/26 09:01 am EST', dealer(0), [amazon(3)]),
+    n(8000011, CASE_ID, '11/16/26 02:35 pm EST', dealer(0), [amazon(1), dealer(3)], { system_generated: true }),
+    n(8000010, CASE_ID, '11/13/26 07:15 am EST', dealer(0), [uptime(2)]),
+    n(8000009, CASE_ID, '11/09/26 01:44 pm EST', dealer(0), [amazon(4), uptime(2)]),
+    n(8000008, CASE_ID, '11/02/26 09:24 am EST', dealer(0), [amazon(1)], { system_generated: true }),
+    n(8000007, CASE_ID, '11/01/26 09:00 am EST', dealer(0), [uptime(3)]),
+    n(8000006, CASE_ID, '10/31/26 09:00 am EST', dealer(4), [amazon(5)]),
+    n(8000005, PARENT, '10/30/26 09:00 am EST', dealer(5), [amazon(5), dealer(8)]),
+    n(8000004, PARENT, '10/29/26 09:00 am EST', dealer(6), [amazon(5)]),
+    n(8000003, PARENT, '10/28/26 09:00 am EST', dealer(7), [amazon(5)]),
+    // A draft never counts; the separate Uptime-only sub-case adds nobody dealer-side.
+    n(8000002, CASE_ID, '12/01/26 09:00 am EST', { id: cid(920), name: 'Draft Dealer', groupId: -1 }, [], { draft: true }),
+    n(8000001, SUBCASE, '11/20/26 09:00 am EST', uptime(1), [uptime(2)]),
+  ] };
+  const api = (byFilter, feed = FEED) => ({
+    getActivityLogs: vi.fn(async () => feed),
+    getEstimateContacts: vi.fn(async () => { throw new Error('groups endpoint must not be called'); }),
+    apiGetForCase: vi.fn(async (_u, p) => {
+      const f = /[?&]filter=([a-z_]+)&/.exec(p)[1];
+      return byFilter[f] === undefined ? [] : byFilter[f];
+    }),
+  });
+  const ids = (r) => r.contacts.map((c) => c.id);
+
+  it('the probe feed engages 9 dealer-side people (drafts excluded)', () => {
+    expect([...require('../src/writes/decisiv-recipients').engagedDealerIds(FEED)].sort()).toEqual([...ENG].sort());
+  });
+
+  it('212-entry directory on both filters -> the 4 engaged people, scoped:engagement, case id from the latest note', async () => {
+    const a = api({ subcase_dealer: DIR_212, dealer: DIR_212 });
+    dr._setDepsForTest({ api: a, log: () => {} });
+    const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR });
+    expect(r).toMatchObject({ ok: true, caseId: CASE_ID, filter: 'subcase_dealer', scoped: 'engagement' });
+    expect(ids(r)).toEqual(IN_ROSTER);   // includes the one at index 205, past the MAX_ROSTER cap
+    expect(JSON.stringify(r)).not.toContain('@');
+    expect(a.getActivityLogs).toHaveBeenCalledTimes(1);
+    expect(a.apiGetForCase.mock.calls.map(filterOf)).toEqual(['subcase_dealer', 'dealer']);
+    expect(a.apiGetForCase.mock.calls.every((c) => c[1].includes('estimate_id=' + CASE_ID + '&group_id=-1&'))).toBe(true);
+  });
+
+  it('172-entry directory -> the same 4 engaged people', async () => {
+    dr._setDepsForTest({ api: api({ subcase_dealer: DIR_172, dealer: DIR_172 }), log: () => {} });
+    const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR });
+    expect(r).toMatchObject({ ok: true, caseId: CASE_ID, scoped: 'engagement' });
+    expect(ids(r)).toEqual(IN_ROSTER);
+  });
+
+  it('withEngagement still adds the ranked engagement for the suggestion', async () => {
+    dr._setDepsForTest({ api: api({ subcase_dealer: DIR_212, dealer: DIR_212 }), log: () => {} });
+    const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR }, { withEngagement: true });
+    expect(r.scoped).toBe('engagement');
+    expect(Array.isArray(r.engaged) && r.engaged.length > 0).toBe(true);
+  });
+
+  it('an engaged person whose roster entry is Amazon-side is not kept', async () => {
+    const dir = DIR_212.map((c) => (c.id === IN_ROSTER[1] ? Object.assign({}, c, { sub_group: 'Amazon Escalation' }) : c));
+    dr._setDepsForTest({ api: api({ subcase_dealer: dir, dealer: dir }), log: () => {} });
+    expect(ids(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR }))).toEqual([IN_ROSTER[0], IN_ROSTER[2], IN_ROSTER[3]]);
+  });
+
+  it('directory with no engaged person on it -> DECISIV_ROSTER_TOO_BROAD (fails closed)', async () => {
+    const dir = directory(212, []);
+    dr._setDepsForTest({ api: api({ subcase_dealer: dir, dealer: directory(172, []) }), log: () => {} });
+    expect(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR })).toEqual({ ok: false, code: 'DECISIV_ROSTER_TOO_BROAD' });
+  });
+
+  it('a feed with no dealer-side engagement (Uptime / Amazon only) -> DECISIV_ROSTER_TOO_BROAD', async () => {
+    const feed = { notes: FEED.notes.filter((x) => x.from.groupId !== -1).map((x) => Object.assign({}, x, { recipients: x.recipients.filter((p) => p.groupId !== -1) })) };
+    dr._setDepsForTest({ api: api({ subcase_dealer: DIR_212, dealer: DIR_212 }, feed), log: () => {} });
+    expect(await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR })).toEqual({ ok: false, code: 'DECISIV_ROSTER_TOO_BROAD' });
+  });
+
+  it('a case-sized list on the other filter still wins over scoping (no scoped flag)', async () => {
+    dr._setDepsForTest({ api: api({ subcase_dealer: DIR_212, dealer: many(30, 300) }), log: () => {} });
+    const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR });
+    expect(r).toMatchObject({ ok: true, caseId: CASE_ID, filter: 'dealer' });
+    expect('scoped' in r).toBe(false);
+    expect(r.contacts).toHaveLength(30);
+  });
+
+  it('caseIdHint never changes the roster id or the reply target; it is only logged', async () => {
+    for (const [hint, said] of [[SUBCASE, 'differs from the case id'], [CASE_ID, 'matches the case id'], ['', 'none'], ['x1', 'none']]) {
+      const logs = [];
+      const a = api({ subcase_dealer: DIR_212, dealer: DIR_212 });
+      dr._setDepsForTest({ api: a, log: (m) => logs.push(m) });
+      const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR, caseIdHint: hint });
+      expect(r).toMatchObject({ ok: true, caseId: CASE_ID, scoped: 'engagement' });
+      expect(a.apiGetForCase).toHaveBeenCalledTimes(2);
+      expect(a.apiGetForCase.mock.calls.some((c) => c[1].includes('estimate_id=' + SUBCASE + '&'))).toBe(false);
+      expect(logs).toContain('[decisiv-reply] case id hint: ' + said);
+    }
+  });
+
+  it('the scoped roster builds a reply to the case id with to_group_id -1', async () => {
+    dr._setDepsForTest({ api: api({ subcase_dealer: DIR_212, dealer: DIR_212 }), log: () => {} });
+    const r = await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR });
+    const latest = await dr.latestNoteId({ estimateId: PARENT, srUrl: PSR });
+    expect(latest.noteId).toBe('8000015');
+    const { path: p, body } = dr.buildReplyRequest({ caseId: r.caseId, estimateId: PARENT, text: 'x', recipients: r.contacts.slice(0, 2) }, latest.noteId);
+    expect(p).toBe('/mobilecomm/api/estimates/' + CASE_ID + '/notes/8000015/reply.json');
+    expect(body.subject_id).toBe(Number(CASE_ID));
+    expect(body.note.recipients.every((x) => x.to_group_id === -1)).toBe(true);
+    expect(body.group_id).toBe(-1);
+  });
+
+  it('logs carry codes and counts only (no names, emails or UUIDs)', async () => {
+    const logs = [];
+    dr._setDepsForTest({ api: api({ subcase_dealer: DIR_212, dealer: DIR_212 }), log: (m) => logs.push(m) });
+    await dr.loadCaseRoster({ estimateId: PARENT, srUrl: PSR, caseIdHint: SUBCASE });
+    expect(logs).toContain('[decisiv-reply] roster subcase_dealer scoped by engagement: engaged=9 kept=4');
+    const all = logs.join('\n');
+    expect(all).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/i);
+    expect(all).not.toMatch(/Dealer Person|Directory \d|@/);
+  });
+
+  it('DIRECTORY_SIZE stays 120', () => {
+    expect(dr.DIRECTORY_SIZE).toBe(120);
+  });
+});
+
 describe('postApproved', () => {
   const P = '/mobilecomm/api/estimates/1000001/notes/5000001/reply.json';
   it('no token or a fake token never calls the POST', async () => {

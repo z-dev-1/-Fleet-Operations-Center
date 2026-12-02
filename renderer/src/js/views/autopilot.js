@@ -1005,6 +1005,14 @@ export function init(mount, deps = {}) {
     return o;
   }
 
+  // FEAT-5 item 8b: the row's Decisiv case id (else the item's ref / facts caseNo), digits only, for the roster read.
+  function caseIdHintOf(row, item) {
+    const ref = item && item.ref && typeof item.ref === 'object' ? item.ref : {};
+    const facts = item && item.facts && typeof item.facts === 'object' ? item.facts : {};
+    const v = [row && row.decisivCaseId, ref.caseNo, facts.caseNo].map((x) => String(x == null ? '' : x).trim()).find((x) => /^\d{1,15}$/.test(x));
+    return v || '';
+  }
+
   async function openFollowUp(m, ctx) {
     const row = fleetRowOf(m.unit || ctx.unit);
     if (!row) { toast.show('warn', 'Unit ' + (m.unit || ctx.unit) + ' is not in the loaded fleet data. Try again after the next sync.'); return; }
@@ -1014,7 +1022,7 @@ export function init(mount, deps = {}) {
         const o = sendOpts(m);
         const followUp = Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine });
         if (m.action === 'arrivalDealerNote') followUp.arrival = true;
-        await openDecisivReply(row, null, od, { followUp });
+        await openDecisivReply(row, null, od, { followUp, caseIdHint: caseIdHintOf(row, m.item) });
       } else if (m.action === 'offsiteUpdate') {
         await openComment(row, row.workRequestId, od, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: m.id } });
       } else if (m.action === 'arrivalOffsiteUpdate') {
@@ -1027,7 +1035,7 @@ export function init(mount, deps = {}) {
         // Item 7: one arrival request on the channel routeOf picked (m.preview is the item's ref.refMode).
         const o = sendOpts(m);
         if (m.preview === 'dealer') {
-          await openDecisivReply(row, null, od, { followUp: Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine }) });
+          await openDecisivReply(row, null, od, { followUp: Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine }), caseIdHint: caseIdHintOf(row, m.item) });
         } else if (m.preview === 'relay') {
           await openComment(row, row.workRequestId, od, { initialText: renderFollowUpText(m.template, m.item.facts, {}, o) });
         } else if (m.preview === 'dtna') {

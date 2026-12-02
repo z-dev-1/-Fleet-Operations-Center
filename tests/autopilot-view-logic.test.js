@@ -620,6 +620,7 @@ describe('the view in a fake DOM', () => {
     expect(ref).toBe(null);
     expect(od).toEqual({ modal, toast });
     expect(opts.followUp).toMatchObject({ template: 'STATUS_CHECK', asks: followUps[0].asks, maxAsks: 3, linksBlock: true, repeatRequestLine: true });
+    expect(opts.caseIdHint).toBe('1000002');   // FEAT-5 item 8b: the item's case number goes to the roster read as a hint
     walk(box('fu_aaaaaaaaaaaaaaa2')).find((n) => n.textContent === 'Open Relay comment').click();
     await flush();
     expect(openCommentModal).toHaveBeenCalledWith(ROW, WRID, { modal, toast }, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: 'fu_aaaaaaaaaaaaaaa2' } });

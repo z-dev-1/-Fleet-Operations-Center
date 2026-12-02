@@ -191,6 +191,70 @@ describe('case id from the latest note (estimate_id differs from the URL id)', (
   });
 });
 
+// FEAT-5 item 8b: caseIdHint pass-through and the engagement-scoped directory roster.
+describe('caseIdHint and engagement scoping', () => {
+  const NOTE_CASE = '1000200';
+  const ENGAGED = cid(901);
+  const DIRECTORY = Array.from({ length: 212 }, (_, i) => ({ id: i === 150 ? ENGAGED : cid(1000 + i), name: 'Directory ' + i,
+    email: 'd' + i + '@example.test', job_role: i === 150 ? 'Service Advisor' : '', sub_group: 'Dealer Directory', filter_name: 'subcase_dealer' }));
+  const feed = async () => ({ notes: [
+    { id: 5000003, estimate_id: Number(NOTE_CASE), created_at: '11/30/26 6:01 pm EST', from: { groupId: -3, id: cid(970), name: 'Uptime User' }, recipients: [] },
+    { id: 5000002, estimate_id: Number(NOTE_CASE), created_at: '11/17/26 9:01 am EST', from: { groupId: -1, id: ENGAGED, name: 'Dealer Writer' }, recipients: [{ groupId: -2, id: cid(950), name: 'Amazon User' }] },
+  ] });
+  function setupGate() {
+    gate._setDepsForTest({ store: memStore(), flags: { requireApproval: true }, log: () => {}, notify: () => {} });
+    gate.setWindowGetter(() => win);
+  }
+
+  it('reply-roster and reply pass a digits caseIdHint to loadCaseRoster; anything else is dropped', async () => {
+    mockApi();
+    const spy = vi.spyOn(dr, 'loadCaseRoster');
+    await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR, caseIdHint: ' 21409444 ' });
+    expect(spy.mock.calls[0][0]).toEqual({ estimateId: EST, srUrl: SR, caseIdHint: '21409444' });
+    expect(spy.mock.calls[0][1]).toEqual({ withEngagement: true });
+    vi.spyOn(gate, 'requestWrite').mockResolvedValue({ ok: true, outcome: 'sent', id: 'rw_1' });
+    await handlers['decisiv:reply']({}, post({ caseIdHint: 21409444, recipients: [cid(1)] }));
+    expect(spy.mock.calls[1][0]).toEqual({ estimateId: EST, srUrl: SR, caseIdHint: '21409444' });
+    for (const bad of ['abc', '', null, {}, '1'.repeat(16)]) {
+      await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR, caseIdHint: bad });
+      expect(spy.mock.calls[spy.mock.calls.length - 1][0]).toEqual({ estimateId: EST, srUrl: SR });
+    }
+  });
+
+  it('a directory-sized roster comes back scoped to the engaged dealer person and pre-ticks them', async () => {
+    mockApi({ getActivityLogs: vi.fn(feed), apiGetForCase: vi.fn(async () => DIRECTORY) });
+    const r = await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR, caseIdHint: NOTE_CASE });
+    expect(r).toMatchObject({ ok: true, caseId: NOTE_CASE, estimateId: EST });
+    expect(r.contacts.map((c) => c.id)).toEqual([ENGAGED]);
+    expect(r.suggested.ids).toEqual([ENGAGED]);
+  });
+
+  it('the post re-reads the scoped roster: an engaged id stages and sends, a directory-only id is refused', async () => {
+    const api = mockApi({ getActivityLogs: vi.fn(feed), apiGetForCase: vi.fn(async () => DIRECTORY) });
+    const spy = vi.spyOn(gate, 'requestWrite');
+    expect(await handlers['decisiv:reply']({}, post({ caseId: NOTE_CASE, recipients: [cid(1000)] }))).toEqual({ ok: false, code: 'DECISIV_RECIPIENT_UNKNOWN' });
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    setupGate();
+    const p = handlers['decisiv:reply']({}, post({ caseId: NOTE_CASE, recipients: [ENGAGED] }));
+    for (let i = 0; i < 5 && !sent.length; i++) await flush();
+    await handlers['relayWrites:respond']({}, sent[0].d.id, true);
+    expect(await p).toMatchObject({ ok: true, outcome: 'sent' });
+    const [, pth, body] = api.apiPostForCase.mock.calls[0];
+    expect(pth).toBe('/mobilecomm/api/estimates/' + NOTE_CASE + '/notes/5000003/reply.json');
+    expect(body.note.recipients).toEqual([{ to_recipient_uuid: ENGAGED, to_user_id: ENGAGED, to_group_id: -1 }]);
+  });
+
+  it('a directory with nobody engaged on it fails closed in both handlers', async () => {
+    const api = mockApi({ getActivityLogs: vi.fn(feed), apiGetForCase: vi.fn(async () => DIRECTORY.filter((c) => c.id !== ENGAGED)) });
+    expect(await handlers['decisiv:reply-roster']({}, { estimateId: EST, srUrl: SR })).toEqual({ ok: false, code: 'DECISIV_ROSTER_TOO_BROAD' });
+    const spy = vi.spyOn(gate, 'requestWrite');
+    expect(await handlers['decisiv:reply']({}, post({ caseId: NOTE_CASE, recipients: [cid(1000)] }))).toEqual({ ok: false, code: 'DECISIV_ROSTER_TOO_BROAD' });
+    expect(spy).not.toHaveBeenCalled();
+    expect(api.apiPostForCase).not.toHaveBeenCalled();
+  });
+});
+
 describe('decisiv:reply', () => {
   it('an unknown recipient id is refused and nothing is staged', async () => {
     mockApi();
