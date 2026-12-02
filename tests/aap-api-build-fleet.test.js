@@ -126,7 +126,7 @@ describe('buildFleetDataset mapper over the recorded fixture', () => {
 });
 
 describe('buildFleetDataset per-unit WO fallback', () => {
-  it('attempt 1, widened attempt 2 (category null) and a failing fallback that still yields the row', async () => {
+  it('attempt 1, PLANNED attempt 2 (default fleet scope, never null) and a failing fallback that still yields the row', async () => {
     const assets = [
       mkAsset({ aaid: 'aaid-f1', unit: 'F1' }),
       mkAsset({ aaid: 'aaid-f2', unit: 'F2' }),
@@ -136,8 +136,8 @@ describe('buildFleetDataset per-unit WO fallback', () => {
       assets: { domicileSite: { 0: assets } },
       fallback: (r) => {
         const u = r.body.equipmentIds[0];
-        if (u === 'F1' && r.body.category !== null) return ok({ serviceAggregates: [mkWo({ id: 'svc-f1', aaid: 'aaid-f1', unit: 'F1' })] });
-        if (u === 'F2' && r.body.category === null) return ok({ serviceAggregates: [mkWo({ id: 'svc-f2', aaid: 'aaid-f2', unit: 'F2', category: 'PLANNED' })] });
+        if (u === 'F1' && r.body.category === 'UNPLANNED') return ok({ serviceAggregates: [mkWo({ id: 'svc-f1', aaid: 'aaid-f1', unit: 'F1' })] });
+        if (u === 'F2' && r.body.category === 'PLANNED') return ok({ serviceAggregates: [mkWo({ id: 'svc-f2', aaid: 'aaid-f2', unit: 'F2', category: 'PLANNED' })] });
         if (u === 'F3') return fail(500);
         return ok({ serviceAggregates: [] });
       },
@@ -154,8 +154,11 @@ describe('buildFleetDataset per-unit WO fallback', () => {
     const f2 = fb.filter((r) => r.body.equipmentIds[0] === 'F2');
     expect(f1.length).toBe(1);
     expect(f1[0].body.statuses).toEqual([]);
-    expect(f2.map((r) => r.body.category)).toEqual(['UNPLANNED', null]);
-    expect(f2[1]).toMatchObject({ body: { lifecycleStates: null, assetPrograms: null, fleetIds: null } });
+    expect(f2.map((r) => r.body.category)).toEqual(['UNPLANNED', 'PLANNED']);
+    const DEF = require('../src/scrapers/aap_longdwell').DEFAULT_SEARCH_REQUEST;
+    expect(f2[1].body.fleetIds).toEqual(DEF.fleetIds);
+    expect(f2[1].body.lifecycleStates).toEqual(DEF.lifecycleStates);
+    expect(f2[1].body.assetPrograms).toEqual(DEF.assetPrograms);
   });
 });
 
@@ -229,7 +232,7 @@ describe('buildFleetDataset fleet scope (Managed Domiciles, not a fleetIds allow
   it('WO searches carry no page id: bulk/planned/attempt-1 use the default WO body fleetIds', async () => {
     const { page } = useRouter(fleetSpec());
     await aap.buildFleetDataset(BASE);
-    const attempt1 = page.requests.filter((r) => isFallback(r) && r.body.category !== null);
+    const attempt1 = page.requests.filter((r) => isFallback(r));
     expect(attempt1.length).toBeGreaterThan(0);
     for (const r of page.requests.filter(isUnplanned).concat(page.requests.filter(isPlanned), attempt1)) {
       expect([...r.body.fleetIds].sort()).toEqual([...WO_DEFAULT_9].sort());
