@@ -526,23 +526,28 @@ function evaluate(input) {
     const st = ARR.arrivalState({
       row, dcEntry: _isObj(x.decisivCase) && x.decisivCase.ok !== false ? x.decisivCase : null, notes: L.parseNotes(row),
       relayMsgs: L.relayMessages(row, { now, episode }), loc, journey: _isObj(row.journey) ? row.journey : null, episode,
-      stage: resolver.fields.stage, approval, hasEstimate: facts.hasEstimate,
+      stage: resolver.fields.stage, approval,
+      estimates: OT.allFacts(row).filter((f) => f.kind === 'estimate' && F.current(f)).map((f) => ({ at: _ms(f.at) })),
     });
     if (st.alreadyPresent) {
       base.summary.why = ['already at dealer ' + (st.since != null ? 'since ' + _md(st.since) : '(' + st.basis[0] + ')')];
       return [];
     }
-    // Any post of ours after the arrival already covers it.
+    // A post of ours after the arrival on the routed channel already covers it (the same channel rule as the
+    // controller's _fuOursAt): a Relay ref on our Relay post, any other ref on our Decisiv / DTNA post.
+    const arrRef = refOf();
+    const viaRelay = !!arrRef && arrRef.refMode === 'relay';
     const arrivedYmd = T.localYmd(arrivedAt);
     // Relay thread rows can carry a synthetic noon time, so they count only from the next local day.
     if (ledger.some((l) => _isObj(l) && l.status === 'sent' && Number.isFinite(l.at)
+      && (viaRelay ? l.channel === 'relay' : (l.channel === 'decisiv' || l.channel === 'dtna'))
       && (l.channel === 'relay' && l.source === 'thread' ? T.localYmd(l.at) > arrivedYmd : l.at > arrivedAt))) return [];
     const complaint = _first(row.issueDetails, [row.level1, row.level2].map(_s).map((v) => v.trim()).filter(Boolean).join(' / '));
     const aFacts = Object.assign({}, facts, { arrivedAt },
       complaint ? { complaint: complaint.slice(0, 120) } : {}, _s(row.workRequestId).trim() ? { wrId: _s(row.workRequestId).trim() } : {});
     const spec = {
       action: 'arrivalRequest', template: 'ARRIVAL_DIAG_ETA', asks: A.buildAsks('ARRIVAL_DIAG_ETA', { facts: aFacts, now }, cfg),
-      confirmAsks: [], facts: aFacts, internal, ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
+      confirmAsks: [], facts: aFacts, internal, ref: arrRef, repeat: null, commitment: null, escalate: false, escalateReason: null,
       why: ['unit arrived at the dealer ' + _md(arrivedAt) + ' (first arrival)'].concat(rt.why),
     };
     stampFp(spec, (k) => L.sha1(k + '|arrival'));

@@ -477,15 +477,21 @@ describe('FEAT-4 item 7: one arrival request on a genuine first arrival (replace
     expect(arrivals(again)).toEqual([]);
     expect(again.summary.why).toEqual(['already at dealer since 11/25']);
   });
-  it('MF-11: a Relay thread row on the arrival day does not stop it, one on a later day does; any other post of ours after it does', () => {
+  it('MF-11: only a post of ours on the routed channel after the arrival stops it; a Relay thread row counts from the next local day', () => {
+    // Relay-routed (RG WR, no Decisiv ref).
+    const relay = (ledger) => arrivals(ev(arrived({ asistSrUrl: '' }), { ledger })).map((i) => i.action);
+    expect(relay([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(27, 12) + 4 * H })])).toEqual(['arrivalRequest']);
+    expect(relay([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(28, 12) })])).toEqual([]);
+    expect(relay([lrow({ channel: 'relay', source: 'write_gate', what: 'facts', at: ARR + 60000 })])).toEqual([]);
+    expect(relay([lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR + 60000 })])).toEqual(['arrivalRequest']);
+    expect(relay([lrow({ channel: 'relay', source: 'autopilot', status: 'dismissed', what: 'facts', at: at(29, 9) })])).toEqual(['arrivalRequest']);
+    // Decisiv-routed: our Relay comments (Internal Only included) never cover the dealer ask; a Decisiv / DTNA post does.
     const one = (ledger) => arrivals(ev(arrived(), { ledger })).map((i) => i.action);
-    expect(one([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(27, 12) + 4 * H })])).toEqual(['arrivalRequest']);
-    expect(one([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(28, 12) })])).toEqual([]);
-    expect(one([lrow({ channel: 'relay', source: 'write_gate', what: 'facts', at: ARR + 60000 })])).toEqual([]);
+    expect(one([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(28, 12) })])).toEqual(['arrivalRequest']);
+    expect(one([lrow({ channel: 'relay', source: 'write_gate', what: 'facts', at: ARR + 60000 })])).toEqual(['arrivalRequest']);
     expect(one([lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR + 60000 })])).toEqual([]);
-    expect(one([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(26, 12) }), lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR - 60000 })]))
-      .toEqual(['arrivalRequest']);
-    expect(one([lrow({ channel: 'relay', source: 'autopilot', status: 'dismissed', what: 'facts', at: at(29, 9) })])).toEqual(['arrivalRequest']);
+    expect(one([lrow({ channel: 'dtna', source: 'thread', what: 'asks', at: ARR + 60000 })])).toEqual([]);
+    expect(one([lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR - 60000 })])).toEqual(['arrivalRequest']);
   });
   it('routeOf: Decisiv -> dealer, usable DTNA -> dtna, any RG WR -> relay (vendor_system / rg_only), no WR -> proposal', () => {
     const one = (row, o) => arrivals(ev(row, o))[0];

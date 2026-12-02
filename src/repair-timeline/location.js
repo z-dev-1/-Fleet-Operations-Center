@@ -335,8 +335,12 @@ async function refresh(x) {
       const confirmed = observe(loc, { cls, source: fix ? fix.source : '', fixAt: fix ? fix.at : null },
         { dealer: dealer.label, city: dealer.city, site: domicile });
       if (confirmed) out.confirmed += 1;
-      // Item 7.1: the last GPS point seen at the dealer, for the "moved away from the dealer" signal.
-      if (cls === 'AT_DEALER' && loc.cls === 'AT_DEALER' && fix && fix.kind === 'gps') loc.dealerFix = { lat: fix.lat, lng: fix.lng };
+      // Item 7.1: the last GPS point seen at the dealer, for the "moved away from the dealer" signal. It is cleared
+      // once the unit is no longer confirmed at the dealer (left_dealer), so dealer A's point never judges dealer B.
+      // A unit confirmed at the dealer without a point yet (e.g. before this shipped) is seeded from its first GPS
+      // fix that gives no leave signal.
+      if (loc.cls !== 'AT_DEALER') { if (loc.dealerFix) loc.dealerFix = null; }
+      else if (fix && fix.kind === 'gps' && (cls === 'AT_DEALER' || (cls === 'UNKNOWN' && !loc.dealerFix))) loc.dealerFix = { lat: fix.lat, lng: fix.lng };
       const after = JSON.stringify(loc);
       if (after !== before) {
         S.setLocationState(unitId, loc, now);

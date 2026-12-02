@@ -243,6 +243,23 @@ describe('FEAT-4 item 7.1: an AT_DEALER unit never flaps to ELSEWHERE when the d
     freshDb('loc-left-yard');
     await replay([(t) => atDealer(t - MIN), (t) => atDealer(t - MIN), (t) => geo('ABE40', t - MIN), (t) => geo('ABE40', t - MIN)], deps());
     expect(locOf('U1').transitions.map((x) => x.kind)).toEqual(['left_dealer', 'back_at_yard']);
+    expect(locOf('U1').dealerFix || null).toBeNull();                 // cleared on left_dealer
+  });
+  it('dealerFix lifecycle: cleared on left_dealer; a unit confirmed at the dealer without one is seeded from its first GPS fix', async () => {
+    await replay([(t) => atDealer(t - MIN), (t) => atDealer(t - MIN), (t) => gps(FAR, t - MIN), (t) => gps(FAR, t - MIN)], deps());
+    expect(locOf('U1').dealerFix || null).toBeNull();
+    freshDb('loc-seed');
+    const fenceOnly = (t) => ({ assetGeofence: "Bergey's Truck Centers", assetGeofenceAt: new Date(t - MIN).toISOString() });
+    await replay([fenceOnly, fenceOnly], deps());
+    expect(locOf('U1')).toMatchObject({ cls: 'AT_DEALER' });
+    expect(locOf('U1').dealerFix || null).toBeNull();
+    // First GPS fix without a geofence: no leave signal (UNKNOWN), and it seeds the dealer point.
+    freshDb('loc-seed-gps');
+    await replay([fenceOnly, fenceOnly, (t) => gps(BERGEY, t - MIN)], deps());
+    expect(locOf('U1')).toMatchObject({ cls: 'AT_DEALER', current: { cls: 'UNKNOWN' }, dealerFix: BERGEY });
+    freshDb('loc-seed-left');
+    await replay([fenceOnly, fenceOnly, (t) => gps(BERGEY, t - MIN), (t) => gps(FAR, t - MIN), (t) => gps(FAR, t - MIN)], deps());
+    expect(locOf('U1').transitions.map((x) => x.kind)).toEqual(['left_dealer']);
   });
   it('a dealer with a known city: a geocode in another city is a positive signal; a failed geocode is not', async () => {
     const d = deps({ reverseGeocodeGps: vi.fn(async (lat) => (lat === DUNMORE.lat ? { locCity: 'Dunmore', locState: 'PA' } : { locCity: 'Wilkes-Barre', locState: 'PA' })) });

@@ -703,6 +703,18 @@ describe('FEAT-4 item 7: the arrival request through the pass (approval default,
     pass();
     expect(arr('arrivalRequest').map((r) => r.status)).toEqual(['sent_seen']);
   });
+  it('a Decisiv-routed arrivalRequest survives a later-day Relay comment of ours (only the routed channel covers it)', () => {
+    setup({ rows: [arrRow({ asistSrUrl: EST_URL, fullConversation: '11/26 - zsantiag: tow requested to dealer' })] });
+    pass();
+    const a = arr('arrivalRequest');
+    expect(a.length).toBe(1);
+    expect(a[0]).toMatchObject({ status: 'pending', ref: { refMode: 'dealer' } });
+    env.clock.t = at(29, 13);
+    env.world.lastOkAt = env.clock.t - H;
+    env.world.rows[0].fullConversation = '11/29 - zsantiag: unit checked in at dealer\n11/26 - zsantiag: tow requested to dealer';
+    pass();
+    expect(arr('arrivalRequest')).toEqual([expect.objectContaining({ followup_id: a[0].followup_id, status: 'pending' })]);
+  });
   it('the dismiss decision is accepted and writes a Relay ledger row; a unit already at the dealer stages nothing', () => {
     setup({ rows: [arrRow()] });
     pass();

@@ -4,7 +4,7 @@
  * Pure: no I/O, no clock reads. A GPS arrived_dealer is one input, never the sole trigger: a flap (left, then
  * "arrived" again) on a unit the dealer is already working must not read as a first arrival.
  *
- * arrivalState({ row, dcEntry, notes, relayMsgs, loc, journey, episode, stage, approval })
+ * arrivalState({ row, dcEntry, notes, relayMsgs, loc, journey, episode, stage, approval, estimates: [{ at }] })
  *   -> { firstArrivalAt | null, alreadyPresent, since | null, basis[] }
  * alreadyPresent is true when any of these is dated before loc.arrivedAt (undated stage / estimate evidence counts):
  *   - an earlier arrived_dealer / left_dealer in this episode (loc.firstAtDealerAt);
@@ -100,7 +100,10 @@ function arrivalState(input) {
   // 5. An estimate or an approval on the case.
   const ap = _isObj(x.approval) ? x.approval : null;
   if (ap && ap.state && ap.state !== 'none') add('estimate ' + ap.state, ap.at);
-  else if (x.hasEstimate === true) add('estimate on the case', null);
+  else {
+    // Estimate facts keep their dates, so an estimate the dealer submits after this arrival is not prior presence.
+    for (const e of Array.isArray(x.estimates) ? x.estimates : []) if (_isObj(e)) add('estimate on the case', e.at == null ? null : e.at);
+  }
 
   if (!hits.length) return { firstArrivalAt: arrivedAt, alreadyPresent: false, since: null, basis: [] };
   const dated = hits.filter((h) => h.at != null).map((h) => h.at);

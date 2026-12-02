@@ -49,6 +49,9 @@ describe('arrivalState (pure)', () => {
     const tow = { at: A0 - 30 * H, side: 'oem', location: 'Originator: Uptime Center', text: 'FAS HAS CONFIRMED WITH POC THAT UNIT IS READY FOR PICK UP. Please assign to tow' };
     const dealerBefore = { at: A0 - 40 * H, side: 'dealer', location: 'Example Truck Center', text: 'We can take the unit tomorrow' };
     expect(st({ notes: [dealerBefore, tow] }).alreadyPresent).toBe(false);
+    // Pinned (plan: CE.arrivalEvidence counts any dealer-authored note after the last tow template): with no tow
+    // template, a dealer note before the GPS arrival, even a scheduling one, counts as presence.
+    expect(st({ notes: [dealerBefore] })).toMatchObject({ alreadyPresent: true, basis: ['dealer note'] });
     const dealerAfter = { at: A0 - 2 * H, side: 'dealer', location: 'Example Truck Center', text: 'Unit is in our bay, starting diag' };
     expect(st({ notes: [tow, dealerAfter] })).toMatchObject({ alreadyPresent: true, basis: ['dealer note'] });
     expect(st({ notes: [{ at: A0 + H, side: 'dealer', location: 'Example Truck Center', text: 'checked in' }] }).alreadyPresent).toBe(false);
@@ -83,7 +86,10 @@ describe('arrivalState (pure)', () => {
     expect(st({ stage: { value: 'repair', at: A0 - 48 * H } }).basis).toEqual(['stage repair']);
     expect(st({ stage: { value: 'arrival', at: A0 - 48 * H } }).alreadyPresent).toBe(false);
     expect(st({ approval: { state: 'approved', at: null } }).basis).toEqual(['estimate approved']);
-    expect(st({ approval: { state: 'none' }, hasEstimate: true }).basis).toEqual(['estimate on the case']);
+    expect(st({ approval: { state: 'none' }, estimates: [{ at: A0 - 3 * H }] }).basis).toEqual(['estimate on the case']);
+    expect(st({ approval: { state: 'none' }, estimates: [{ at: null }] }).basis).toEqual(['estimate on the case']);
+    // An estimate the dealer submits after this arrival answers the ask; it is not prior presence.
+    expect(st({ approval: { state: 'none' }, estimates: [{ at: A0 + 3 * H }] }).alreadyPresent).toBe(false);
     expect(st({ row: { created: iso(at(10, 26)), wrCreatedAt: iso(at(11, 25)) } }).alreadyPresent).toBe(false);
     // Evidence from before the episode window does not count.
     expect(st({ dcEntry: { checkedInAt: iso(at(11, 1)) } }).alreadyPresent).toBe(false);
