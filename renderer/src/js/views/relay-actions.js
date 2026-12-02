@@ -1028,7 +1028,7 @@ const FU_URL_RE = /https?:\/\/[^\s]+/gi;
 const FU_WR_ID_RE = /^[A-Za-z0-9-]{4,64}$/;
 // Internal facts never reach dealer text (same list as main autopilot offsite-followup INTERNAL_FACT_KEYS).
 const FU_INTERNAL_FACT_KEYS = Object.freeze(['serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName',
-  'destinationCity', 'destinationState', 'towHint', 'signals', 'lifecycleState']);
+  'destinationCity', 'destinationState', 'towHint', 'signals', 'lifecycleState', 'priorWrs']);
 const FU_ID_RE = /^[A-Z0-9][A-Z0-9_+./-]{0,39}$/i;
 
 function _fuPlain(v) {

@@ -17,7 +17,7 @@ const SRC = require('./sources');
 const LEGACY_MAX = 40;
 const SOURCE_LABELS = Object.freeze({
   aap: 'AAP', relay: 'Relay Garage', relay_reported: 'Relay Garage', decisiv: 'Decisiv', dtna: 'DTNA', ledger: 'Fleet Ops',
-  location: 'Location', calc: 'Fleet Ops', manual: 'Manual', email: 'Email',
+  location: 'Location', calc: 'Fleet Ops', manual: 'Manual', email: 'Email', journey: 'AAP',
 });
 let _LINE_RE = null;
 function _lineRe() {

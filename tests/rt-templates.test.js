@@ -16,6 +16,7 @@ const SLOTS = {
   dateB: '2026-11-27', due: AT, askedAt: AT, asks: ['ETR', 'CURRENT_STATUS'], outcome: 'voicemail', who: 'AAP internal note', fact: 'unit at ABE40 awaiting tow to dealer',
   contradictions: ['tow to dealer not completed', 'no dealer check-in'], location: 'still at dealer', days: 41, span: { since: AT - 86400000 * 5, lastConfirmedAt: AT, count: 3 },
   dayAfter: Date.parse('2026-10-12T04:00:00Z'), channel: 'Decisiv', ask: LONG,
+  title: LONG, outcome: 'completed', doneAt: AT, highlight: LONG, fromVendor: 'COX', toVendor: 'Volvo (ASIST)', basis: 'copied_from',
 };
 
 describe('templates', () => {
@@ -50,6 +51,22 @@ describe('templates', () => {
     expect(T.render('dealer_commitment', { party: 'M&K Dunmore', due: new Date(2026, 10, 30, 17).getTime(), reported: true }).headline)
       .toBe('M&K Dunmore asked us to check back 11/30');
     expect(T.render('dealer_commitment', { party: 'Uptime Center', due: new Date(2026, 10, 30, 17).getTime() }).headline).toBe('Uptime Center will update by 11/30');
+  });
+  it('journey context (autopilot defects item 10): wr_context and wr_handoff headlines (324040 COX -> VOLVO)', () => {
+    const done = Date.parse('2026-11-30T17:01:27Z');
+    expect(T.render('wr_context', { vendor: 'COX', title: 'Engine knock', outcome: 'completed', doneAt: done,
+      highlight: '1P out of scope: DUE TO INTERNAL ENGINE CONCERNS CAN NOT PROCEED' }))
+      .toEqual({ headline: 'COX WR Engine knock completed 11/30', context: '1P out of scope: DUE TO INTERNAL ENGINE CONCERNS CAN NOT PROCEED' });
+    expect(T.render('wr_context', { vendor: 'TA', title: 'Remaining Work', outcome: 'cancelled', doneAt: done, highlight: 'AFP Dealer Referral' }))
+      .toEqual({ headline: 'TA WR Remaining Work cancelled 11/30', context: 'AFP Dealer Referral' });
+    // A long title is cut so the outcome and date stay in the headline.
+    expect(T.render('wr_context', { vendor: 'COX', title: LONG, outcome: 'completed', doneAt: done }).headline).toMatch(/\u2026 completed 11\/30$/);
+    expect(T.render('wr_context', {})).toEqual({ headline: 'Vendor WR completed', context: '' });
+    expect(T.render('wr_handoff', { fromVendor: 'COX', toVendor: 'Volvo (ASIST)', basis: 'copied_from' }).headline)
+      .toBe('Tracking moved COX \u2192 Volvo (ASIST) (copied from)');
+    expect(T.render('wr_handoff', { fromVendor: 'TA', toVendor: 'FREIGHTLINER', basis: 'fault_overlap' }).headline)
+      .toBe('Tracking moved TA \u2192 FREIGHTLINER (same fault area)');
+    expect(T.render('wr_handoff', {}).headline).toBe('Tracking moved prior WR \u2192 new WR (no link)');
   });
   it('the completion conflict and tow request match the 320170 wording', () => {
     expect(T.render('completion_conflict', { who: 'AAP internal note', fact: 'unit at ABE40 awaiting tow to dealer' }).headline)

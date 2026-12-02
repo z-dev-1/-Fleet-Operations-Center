@@ -37,7 +37,7 @@ const GATES = Object.freeze({
 });
 const INTERNAL_FACT_KEYS = Object.freeze([
   'serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName', 'destinationCity', 'destinationState',
-  'towHint', 'signals', 'lifecycleState',
+  'towHint', 'signals', 'lifecycleState', 'priorWrs',
 ]);
 const DEFAULTS = Object.freeze({
   scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, preEtrBusinessDays: 1,
@@ -289,7 +289,24 @@ function internalFactsOf(row, pred) {
     aapExpectedCompletedAt: _first(row.aapExpectedCompletedAt), destinationName: _first(row.destinationName),
     destinationCity: _first(row.destinationCity), destinationState: _first(row.destinationState),
     towHint: pred.towHint, signals: pred.signals.slice(), lifecycleState: _first(row.lifecycleState),
+    priorWrs: priorWrsOf(row),
   };
+}
+/**
+ * priorWrsOf(row) -> the retired WRs of the row's journey (autopilot defects item 10), oldest first. Internal context
+ * only: it is never a fact, never printed in a vendor-facing template, and no item targets one of these WRs.
+ */
+function priorWrsOf(row) {
+  const j = _isObj(row.journey) && Array.isArray(row.journey.members) ? row.journey : null;
+  if (!j) return [];
+  const cur = _s(row.workRequestId).trim();
+  return j.members.filter((m) => _isObj(m) && m.retiredAt && _s(m.wrId).trim() && _s(m.wrId).trim() !== cur)
+    .map((m) => ({
+      wrId: _s(m.wrId).trim(), vendor: _first(m.vendor), kind: _first(m.kind), status: _first(m.status), completedAt: _first(m.completedAt),
+      flags: _isObj(m.digest) && Array.isArray(m.digest.flags) ? m.digest.flags.slice() : [],
+      linkBasis: _isObj(m.link) ? _first(m.link.basis) : null,
+    }))
+    .sort((a, b) => (_ms(a.completedAt) || 0) - (_ms(b.completedAt) || 0));
 }
 
 // ── Questions to us (§B5.6) and canonical triggers ─────────────────────────

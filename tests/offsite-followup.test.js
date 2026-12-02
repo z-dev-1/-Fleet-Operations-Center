@@ -699,3 +699,52 @@ describe('FEAT-2: dealerQuestion only for a verified external message; canonical
     expect(ev(relayRow([[at(27, 9), 'COX', ASK, 'vendor', false]])).gateDetail).toBeNull();
   });
 });
+
+// Autopilot defects item 10: retired journey WRs reach evaluate only as the internal fact priorWrs.
+describe('item 10: internal.priorWrs (retired journey WRs are context, never a draft target)', () => {
+  const COX = 'cox-wr-retired';
+  const QUOTE = 'DUE TO INTERNAL ENGINE CONCERNS CAN NOT PROCEED. UNIT NEEDS TO BE TOWED TO A DEALERSHIP';
+  const journey = () => ({ id: 'U100:ep', openedAt: at(9, 8), trackedWrId: 'wr-1', handoffs: [{ from: COX, to: 'wr-1', at: at(10, 9), basis: 'copied_from' }],
+    members: [
+      { wrId: COX, vendor: 'COX', kind: '1P', role: 'context', status: 'Completed', completedAt: iso(at(10, 7)), retiredAt: at(10, 9), isRepairComplete: false,
+        wrCreatedAt: iso(at(9, 8)), link: { to: null, basis: 'none' },
+        digest: { vendorComment: { at: at(10, 7), author: 'COX', text: QUOTE }, flags: ['AFP_DEALER_REFERRAL', 'REPAIR_COMPLETE_NO', 'REACTIVATION_NOT_ELIGIBLE'] } },
+      { wrId: 'wr-1', vendor: 'VOLVO', kind: 'dealer', role: 'tracked', status: 'Scheduled', wrCreatedAt: iso(at(10, 8)), retiredAt: null, link: { to: COX, basis: 'copied_from' } },
+    ] });
+  const row = (extra) => mkRow(Object.assign({ vendor: 'Volvo (ASIST)', vendorCode: 'VOLVO', vendorIntegrationType: 'None', journey: journey(),
+    offsiteFacts: { facts: [etrFact('2026-11-26', at(23, 9))], events: [] } }, extra || {}));
+  const all = (e) => e.items;
+
+  it('priorWrs lists the retired COX WR (internal only); it is in INTERNAL_FACT_KEYS and never in facts', () => {
+    expect(OF.INTERNAL_FACT_KEYS).toContain('priorWrs');
+    const e = ev(row());
+    expect(all(e).length).toBeGreaterThan(0);
+    for (const it of all(e)) {
+      expect(it.internal.priorWrs).toEqual([{ wrId: COX, vendor: 'COX', kind: '1P', status: 'Completed', completedAt: iso(at(10, 7)),
+        flags: ['AFP_DEALER_REFERRAL', 'REPAIR_COMPLETE_NO', 'REACTIVATION_NOT_ELIGIBLE'], linkBasis: 'none' }]);
+      expect(Object.prototype.hasOwnProperty.call(it.facts, 'priorWrs')).toBe(false);
+    }
+  });
+  it('no item targets the retired WR, no MCS Buddy item (dealer successor), and no vendor-facing text names it', () => {
+    for (const r of [row(), row({ asistSrUrl: '' }), row({ asistSrUrl: '', workRequestId: '' })]) {
+      const e = ev(r);
+      expect(all(e).map((i) => i.action)).not.toContain('mcsBuddyEscalation');
+      for (const it of all(e)) {
+        expect(it.ref && it.ref.wrId).not.toBe(COX);
+        expect(JSON.stringify(it.facts)).not.toContain(COX);
+        if (it.template && RAD.FU_TEMPLATE_IDS.includes(it.template)) {
+          const text = render(it, it.ref && it.ref.refMode);
+          expect(text).not.toContain(COX);
+          expect(text).not.toMatch(/CAN NOT PROCEED|AFP|priorWrs/);
+        }
+      }
+    }
+  });
+  it('without a journey priorWrs is empty; the current WR is never listed as prior', () => {
+    expect(dealerItem(ev(row({ journey: undefined }))).internal.priorWrs).toEqual([]);
+    const j = journey();
+    j.members[1].retiredAt = at(11, 9);
+    const it = dealerItem(ev(row({ journey: j })));
+    expect(it.internal.priorWrs.map((p) => p.wrId)).toEqual([COX]);
+  });
+});
