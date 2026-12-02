@@ -1023,6 +1023,18 @@ export function init(mount, deps = {}) {
       } else if (m.action === 'updateRequestRelay') {
         const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
         await openComment(row, row.workRequestId, od, { initialText });
+      } else if (m.action === 'arrivalRequest') {
+        // Item 7: one arrival request on the channel routeOf picked (m.preview is the item's ref.refMode).
+        const o = sendOpts(m);
+        if (m.preview === 'dealer') {
+          await openDecisivReply(row, null, od, { followUp: Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine }) });
+        } else if (m.preview === 'relay') {
+          await openComment(row, row.workRequestId, od, { initialText: renderFollowUpText(m.template, m.item.facts, {}, o) });
+        } else if (m.preview === 'dtna') {
+          const caseId = String((m.item.ref && m.item.ref.dtnaCaseId) || '');
+          if (!DTNA_CASE_ID_RE.test(caseId)) { toast.show('warn', 'DTNA case id missing; pull DTNA for this unit'); return; }
+          await openDtnaComment(row, { caseId }, od, { initialText: renderFollowUpText(m.template, m.item.facts, {}, o) });
+        }
       } else if (m.action === 'towCheck') {
         // Tow overdue: a vendor-visible comment on the TOW WR (openCommentModal takes the WR id), not the primary.
         const wrId = String((m.item.ref && m.item.ref.wrId) || '');

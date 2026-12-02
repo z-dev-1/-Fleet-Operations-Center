@@ -20,6 +20,7 @@ const A = require('./fu-asks');
 const CE = require('./completion-evidence');
 const WK = require('./wr-kind');
 const TOW = require('./tow');
+const ARR = require('./arrival');
 
 const DAY = T.DAY;
 const HOUR = T.HOUR;
@@ -513,42 +514,39 @@ function evaluate(input) {
     return [spec];
   };
 
-  // Repair timeline §16 (D11, D30, MF-11): arrival items, staged every pass while the GPS arrival
-  // (row.rtLocation.arrivedAt, in this episode) has no post of ours after it on that channel.
-  // They add items only; no gate or decision changes. No dealer note on a DTNA or proposal unit.
+  // Autopilot defects item 7: one arrival request (ARRIVAL_DIAG_ETA, routed by routeOf) on a genuine first GPS
+  // arrival in this episode only. A unit already at the dealer before the GPS arrival (arrival.js) gets nothing,
+  // and the gate summary says why. The fingerprint is journeyKey|arrival, so a GPS flap cannot re-stage it.
+  // It adds an item only; no gate or decision changes. arrivalOffsiteUpdate / arrivalDealerNote are no longer emitted.
   const arrivalItems = () => {
     if (!pred.offsite) return [];
     const loc = _isObj(row.rtLocation) ? row.rtLocation : null;
     const arrivedAt = loc ? _ms(loc.arrivedAt) : null;
     if (arrivedAt == null || arrivedAt < ep.startMs) return [];
+    const st = ARR.arrivalState({
+      row, dcEntry: _isObj(x.decisivCase) && x.decisivCase.ok !== false ? x.decisivCase : null, notes: L.parseNotes(row),
+      relayMsgs: L.relayMessages(row, { now, episode }), loc, journey: _isObj(row.journey) ? row.journey : null, episode,
+      stage: resolver.fields.stage, approval, hasEstimate: facts.hasEstimate,
+    });
+    if (st.alreadyPresent) {
+      base.summary.why = ['already at dealer ' + (st.since != null ? 'since ' + _md(st.since) : '(' + st.basis[0] + ')')];
+      return [];
+    }
+    // Any post of ours after the arrival already covers it.
     const arrivedYmd = T.localYmd(arrivedAt);
-    const sent = ledger.filter((l) => _isObj(l) && l.status === 'sent' && Number.isFinite(l.at));
     // Relay thread rows can carry a synthetic noon time, so they count only from the next local day.
-    const relayAfter = sent.some((l) => l.channel === 'relay'
-      && (l.source === 'thread' ? T.localYmd(l.at) > arrivedYmd : l.at > arrivedAt));
-    const dealerAfter = sent.some((l) => (l.channel === 'decisiv' || l.channel === 'dtna') && l.at > arrivedAt);
-    const aFacts = Object.assign({}, facts, { arrivedAt });
-    const fp = (action, key) => L.sha1(key + '|' + action + '|' + arrivedAt);
-    const why = ['unit arrived at the dealer ' + _md(arrivedAt)];
-    const out = [];
-    if (!relayAfter) {
-      out.push({
-        action: 'arrivalOffsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts: aFacts, internal,
-        norm: L.normalizeFacts(resolver, facts), ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
-        why,
-      });
-      stampFp(out[out.length - 1], (k) => fp('arrivalOffsiteUpdate', k));
-    }
-    if (!dealerAfter && ref) {
-      out.push({
-        action: 'arrivalDealerNote', template: 'STATUS_CHECK',
-        asks: [{ key: 'CURRENT_STATUS', text: 'CONFIRM CHECK-IN' }, { key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }], confirmAsks: [],
-        facts: aFacts, internal, ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
-        why,
-      });
-      stampFp(out[out.length - 1], (k) => fp('arrivalDealerNote', k));
-    }
-    return out;
+    if (ledger.some((l) => _isObj(l) && l.status === 'sent' && Number.isFinite(l.at)
+      && (l.channel === 'relay' && l.source === 'thread' ? T.localYmd(l.at) > arrivedYmd : l.at > arrivedAt))) return [];
+    const complaint = _first(row.issueDetails, [row.level1, row.level2].map(_s).map((v) => v.trim()).filter(Boolean).join(' / '));
+    const aFacts = Object.assign({}, facts, { arrivedAt },
+      complaint ? { complaint: complaint.slice(0, 120) } : {}, _s(row.workRequestId).trim() ? { wrId: _s(row.workRequestId).trim() } : {});
+    const spec = {
+      action: 'arrivalRequest', template: 'ARRIVAL_DIAG_ETA', asks: A.buildAsks('ARRIVAL_DIAG_ETA', { facts: aFacts, now }, cfg),
+      confirmAsks: [], facts: aFacts, internal, ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
+      why: ['unit arrived at the dealer ' + _md(arrivedAt) + ' (first arrival)'].concat(rt.why),
+    };
+    stampFp(spec, (k) => L.sha1(k + '|arrival'));
+    return [spec];
   };
   const relayAndArrival = () => offsiteUpdate().concat(arrivalItems());
 

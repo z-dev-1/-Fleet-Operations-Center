@@ -299,6 +299,21 @@ describe('Vendor follow-up logic (§B13)', () => {
     expect(L.FU_ACTION_LABELS.arrivalOffsiteUpdate).toBe('Arrival update (Relay comment)');
   });
 
+  it('FEAT-4 item 7: arrivalRequest previews, buttons and recipient follow its routed refMode', () => {
+    const mk = (ref) => L.followUpItems([FU({ followup_id: 'q', action: 'arrivalRequest', template: 'ARRIVAL_DIAG_ETA', ref })])[0];
+    expect(mk({ refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' })).toMatchObject({ title: 'Arrival request (diagnosis ETA)', preview: 'relay',
+      buttons: { decisiv: false, dtna: false, relay: true, dismiss: true } });
+    expect(mk({ refMode: 'dealer' })).toMatchObject({ preview: 'dealer', buttons: { decisiv: true, dtna: false, relay: false } });
+    expect(mk({ refMode: 'dtna', dtnaCaseId: '500AbCdEfGhIjKlMnO' })).toMatchObject({ preview: 'dtna', buttons: { decisiv: false, dtna: true, relay: false } });
+    expect(mk({ refMode: 'proposal' })).toMatchObject({ preview: 'proposal', label: L.FOLLOW_UP_PROPOSAL_LABEL, buttons: { decisiv: false, dtna: false, relay: false, dismiss: true } });
+    expect(L.recipientLabel('arrivalRequest', { action: 'arrivalRequest', ref: { refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' } }))
+      .toBe('Amerit · Relay Garage comment (vendor-visible) · also synced to vendor system');
+    expect(L.recipientLabel('arrivalRequest', { action: 'arrivalRequest', ref: { refMode: 'dealer' } })).toBe('Dealer (Decisiv thread)');
+    expect(L.recipientLabel('arrivalRequest', { action: 'arrivalRequest', ref: { refMode: 'proposal' } })).toBe('Dealer portal or phone (no Relay Garage work order)');
+    expect(L.CARD_KINDS.arrivalRequest).toEqual({ key: 'update', tag: '📍 Arrival request' });
+    expect(L.STAGED_ACTIONS).toEqual(expect.arrayContaining(['arrivalRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote']));
+  });
+
   it('FEAT-3 item 6: towCheck is an internal card at the nudge and a vendor-visible Relay comment on the tow WR at the breach', () => {
     expect(L.CARD_KINDS.towCheck).toEqual({ key: 'relay', tag: '🚚 Tow check' });
     expect(L.FU_ACTION_LABELS.towCheck).toBe('Tow check');

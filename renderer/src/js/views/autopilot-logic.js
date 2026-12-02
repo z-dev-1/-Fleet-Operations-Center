@@ -702,11 +702,17 @@ export const FU_ACTION_LABELS = Object.freeze({
   arrivalDealerNote: 'Arrival note (Decisiv reply)',
   decisionNeeded: 'Decision needed (internal)',
   towCheck: 'Tow check',
+  arrivalRequest: 'Arrival request (diagnosis ETA)',
 });
 const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest']);
 // towCheck: an internal card at the nudge; a vendor-visible Relay comment on the tow WR once it escalates (breach).
 function _towBreach(r) { return !!r && r.action === 'towCheck' && _obj(r.ref) && r.ref.refMode === 'relay'; }
+// arrivalRequest (item 7): the channel routeOf picked ('dealer' Decisiv, 'dtna', 'relay', 'proposal'), else null.
+function _arrMode(r) {
+  const m = !!r && r.action === 'arrivalRequest' && _obj(r.ref) ? _str(r.ref.refMode) : '';
+  return ['dealer', 'dtna', 'relay', 'proposal'].includes(m) ? m : null;
+}
 const FU_STATUS_ORDER = Object.freeze({ pending: 0, shadow: 1, watching: 2 });
 
 function _md(v) {
@@ -739,17 +745,17 @@ export function followUpItems(list) {
     const ai = r.judge_decision ? 'AI: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') : '';
     return {
       id: _str(r.followup_id), unit: _str(r.unit_id), caseId: _str(r.case_id), action, template: _str(r.template), status,
-      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK)$/.test(r.template)
+      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK|ARRIVAL_DIAG_ETA)$/.test(r.template)
         ? ' — ' + _str(r.template).replace(/_/g, ' ') : ''),
       why, ai,
       shadow: status === 'shadow',
-      label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
-      preview: action === 'updateRequest' || action === 'arrivalDealerNote' ? 'dealer' : (action === 'updateRequestRelay' || _towBreach(r) ? 'relay'
-        : (action === 'proposalText' ? 'proposal' : (action === 'dtnaUpdateRequest' ? 'dtna' : null))),
+      label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' || _arrMode(r) === 'proposal' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
+      preview: _arrMode(r) || (action === 'updateRequest' || action === 'arrivalDealerNote' ? 'dealer' : (action === 'updateRequestRelay' || _towBreach(r) ? 'relay'
+        : (action === 'proposalText' ? 'proposal' : (action === 'dtnaUpdateRequest' ? 'dtna' : null)))),
       buttons: {
-        decisiv: pending && (action === 'updateRequest' || action === 'arrivalDealerNote'),
-        dtna: pending && action === 'dtnaUpdateRequest',
-        relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay' || _towBreach(r)),
+        decisiv: pending && (action === 'updateRequest' || action === 'arrivalDealerNote' || _arrMode(r) === 'dealer'),
+        dtna: pending && (action === 'dtnaUpdateRequest' || _arrMode(r) === 'dtna'),
+        relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay' || _towBreach(r) || _arrMode(r) === 'relay'),
         dismiss: pending && FU_DISMISSABLE.includes(action),
       },
       item: r,
@@ -802,7 +808,7 @@ export function followUpModesText(status) {
 
 export const TABS = Object.freeze([['needs', 'Needs You'], ['staged', 'Staged'], ['watching', 'Watching'], ['activity', 'Activity']]);
 export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck', 'arrivalRequest']);
 export const CARD_KINDS = Object.freeze({
   dealerQuestion: { key: 'question', tag: '❓ Dealer asked us' },
   updateRequest: { key: 'update', tag: '📨 Update request' },
@@ -815,6 +821,7 @@ export const CARD_KINDS = Object.freeze({
   arrivalDealerNote: { key: 'update', tag: '📍 Arrival note' },
   decisionNeeded: { key: 'question', tag: '🧭 Decision needed (internal)' },
   towCheck: { key: 'relay', tag: '🚚 Tow check' },
+  arrivalRequest: { key: 'update', tag: '📍 Arrival request' },
 });
 export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
 export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
@@ -1102,7 +1109,11 @@ export function recipientLabel(action, r, cfg) {
       : (r.escalate_reason === 'no_update_3d' ? 'no update in ' + (c.escalateNoUpdateDays || 3) + ' days' : _str(r.escalate_reason).replace(/_/g, ' '));
     return 'Dealer (Decisiv thread) + escalation: ' + why;
   }
-  if (action === 'updateRequestRelay' || _towBreach(r)) {
+  const arr = _arrMode(r);
+  if (arr === 'dealer') return 'Dealer (Decisiv thread)';
+  if (arr === 'dtna') return 'Dealer (DTNA case)';
+  if (arr === 'proposal') return 'Dealer portal or phone (no Relay Garage work order)';
+  if (action === 'updateRequestRelay' || _towBreach(r) || arr === 'relay') {
     const ref = r && _obj(r.ref) ? r.ref : {};
     const vendor = _str(ref.vendor).trim();
     return (vendor ? vendor + ' · ' : '') + 'Relay Garage comment' + (action === 'towCheck' ? ' on the tow WR' : '') + ' (vendor-visible) · '
@@ -1239,7 +1250,7 @@ export function cardModel(row, gate, opts) {
   let text = '';
   let textLabel = 'Message, as it will be posted';
   const preview = m ? m.preview : null;
-  if (action === 'proposalText') textLabel = 'Proposal text (copy it into the portal or a call)';
+  if (action === 'proposalText' || _arrMode(r) === 'proposal') textLabel = 'Proposal text (copy it into the portal or a call)';
   else if (action === 'completeFlag') { text = completeFlagText(r); textLabel = 'Flag'; }
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
   else if (action === 'decisionNeeded') { text = dmPreviewText(r || { unit_id: unit, facts: f, action }); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }

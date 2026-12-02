@@ -19,7 +19,7 @@ describe('defaults (§B15)', () => {
         offsiteUpdate: { mode: 'approval' }, updateRequest: { mode: 'approval' }, updateRequestRelay: { mode: 'off' },
         dealerQuestion: { mode: 'auto' }, completeFlag: { mode: 'approval' }, proposalText: { mode: 'approval' },
         dtnaUpdateRequest: { mode: 'approval' }, arrivalOffsiteUpdate: { mode: 'shadow' }, arrivalDealerNote: { mode: 'shadow' },
-        decisionNeeded: { mode: 'approval' }, towCheck: { mode: 'approval' },
+        decisionNeeded: { mode: 'approval' }, towCheck: { mode: 'approval' }, arrivalRequest: { mode: 'approval' },
       },
       scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, aiDailyMax: 60, preEtrBusinessDays: 1,
       businessDays: true, commitmentGraceHours: 3, aiCommitmentFallback: true, aiCommitmentMinConfidence: 0.7, aiJudgment: true,
@@ -30,7 +30,16 @@ describe('defaults (§B15)', () => {
     });
     expect(cfg.warnings).toEqual([]);
     expect(C.AUTO_LOCKED).toEqual(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest',
-      'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck']);
+      'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest']);
+  });
+
+  it('FEAT-4 item 7: arrivalRequest defaults to approval and auto is locked; the old arrival keys stay valid', () => {
+    expect(C.FU_ACTIONS).toEqual(expect.arrayContaining(['arrivalRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote']));
+    const cfg = resolve({ actions: { arrivalRequest: { mode: 'auto' } } });
+    expect(cfg.followUp.actions.arrivalRequest.mode).toBe('approval');
+    expect(cfg.warnings).toEqual(['followup-auto-locked:arrivalRequest']);
+    expect(C.saveAutopilotPatch({ followUp: { actions: { arrivalRequest: { mode: 'auto' } } } }, { store: F.settingsStore({}), env: {} }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', key: 'followUp.actions.arrivalRequest.mode' });
   });
 
   it('FEAT-3 item 6: towCheck defaults to approval, auto is locked; towNudgeHours / towBreachHours are 1-72 wall-clock hours', () => {

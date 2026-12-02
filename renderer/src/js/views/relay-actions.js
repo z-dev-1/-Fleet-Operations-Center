@@ -1014,9 +1014,10 @@ export const FOLLOW_UP_TITLES = Object.freeze({
   JUSTME_QUESTION: '\u2753',
   COMPLETE_FLAG: '\u2705 REPAIR COMPLETE',
   TOW_CHECK: 'TOW CHECK',
+  ARRIVAL_DIAG_ETA: 'ARRIVAL - DIAGNOSIS ETA',
 });
 export const FOLLOW_UP_TEMPLATE_IDS = Object.freeze(['CONFIRMATION_NEEDED', 'FOLLOW_UP', 'UPDATE_REQUEST_REVISED', 'PARTS_UPDATE_REQUEST',
-  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST', 'TOW_CHECK']);
+  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST', 'TOW_CHECK', 'ARRIVAL_DIAG_ETA']);
 const FU_REF_MODES = Object.freeze(['dealer', 'relay', 'proposal', 'dtna']);
 const FU_REASON_TEMPLATES = Object.freeze(['UPDATE_REQUEST', 'UPDATE_REQUEST_REVISED', 'FOLLOW_UP', 'PARTS_UPDATE_REQUEST']);
 const FU_MAX_LINES = 10;
@@ -1024,6 +1025,7 @@ const FU_ASK_KEY_RE = /^[A-Z_]{2,20}$/;
 const FU_ASK_TEXT_RE = /^[A-Z0-9 /#(),.:_+-]{1,120}$/;
 const FU_CONFIRM_TEXT_RE = /^[A-Z0-9 /,.()-]{1,160}$/;
 const FU_URL_RE = /https?:\/\/[^\s]+/gi;
+const FU_WR_ID_RE = /^[A-Za-z0-9-]{4,64}$/;
 // Internal facts never reach dealer text (same list as main autopilot offsite-followup INTERNAL_FACT_KEYS).
 const FU_INTERNAL_FACT_KEYS = Object.freeze(['serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName',
   'destinationCity', 'destinationState', 'towHint', 'signals', 'lifecycleState']);
@@ -1166,6 +1168,15 @@ function _renderFollowUp(facts, slots, fu, contacts) {
   } else if (id === 'TOW_CHECK') {
     const tl = towLine(f);
     if (tl) known.push(tl);
+  } else if (id === 'ARRIVAL_DIAG_ETA') {
+    // Autopilot defects item 7 (twin of main): arrival time, dealer city, complaint and the WR.
+    const al = arrivalLine(f.arrivedAt);
+    if (al) known.push(al);
+    const city = [_fuStr(f.dealerCity), _fuStr(f.dealerState)].filter(Boolean).join(', ');
+    if (city) known.push('DEALER LOCATION: ' + city);
+    const complaint = _fuCleanSlot(f.complaint, contacts).slice(0, 120);
+    if (complaint) known.push('COMPLAINT: ' + complaint);
+    if (FU_WR_ID_RE.test(_fuStr(f.wrId))) known.push('WR: ' + _fuStr(f.wrId));
   }
   const calls = Number(f.callAttempts) || 0;
   let note = null;

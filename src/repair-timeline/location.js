@@ -23,6 +23,8 @@ const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
 const SITE_RE = /^[A-Z]{3}\d{1,2}$/;
 const DEALER_MIN_MI = 2;
+// Autopilot defects item 7.1: a GPS fix this far from the last dealer GPS fix is a positive "left the dealer" signal.
+const LEFT_DEALER_MI = 2;
 const GEOCODE_MAX = 10;
 const GEOCODE_TIMEOUT_MS = 8000;
 const GEOCODE_TTL_MS = 30 * DAY;
@@ -194,12 +196,18 @@ async function _aperiaFix(row, loc, run, wanted) {
   }
 }
 
-/** classify(fix, info, run) -> class (async only for the reverse geocode). */
+/**
+ * classify(fix, info, run) -> class (async only for the reverse geocode).
+ * Item 7.1 debounce: when the confirmed class is AT_DEALER (info.prevCls) and the fix matches no geofence and cannot
+ * place the dealer, the result is UNKNOWN (no transition), never ELSEWHERE. Leaving the dealer then needs a positive
+ * signal: an AT_YARD fix, a geocode in a different city, or a GPS fix more than LEFT_DEALER_MI from the last dealer fix.
+ */
 async function classify(fix, info, run) {
   if (!fix) return 'UNKNOWN';
   const kind = fix.geofence ? geofenceKind(fix.geofence, info) : '';
   if (kind === 'yard') return 'AT_YARD';
   if (kind === 'dealer') return 'AT_DEALER';
+  let left = false;
   if (fix.kind === 'gps') {
     const home = info.homeCoords;
     const dist = home ? distanceMi({ lat: fix.lat, lng: fix.lng }, home) : null;
@@ -207,8 +215,12 @@ async function classify(fix, info, run) {
     if ((dist == null || dist > DEALER_MIN_MI) && info.city) {
       const geo = await _geocode(fix.lat, fix.lng, run);
       if (_sameCity(geo, info)) return 'AT_DEALER';
+      if (geo && _s(geo.city).trim()) left = true;
     }
+    const last = _isObj(info.lastDealerFix) ? info.lastDealerFix : null;
+    if (last && Number.isFinite(last.lat) && Number.isFinite(last.lng) && distanceMi({ lat: fix.lat, lng: fix.lng }, last) > LEFT_DEALER_MI) left = true;
   }
+  if (info.prevCls === 'AT_DEALER' && !left) return 'UNKNOWN';
   // Approval §28.1: IN_TRANSIT only once the unit is known to have left the yard (a confirmed AT_YARD it
   // moved away from, or a left_yard already recorded). A yard without known coordinates cannot place the
   // unit, so a tow-pending fix there stays ELSEWHERE and never reads as "left the yard".
@@ -301,7 +313,7 @@ async function refresh(x) {
       const loc = st && _isObj(st.location) ? JSON.parse(before) : {};
       const epId = _openEpisodeId(S, unitId);
       if (epId && loc.episodeId !== epId) {
-        if (loc.episodeId) { loc.everAtDealer = false; loc.arrivedAt = null; loc.leftYardAt = null; loc.transitions = []; }
+        if (loc.episodeId) { loc.everAtDealer = false; loc.arrivedAt = null; loc.leftYardAt = null; loc.transitions = []; loc.dealerFix = null; }
         loc.episodeId = epId;
       }
       const dc = B.decisivCaseOf(row, stores.decisivCaseCache);
@@ -318,11 +330,13 @@ async function refresh(x) {
         fix = await _aperiaFix(row, loc, run, wanted);
       }
       const info = { domicile, tokens: dealerTokens(dealer.names), city: dealer.city, state: dealer.state, knownSites, homeCoords: home, towPending: tow.pending,
-        yardKnown: loc.cls === 'AT_YARD' || Number.isFinite(loc.leftYardAt) };
+        yardKnown: loc.cls === 'AT_YARD' || Number.isFinite(loc.leftYardAt), prevCls: loc.cls || null, lastDealerFix: loc.dealerFix || null };
       const cls = await classify(fix, info, run);
       const confirmed = observe(loc, { cls, source: fix ? fix.source : '', fixAt: fix ? fix.at : null },
         { dealer: dealer.label, city: dealer.city, site: domicile });
       if (confirmed) out.confirmed += 1;
+      // Item 7.1: the last GPS point seen at the dealer, for the "moved away from the dealer" signal.
+      if (cls === 'AT_DEALER' && loc.cls === 'AT_DEALER' && fix && fix.kind === 'gps') loc.dealerFix = { lat: fix.lat, lng: fix.lng };
       const after = JSON.stringify(loc);
       if (after !== before) {
         S.setLocationState(unitId, loc, now);
@@ -344,11 +358,16 @@ function rtLocationOf(loc, now, staleMs) {
   const fresh = fixAt != null && now - fixAt <= staleMs;
   const cls = fresh ? loc.cls : 'UNKNOWN';
   const leftYardAt = Number.isFinite(loc.leftYardAt) ? loc.leftYardAt : null;
-  return {
+  const out = {
     cls, source: loc.source || '', fixAt, everAtDealer: !!loc.everAtDealer,
     arrivedAt: Number.isFinite(loc.arrivedAt) ? loc.arrivedAt : null,
     leftYard: leftYardAt != null && cls !== 'AT_YARD', leftYardAt: leftYardAt != null && cls !== 'AT_YARD' ? leftYardAt : null,
   };
+  // Item 7.2: the first time this episode shows the unit at the dealer (its first arrived_dealer, or a left_dealer,
+  // which means it was there before). Present only when known, so Autopilot can tell a repeat arrival from a first one.
+  const seen = transitionsOf(loc, loc.episodeId || null).filter((t) => t.kind === 'arrived_dealer' || t.kind === 'left_dealer').map((t) => t.at);
+  if (seen.length) out.firstAtDealerAt = Math.min(...seen);
+  return out;
 }
 
 /**

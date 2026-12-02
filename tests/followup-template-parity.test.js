@@ -63,7 +63,25 @@ describe('main vs renderer follow-up branch', () => {
       }
     }
   }
-  it('covers 17 fixtures x 8 templates x 4 refModes', () => { expect(n).toBe(17 * 8 * 4); });
+  it('covers 17 fixtures x 9 templates x 4 refModes', () => { expect(n).toBe(17 * 9 * 4); });
+  it('FEAT-4 item 7: ARRIVAL_DIAG_ETA is a twin in both renderers; with arrival facts both print the same lines, without them none', () => {
+    expect(RAD.FU_TEMPLATE_IDS).toContain('ARRIVAL_DIAG_ETA');
+    expect(RAD.TITLES.ARRIVAL_DIAG_ETA).toBe('ARRIVAL - DIAGNOSIS ETA');
+    const arrivedAt = new Date(2026, 10, 27, 14, 5).getTime();
+    const af = { unit: 'U100', dealerName: 'Example Truck Center', dealerCity: 'Avon', dealerState: 'MA', component: 'Engine', caseNo: '21500001', ro: '55',
+      arrivedAt, complaint: 'Engine / Check engine light', wrId: 'abc12345-0000-1111-2222-333344445555', downtimeDays: 3, refUrl: EST };
+    const asks = [A('DIAGNOSIS', 'DIAGNOSIS ETA'), A('ESTIMATE_ETA', 'DIAGNOSTIC ESTIMATE')];
+    for (const refMode of ['relay', 'dealer', 'dtna', 'proposal']) {
+      const main = RAD.renderUpdateRequest(af, {}, { followUp: { templateId: 'ARRIVAL_DIAG_ETA', asks, refMode } }).text;
+      expect(ra.renderFollowUpText('ARRIVAL_DIAG_ETA', af, {}, { asks, refMode })).toBe(main);
+    }
+    const lines = RAD.renderUpdateRequest(af, {}, { followUp: { templateId: 'ARRIVAL_DIAG_ETA', asks, refMode: 'dealer' } }).text.split('\n');
+    expect(lines).toEqual(['ARRIVAL - DIAGNOSIS ETA - EXAMPLE TRUCK CENTER - U100 - ENGINE', 'UNIT ARRIVED 11/27 2:05 PM PER GPS', 'DEALER LOCATION: AVON, MA',
+      'COMPLAINT: ENGINE / CHECK ENGINE LIGHT', 'WR: ABC12345-0000-1111-2222-333344445555', 'NEED:', ' 1. DIAGNOSIS ETA', ' 2. DIAGNOSTIC ESTIMATE',
+      'DOWNTIME: 3 DAYS', 'REF: CASE 21500001 \u00B7 RO 55']);
+    expect(RAD.renderUpdateRequest({}, {}, { followUp: { templateId: 'ARRIVAL_DIAG_ETA' } }).text).toBe('ARRIVAL - DIAGNOSIS ETA');
+    expect(ra.renderFollowUpText('ARRIVAL_DIAG_ETA', {}, {}, {})).toBe('ARRIVAL - DIAGNOSIS ETA');
+  });
   it('FEAT-3 item 6: TOW_CHECK is a twin in both renderers; with tow facts both print the same tow line, without them none', () => {
     expect(RAD.FU_TEMPLATE_IDS).toContain('TOW_CHECK');
     expect(RAD.TITLES.TOW_CHECK).toBe('TOW CHECK');

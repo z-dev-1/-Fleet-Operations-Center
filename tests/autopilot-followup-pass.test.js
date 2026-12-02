@@ -673,55 +673,60 @@ describe('Part C: the board read (followUpBoard, gate summary) and settings appl
   });
 });
 
-describe('repair timeline §16: arrival items through the pass (D11 shadow default, D30, MF-11)', () => {
+describe('FEAT-4 item 7: the arrival request through the pass (approval default, journeyKey|arrival, MF-11)', () => {
   const ARR = at(27, 14, 5);
-  const arrRow = (extra) => mkRow('U100', Object.assign({ rtLocation: { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR, everAtDealer: true, arrivedAt: ARR } }, extra || {}));
+  // A fresh unit with a Relay Garage WR and no Decisiv ref: no dealer stage, no estimate, only a dealer ETR fact.
+  const arrRow = (extra) => mkRow('U100', Object.assign({ asistSrUrl: '', offsiteStage: '', offsiteStageSince: null, estimateStatus: '',
+    rtLocation: { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR, everAtDealer: true, arrivedAt: ARR } }, extra || {}));
   const arr = (a) => fus().filter((r) => r.action === a);
-  it('shadow by default; two passes keep the same rows open; a Relay post before the arrival or on the arrival day does not stop it; a later one closes it sent_seen and it is not staged again', () => {
+  it('one pending arrivalRequest on the Relay WR; a later arrivedAt keeps the same row; a later-day Relay post of ours closes it sent_seen and it is not staged again', () => {
     setup({ rows: [arrRow({ fullConversation: '11/26 - zsantiag: tow requested to dealer' })] });
     pass();
-    const ro = arr('arrivalOffsiteUpdate');
-    const dn = arr('arrivalDealerNote');
-    expect(ro.length).toBe(1);
-    expect(dn.length).toBe(1);
-    expect(ro[0]).toMatchObject({ status: 'shadow', template: 'OFFSITE_UPDATE', episode_key: EP, staged_at: NOW });
-    expect(ro[0].facts.arrivedAt).toBe(ARR);
-    expect(dn[0]).toMatchObject({ status: 'shadow', template: 'STATUS_CHECK' });
+    const a = arr('arrivalRequest');
+    expect(a.length).toBe(1);
+    expect(a[0]).toMatchObject({ status: 'pending', template: 'ARRIVAL_DIAG_ETA', episode_key: 'wr-1:none', staged_at: NOW, ref: { refMode: 'relay', wrId: 'wr-1' } });
+    expect(a[0].facts.arrivedAt).toBe(ARR);
+    expect(arr('arrivalOffsiteUpdate')).toEqual([]);
+    expect(arr('arrivalDealerNote')).toEqual([]);
+    // A GPS flap re-arrival 5 h later: same fingerprint, same open row (no 'changed' close, no second row).
     env.clock.advance(5 * MIN);
+    env.world.rows[0].rtLocation = { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR + 5 * H, everAtDealer: true, arrivedAt: ARR + 5 * H };
     pass();
-    expect(arr('arrivalOffsiteUpdate')).toEqual([expect.objectContaining({ followup_id: ro[0].followup_id, status: 'shadow', fingerprint: ro[0].fingerprint, staged_at: NOW })]);
-    // MF-11: a same-day Relay comment of ours (thread rows carry a synthetic noon time) does not stop it.
-    env.world.rows[0].fullConversation = '11/27 - zsantiag: unit at dealer\n11/26 - zsantiag: tow requested to dealer';
-    env.clock.advance(5 * MIN);
-    pass();
-    expect(F.cs.followUpById(ro[0].followup_id).status).toBe('shadow');
-    // A later-day Relay comment of ours closes it sent_seen; from then on it is not emitted.
+    expect(arr('arrivalRequest')).toEqual([expect.objectContaining({ followup_id: a[0].followup_id, status: 'pending', fingerprint: a[0].fingerprint, staged_at: NOW })]);
     env.clock.t = at(29, 13);
     env.world.lastOkAt = env.clock.t - H;
-    env.world.rows[0].fullConversation = '11/29 - zsantiag: unit checked in at dealer\n' + env.world.rows[0].fullConversation;
+    env.world.rows[0].fullConversation = '11/29 - zsantiag: unit checked in at dealer\n11/26 - zsantiag: tow requested to dealer';
     pass();
-    expect(F.cs.followUpById(ro[0].followup_id)).toMatchObject({ status: 'sent_seen', close_reason: 'our_note' });
+    expect(F.cs.followUpById(a[0].followup_id)).toMatchObject({ status: 'sent_seen', close_reason: 'our_note' });
     env.clock.advance(5 * MIN);
     env.world.lastOkAt = env.clock.t - H;
     pass();
-    expect(arr('arrivalOffsiteUpdate').map((r) => r.status)).toEqual(['sent_seen']);
-    expect(F.cs.followUpById(dn[0].followup_id).status).toBe('shadow');
+    expect(arr('arrivalRequest').map((r) => r.status)).toEqual(['sent_seen']);
   });
-  it('approval mode stages pending rows; both dismiss decisions are accepted', () => {
-    setup({ rows: [arrRow()], autopilot: { followUp: { actions: { offsiteUpdate: { mode: 'off' }, arrivalOffsiteUpdate: { mode: 'approval' }, arrivalDealerNote: { mode: 'approval' } } } } });
+  it('the dismiss decision is accepted and writes a Relay ledger row; a unit already at the dealer stages nothing', () => {
+    setup({ rows: [arrRow()] });
     pass();
-    expect(arr('arrivalOffsiteUpdate')[0].status).toBe('pending');
-    expect(arr('arrivalDealerNote')[0].status).toBe('pending');
-    expect(env.ap.review('unit:U100', 'dismiss-followup:arrivalOffsiteUpdate').status).toBe('dismissed');
-    expect(env.ap.review('unit:U100', 'dismiss-followup:arrivalDealerNote').status).toBe('dismissed');
-    const led = F.cs.ledgerFor('U100', EP).filter((l) => l.source === 'autopilot').map((l) => [l.channel, l.status]).sort();
-    expect(led).toEqual([['decisiv', 'dismissed'], ['relay', 'dismissed']]);
-    env.clock.advance(5 * MIN);
+    expect(arr('arrivalRequest')[0].status).toBe('pending');
+    expect(env.ap.review('unit:U100', 'dismiss-followup:arrivalRequest').status).toBe('dismissed');
+    const led = F.cs.ledgerFor('U100', 'wr-1:none').filter((l) => l.source === 'autopilot').map((l) => [l.channel, l.status]);
+    expect(led).toEqual([['relay', 'dismissed']]);
+    setup({ rows: [arrRow({ offsiteStage: 'repair', offsiteStageSince: iso(at(24, 9)) })] });
     pass();
-    expect(fus().filter((r) => /^arrival/.test(r.action) && r.status === 'pending')).toEqual([]);
+    expect(fus().filter((r) => /^arrival/.test(r.action))).toEqual([]);
+  });
+  it('an open arrivalOffsiteUpdate / arrivalDealerNote row from before the change closes through the normal !it path', () => {
+    setup({ rows: [arrRow()] });
+    for (const action of ['arrivalOffsiteUpdate', 'arrivalDealerNote']) {
+      F.cs.upsertFollowUp({ action, template: action === 'arrivalDealerNote' ? 'STATUS_CHECK' : 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts: { arrivedAt: ARR },
+        ref: { refMode: 'relay' }, why: [], episodeKey: 'wr-1:none', fingerprint: 'old-' + action, escalate: false },
+      { unitId: 'U100', caseId: null, mode: 'shadow', newEvidenceAt: null, now: NOW - H, restageGapMs: DAY, resolver: { lastOffsiteAt: null, lastRelayClaimAt: null, norm: null } });
+    }
+    expect(arr('arrivalOffsiteUpdate').map((r) => r.status)).toEqual(['shadow']);
+    pass();
+    for (const action of ['arrivalOffsiteUpdate', 'arrivalDealerNote']) expect(arr(action).map((r) => r.status)).toEqual(['closed']);
+    expect(arr('arrivalRequest').length).toBe(1);
   });
 });
-
 describe('repair timeline §11.2: AWAITING_TOW closes a pending COMPLETE_FLAG on the next pass (320170)', () => {
   it('a completeFlag staged while the record read "ready" closes once the unit reads as awaiting its tow', () => {
     const NOW2 = U320170.NOW;

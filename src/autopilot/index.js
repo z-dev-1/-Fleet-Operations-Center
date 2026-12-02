@@ -32,7 +32,7 @@ try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = {
 // Off-site follow-up facade (design §B12.4, §B13, §B19).
 const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
 const FU_DISMISS_PREFIX = 'dismiss-followup:';
-const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck']);
+const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
 const FU_JUDGE_SPACING_MS = 10 * 60000;
@@ -352,12 +352,15 @@ function createAutopilot(deps) {
     const row = cs.openFollowUpFor(unit, action);
     if (!row) return { ok: false, code: 'NOT_FOUND' };
     const now = clock();
+    // arrivalRequest (item 7) is an ask on the channel routeOf picked (ref.refMode).
+    const arrMode = action === 'arrivalRequest' && row.ref && typeof row.ref === 'object' ? row.ref.refMode : null;
     const relay = FU_RELAY_ACTIONS.has(action);
     const keys = (Array.isArray(row.asks) ? row.asks : []).map((a) => (a && typeof a === 'object' ? a.key : a)).filter(Boolean);
     const norm = row.resolver && row.resolver.norm ? row.resolver.norm : null;
+    const channel = relay || arrMode === 'relay' ? 'relay' : (action === 'dtnaUpdateRequest' || arrMode === 'dtna' ? 'dtna' : 'decisiv');
     // A tow check is about the tow WR, not a dealer ask: no ledger row (it must not dedupe a later dealer ask).
     const ledgerRow = action === 'towCheck' ? null : {
-      unit_id: unit, episode_key: row.episode_key, channel: relay ? 'relay' : (action === 'dtnaUpdateRequest' ? 'dtna' : 'decisiv'), what: relay ? 'facts' : 'asks',
+      unit_id: unit, episode_key: row.episode_key, channel, what: relay ? 'facts' : 'asks',
       fp: relay ? fuLedger.factsFp(norm || {}) : fuLedger.asksFp(keys),
       keys_json: relay ? null : JSON.stringify(keys), facts_json: relay && norm ? JSON.stringify(norm) : null, at: now,
     };

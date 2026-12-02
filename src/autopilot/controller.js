@@ -73,7 +73,16 @@ const FU_DEALER_ACTIONS = new Set(['updateRequest', 'dtnaUpdateRequest', 'propos
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const FU_SUPERSEDE_ACTIONS = new Set(['updateRequest', 'updateRequestRelay', 'dtnaUpdateRequest', 'proposalText']);
 // Outside business hours no new pending row is created for these (shadow rows still are).
-const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'proposalText', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+const FU_HOURS_GATED = new Set(['offsiteUpdate', 'updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'proposalText', 'arrivalOffsiteUpdate', 'arrivalDealerNote',
+  'arrivalRequest']);
+// arrivalRequest (item 7) goes out on whichever channel routeOf picked: a Relay ref closes on our Relay post, any other on our dealer post.
+function _fuOursAt(r, oursD, oursR) {
+  if (r.action === 'arrivalRequest') return r.ref && r.ref.refMode === 'relay' ? oursR : oursD;
+  if (FU_DEALER_ACTIONS.has(r.action)) return oursD;
+  if (FU_RELAY_ACTIONS.has(r.action)) return oursR;
+  // decisionNeeded (internal, on no channel) closes on our next post on either channel.
+  return r.action === 'decisionNeeded' && (oursD != null || oursR != null) ? Math.max(oursD || 0, oursR || 0) : null;
+}
 
 // Same key as offsite-followup.evaluate (journeyKeyOf): 'J:' + the journey id, else the legacy
 // workRequestId + ':' + the reply-ref estimate id (or 'none').
@@ -393,9 +402,7 @@ function createController(deps) {
         const toClose = [];
         for (const r of openByUnit.get(u) || []) {
           if (r.episode_key !== episodeKey) continue;
-          // decisionNeeded (internal, on no channel) closes on our next post on either channel.
-          const oursAt = FU_DEALER_ACTIONS.has(r.action) ? oursD : (FU_RELAY_ACTIONS.has(r.action) ? oursR
-            : (r.action === 'decisionNeeded' && (oursD != null || oursR != null) ? Math.max(oursD || 0, oursR || 0) : null));
+          const oursAt = _fuOursAt(r, oursD, oursR);
           const it = byAction.get(r.action);
           let close = null;
           if (oursAt != null && oursAt > r.staged_at) close = ['sent_seen', 'our_note'];

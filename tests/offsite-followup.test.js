@@ -437,54 +437,77 @@ describe('repair timeline §11.2: AWAITING_TOW gate (320170, MF-1) and credible 
     expect(evAt(withRepair, { decisivCase: U321908.decisivCase(), now: U321908.NOW }).gate).not.toBe('TOW_WO');
   });
 });
-describe('repair timeline §16: arrival items (D11, D30, MF-11)', () => {
+describe('FEAT-4 item 7: one arrival request on a genuine first arrival (replaces the arrivalOffsiteUpdate / arrivalDealerNote pair)', () => {
   const ARR = at(27, 14, 5);
-  const arrived = (extra) => mkRow(Object.assign({ estimateStatus: 'approved', offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] },
+  // A fresh unit: no dealer stage yet, no estimate, no dealer notes; only a dealer ETR fact for episode evidence.
+  const arrived = (extra) => mkRow(Object.assign({ offsiteStage: '', offsiteStageSince: null, level1: 'Engine', level2: 'Check engine light',
+    offsiteFacts: { facts: [etrFact('2026-11-26', at(24, 9))], events: [] },
     rtLocation: { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR, everAtDealer: true, arrivedAt: ARR } }, extra || {}));
   const arrivals = (e) => e.items.filter((i) => /^arrival/.test(i.action));
   const lrow = (o) => Object.assign({ unit_id: 'U100', episode_key: 'wr-1:900100', status: 'sent', fp: 'x' }, o);
-  it('both items with a stable fingerprint sha1(episodeKey|action|arrivedAt), next to the dealer item', () => {
+  it('one arrivalRequest (ARRIVAL_DIAG_ETA, DIAGNOSIS + ESTIMATE_ETA), fingerprint sha1(journeyKey|arrival) with no arrivedAt in it', () => {
     const e = ev(arrived());
-    expect(e.items.map((i) => i.action)).toEqual(['updateRequest', 'offsiteUpdate', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
-    const [ro, dn] = arrivals(e);
-    expect(ro).toMatchObject({ template: 'OFFSITE_UPDATE', facts: { arrivedAt: ARR }, fingerprint: L.sha1('wr-1:900100|arrivalOffsiteUpdate|' + ARR) });
-    expect(dn).toMatchObject({ template: 'STATUS_CHECK', facts: { arrivedAt: ARR }, fingerprint: L.sha1('wr-1:900100|arrivalDealerNote|' + ARR) });
-    expect(dn.asks.map((a) => a.key)).toEqual(['CURRENT_STATUS', 'DIAGNOSIS']);
-    expect(arrivals(ev(arrived(), { now: NOW + H })).map((i) => i.fingerprint)).toEqual([ro.fingerprint, dn.fingerprint]);
+    const a = arrivals(e);
+    expect(a.map((i) => i.action)).toEqual(['arrivalRequest']);
+    expect(a[0]).toMatchObject({ template: 'ARRIVAL_DIAG_ETA', escalate: false, ref: { refMode: 'dealer' },
+      facts: { arrivedAt: ARR, unit: 'U100', dealerName: 'Example Truck Center', complaint: 'Engine / Check engine light', wrId: 'wr-1', ro: '55' },
+      fingerprint: L.sha1('wr-1:900100|arrival') });
+    expect(a[0].asks).toEqual([{ key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }, { key: 'ESTIMATE_ETA', text: 'DIAGNOSTIC ESTIMATE' }]);
+    expect(e.items.map((i) => i.action)).not.toContain('arrivalOffsiteUpdate');
+    expect(e.items.map((i) => i.action)).not.toContain('arrivalDealerNote');
+    // A later arrivedAt (a flap the location debounce missed) keeps the same fingerprint, so it cannot re-stage.
+    const flap = arrived({ rtLocation: { cls: 'AT_DEALER', fixAt: ARR + 5 * H, everAtDealer: true, arrivedAt: ARR + 5 * H } });
+    expect(arrivals(ev(flap, { now: NOW + H })).map((i) => i.fingerprint)).toEqual([a[0].fingerprint]);
+    // With a journey the key is the journey key.
+    expect(arrivals(ev(arrived({ journey: { id: 'ep-7', members: [] } })))[0].fingerprint).toBe(L.sha1('J:ep-7|arrival'));
+    expect(render(a[0], 'dealer').split('\n')).toContain('UNIT ARRIVED 11/27 2:05 PM PER GPS');
   });
   it('no arrivedAt, an arrival before the episode, or a unit that is not off-site -> no arrival item', () => {
-    expect(arrivals(ev(mkRow({ rtLocation: { cls: 'AT_DEALER', arrivedAt: null, everAtDealer: true } })))).toEqual([]);
+    expect(arrivals(ev(arrived({ rtLocation: { cls: 'AT_DEALER', arrivedAt: null, everAtDealer: true } })))).toEqual([]);
     expect(arrivals(ev(arrived({ rtLocation: { cls: 'AT_DEALER', arrivedAt: at(9, 9) } })))).toEqual([]);
     expect(arrivals(ev(arrived({ lifecycleReason: '', asistSrUrl: '' })))).toEqual([]);
   });
-  it('MF-11: a Relay thread row on the arrival day does not stop it, one on a later day does; a write_gate row counts by time', () => {
-    const sameDay = [lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(27, 12) + 4 * H })];   // 16:00 synthetic-time row, same local day
-    expect(arrivals(ev(arrived(), { ledger: sameDay })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate', 'arrivalDealerNote']);
-    const nextDay = [lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(28, 12) })];
-    expect(arrivals(ev(arrived(), { ledger: nextDay })).map((i) => i.action)).toEqual(['arrivalDealerNote']);
-    const gateAfter = [lrow({ channel: 'relay', source: 'write_gate', what: 'facts', at: ARR + 60000 })];
-    expect(arrivals(ev(arrived(), { ledger: gateAfter })).map((i) => i.action)).toEqual(['arrivalDealerNote']);
-    const before = [lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(26, 12) }), lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR - 60000 })];
-    expect(arrivals(ev(arrived(), { ledger: before })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate', 'arrivalDealerNote']);
-    const dismissed = [lrow({ channel: 'relay', source: 'autopilot', status: 'dismissed', what: 'facts', at: at(29, 9) })];
-    expect(arrivals(ev(arrived(), { ledger: dismissed })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  it('already at the dealer before the GPS arrival -> nothing, and the gate summary says since when', () => {
+    // mkRow's dealer stage 'repair' since 11/24 predates the 11/27 GPS arrival.
+    const e = ev(arrived({ offsiteStage: 'repair', offsiteStageSince: iso(at(24, 9)) }));
+    expect(arrivals(e)).toEqual([]);
+    expect(e.summary.why).toEqual(['already at dealer since 11/24']);
+    // An earlier GPS arrival in this episode (the location stamp's firstAtDealerAt).
+    const again = ev(arrived({ rtLocation: { cls: 'AT_DEALER', fixAt: ARR, everAtDealer: true, arrivedAt: ARR, firstAtDealerAt: at(25, 8) } }));
+    expect(arrivals(again)).toEqual([]);
+    expect(again.summary.why).toEqual(['already at dealer since 11/25']);
   });
-  it('a Decisiv (or DTNA) post of ours after the arrival stops the dealer note only', () => {
-    const ours = [lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR + 60000 })];
-    expect(arrivals(ev(arrived(), { ledger: ours })).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate']);
+  it('MF-11: a Relay thread row on the arrival day does not stop it, one on a later day does; any other post of ours after it does', () => {
+    const one = (ledger) => arrivals(ev(arrived(), { ledger })).map((i) => i.action);
+    expect(one([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(27, 12) + 4 * H })])).toEqual(['arrivalRequest']);
+    expect(one([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(28, 12) })])).toEqual([]);
+    expect(one([lrow({ channel: 'relay', source: 'write_gate', what: 'facts', at: ARR + 60000 })])).toEqual([]);
+    expect(one([lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR + 60000 })])).toEqual([]);
+    expect(one([lrow({ channel: 'relay', source: 'thread', what: 'facts', at: at(26, 12) }), lrow({ channel: 'decisiv', source: 'thread', what: 'asks', at: ARR - 60000 })]))
+      .toEqual(['arrivalRequest']);
+    expect(one([lrow({ channel: 'relay', source: 'autopilot', status: 'dismissed', what: 'facts', at: at(29, 9) })])).toEqual(['arrivalRequest']);
   });
-  it('no arrivalDealerNote on a DTNA case or a proposal unit; the Relay item still is', () => {
+  it('routeOf: Decisiv -> dealer, usable DTNA -> dtna, any RG WR -> relay (vendor_system / rg_only), no WR -> proposal', () => {
+    const one = (row, o) => arrivals(ev(row, o))[0];
+    expect(one(arrived()).ref.refMode).toBe('dealer');
+    expect(one(arrived({ asistSrUrl: '', vendor: 'Amerit', vendorIntegrationType: 'Direct' })).ref)
+      .toMatchObject({ refMode: 'relay', wrId: 'wr-1', vendorSync: 'vendor_system', vendor: 'Amerit' });
+    expect(one(arrived({ asistSrUrl: '', vendorIntegrationType: 'None' })).ref).toMatchObject({ refMode: 'relay', vendorSync: 'rg_only' });
+    const noWr = one(arrived({ asistSrUrl: '', workRequestId: '' }));
+    expect(noWr.ref.refMode).toBe('proposal');
+    expect(noWr.why).toContain('no Relay Garage work order');
     const dtna = arrived({ asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
-    expect(arrivals(ev(dtna)).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate']);
-    const dtnaPulled = ev(dtna, { dtnaCase: { caseId: '500AbCdEfGhIjKlMnO', caseNumber: '1234567', repairOrderId: 'RO1', comments: [] } });
-    expect(arrivals(dtnaPulled).map((i) => i.action)).toEqual(['arrivalOffsiteUpdate']);
+    expect(one(dtna, { dtnaCase: { caseId: '500AbCdEfGhIjKlMnO', caseNumber: '1234567', repairOrderId: 'RO1', comments: [] } }).ref)
+      .toMatchObject({ refMode: 'dtna', dtnaCaseId: '500AbCdEfGhIjKlMnO' });
+    expect(one(dtna).ref).toMatchObject({ refMode: 'relay' });   // DTNA case not pulled -> the Relay WR
   });
-  it('never in the G3b dealer-question return; appended on the G3 return', () => {
+  it('never in the G3b dealer-question return; a pending estimate means the unit is already there (G3 return, no arrival item)', () => {
     const q = ev(arrived({ estimatePendingCost: '$1,200.00', asistNotes: utcLine(at(27, 16), OEM, 'DEALERSHIP IS STILL WAITING ON APPROVAL PLEASE ADVISE') }));
     expect(q.items.map((i) => i.action)).toEqual(['dealerQuestion']);
     const g3 = ev(arrived({ estimatePendingCost: '$1,200.00' }));
     expect(g3.gate).toBe('WE_OWE_APPROVAL');
-    expect(g3.items.map((i) => i.action)).toEqual(['offsiteUpdate', 'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+    expect(arrivals(g3)).toEqual([]);
+    expect(g3.summary.why[0]).toMatch(/^already at dealer/);
   });
 });
 describe('MF-1: no SQL-looking text in the new autopilot modules', () => {

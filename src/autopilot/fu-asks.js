@@ -10,7 +10,7 @@ const OT = require('./offsite-truth');
 
 const TEMPLATE_IDS = Object.freeze([
   'CONFIRMATION_NEEDED', 'FOLLOW_UP', 'UPDATE_REQUEST_REVISED', 'PARTS_UPDATE_REQUEST',
-  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST', 'TOW_CHECK',
+  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST', 'TOW_CHECK', 'ARRIVAL_DIAG_ETA',
 ]);
 const ASK_KEYS = Object.freeze([
   'CONFIRM_STAGE', 'CONFIRM_PARTS', 'CONFIRM_ETR', 'ETR', 'REVISED_ETR', 'ETR_CONFIRM', 'ON_TRACK', 'DELAY_REASON',
@@ -108,6 +108,9 @@ function buildAsks(template, ctx, cfg) {
   const partsInvolved = _partsInvolved(f);
   let asks = [];
   switch (template) {
+    // Autopilot defects item 7: the first-arrival request asks exactly these two.
+    case 'ARRIVAL_DIAG_ETA':
+      return [{ key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }, { key: 'ESTIMATE_ETA', text: 'DIAGNOSTIC ESTIMATE' }].slice(0, max);
     case 'CONFIRMATION_NEEDED': {
       for (const a of (Array.isArray(c.confirmAsks) ? c.confirmAsks : []).slice(0, 2)) {
         const key = a.field === 'stage' ? 'CONFIRM_STAGE' : (a.field === 'parts' ? 'CONFIRM_PARTS' : 'CONFIRM_ETR');
