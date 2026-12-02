@@ -415,6 +415,15 @@ function evaluate(input) {
   const episodeKey = journeyKeyOf(row);
   // Ledger rows written under the WR-based keys of this journey still count (item 5 transition safety).
   const ledgerKeys = [episodeKey].concat(legacyKeysOf(row));
+  // The concrete pre-journey keys ('<wrId>:<estimate|none>') of the journey's WRs. A card also carries the
+  // fingerprints it had under them (legacyFingerprints), so the controller keeps a card staged before the
+  // journey-key switch instead of closing it as 'changed' and staging a new row.
+  const priorKeys = legacyKeysOf(row).map((k) => k.slice(0, -1) + (ref ? ref.estimateId : 'none'));
+  const stampFp = (spec, fn) => {
+    spec.fingerprint = fn(episodeKey);
+    if (priorKeys.length) spec.legacyFingerprints = priorKeys.map(fn);
+    return spec;
+  };
   // DTNA-only unit: an owned DTNA case whose pulled cache entry has a repair order (the
   // Post to DTNA path needs it) gets a dealer item; otherwise routeOf falls through to the Relay WR.
   const dtnaRef = ref ? null : dtnaRefOf(row);
@@ -500,7 +509,7 @@ function evaluate(input) {
       action: 'offsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts, internal, norm, ref: refOf(),
       repeat: null, commitment: null, escalate: false, escalateReason: null, why: g.fields.map((k) => 'new off-site ' + k),
     };
-    spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+    stampFp(spec, (k) => L.itemFp(spec, { episodeKey: k, cycleAt }));
     return [spec];
   };
 
@@ -519,23 +528,25 @@ function evaluate(input) {
       && (l.source === 'thread' ? T.localYmd(l.at) > arrivedYmd : l.at > arrivedAt));
     const dealerAfter = sent.some((l) => (l.channel === 'decisiv' || l.channel === 'dtna') && l.at > arrivedAt);
     const aFacts = Object.assign({}, facts, { arrivedAt });
-    const fp = (action) => L.sha1(episodeKey + '|' + action + '|' + arrivedAt);
+    const fp = (action, key) => L.sha1(key + '|' + action + '|' + arrivedAt);
     const why = ['unit arrived at the dealer ' + _md(arrivedAt)];
     const out = [];
     if (!relayAfter) {
       out.push({
         action: 'arrivalOffsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts: aFacts, internal,
         norm: L.normalizeFacts(resolver, facts), ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
-        why, fingerprint: fp('arrivalOffsiteUpdate'),
+        why,
       });
+      stampFp(out[out.length - 1], (k) => fp('arrivalOffsiteUpdate', k));
     }
     if (!dealerAfter && ref) {
       out.push({
         action: 'arrivalDealerNote', template: 'STATUS_CHECK',
         asks: [{ key: 'CURRENT_STATUS', text: 'CONFIRM CHECK-IN' }, { key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }], confirmAsks: [],
         facts: aFacts, internal, ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
-        why, fingerprint: fp('arrivalDealerNote'),
+        why,
       });
+      stampFp(out[out.length - 1], (k) => fp('arrivalDealerNote', k));
     }
     return out;
   };
@@ -588,7 +599,7 @@ function evaluate(input) {
         action: 'completeFlag', template: 'COMPLETE_FLAG', asks: [], confirmAsks: [], facts: readyFacts, internal, ref: refOf(),
         repeat: null, commitment: null, escalate: false, escalateReason: null, why: ['repair complete'],
       };
-      spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+      stampFp(spec, (k) => L.itemFp(spec, { episodeKey: k, cycleAt }));
       return done({ decision: 'flag', items: [spec].concat(relayAndArrival()), gate: GATES.REPAIR_COMPLETE });
     }
     if (_recordReady(x.caseReasons)) return done({ gate: GATES.RECORD_READY_UNVERIFIED, items: relayAndArrival() });
@@ -653,7 +664,7 @@ function evaluate(input) {
     facts, internal, ref: refOf(), repeat: dd.repeat, commitment: template === 'FOLLOW_UP' && active ? active : null,
     escalate, escalateReason: escalate ? (facts.callAttempts > 0 ? 'call_attempts' : 'no_update_3d') : null, why,
   };
-  spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+  stampFp(spec, (k) => L.itemFp(spec, { episodeKey: k, cycleAt }));
   return done({ decision: proposal ? 'proposal' : 'stage', items: [spec].concat(relayItems), gate, gateDetail });
 }
 

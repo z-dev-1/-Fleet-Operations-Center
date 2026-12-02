@@ -303,15 +303,45 @@ function compactOf(j) {
 }
 
 /**
+ * Carry row.journey forward from the previous fleetData (deps.prevRows) for a down row with no journey, when the
+ * previous row of the unit was down and its journey names one of this row's WRs (primary or secondary).
+ */
+function _carryForward(rows, prevRows) {
+  const prevByUnit = new Map();
+  for (const p of Array.isArray(prevRows) ? prevRows : []) {
+    if (_isObj(p) && p.equipmentId && _isDown(p) && _isObj(p.journey) && Array.isArray(p.journey.members)) prevByUnit.set(_s(p.equipmentId).trim(), p.journey);
+  }
+  let n = 0;
+  if (!prevByUnit.size) return 0;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (!_isObj(row) || !_isDown(row) || !row.equipmentId || _isObj(row.journey)) continue;
+    const j = prevByUnit.get(_s(row.equipmentId).trim());
+    if (!j) continue;
+    const ids = new Set([_s(row.workRequestId).trim()]
+      .concat((Array.isArray(row._secondaryWRs) ? row._secondaryWRs : []).map((w) => _s(w && w.workRequestId).trim())).filter(Boolean));
+    if (!j.members.some((m) => _isObj(m) && ids.has(_s(m.wrId).trim()))) continue;
+    row.journey = JSON.parse(JSON.stringify(j));
+    n += 1;
+  }
+  return n;
+}
+
+/**
  * stampRows(rows, deps) -> number of rows stamped. Synchronous; never throws. Copies the stored journey
- * of the unit's open episode onto each down row as row.journey.
+ * of the unit's open episode onto each down row as row.journey. When the rt store is not available (e.g. a
+ * standby host), the journey is carried forward from deps.prevRows (the previous fleetData rows) instead, so a
+ * fleet saved by any writer keeps the journey follow-up key.
  */
 function stampRows(rows, deps) {
   const d = deps || {};
   let n = 0;
   try {
     const S = d.rtStore || require('./store');
-    if (!S.ready()) return 0;
+    let ready = false;
+    try { ready = S.ready() === true; } catch (e) {
+      try { _logger(d).warn('[rt] journey stampRows: store unavailable: ' + (e && e.message)); } catch (_) {}
+    }
+    if (!ready) return _carryForward(rows, d.prevRows);
     for (const row of Array.isArray(rows) ? rows : []) {
       if (!_isObj(row) || !_isDown(row) || !row.equipmentId) continue;
       const unitId = _s(row.equipmentId).trim();

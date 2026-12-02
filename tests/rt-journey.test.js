@@ -209,6 +209,29 @@ describe('stampRows', () => {
     expect(J.stampRows(null, { rtStore: S })).toBe(0);
     expect(J.stampRows([row()], { rtStore: { ready: () => { throw new Error('x'); } }, log: quiet })).toBe(0);
   });
+  it('no rt store: carries the journey forward from the previous fleetData rows (down, same WR in the journey) only', () => {
+    const j = { id: '324040:202611301447', openedAt: T_COX, trackedWrId: VOLVO, members: [{ wrId: COX, kind: '1P' }, { wrId: VOLVO, kind: 'dealer' }], handoffs: [] };
+    const prevRows = [volvoRow(), row({ equipmentId: 'X1', workRequestId: 'wr-x' }), row({ equipmentId: 'UP', lifecycleState: 'Active', workRequestId: 'wr-up' })];
+    prevRows[0].journey = j;
+    prevRows[1].journey = Object.assign({}, j, { id: 'X1:a', members: [{ wrId: 'wr-x' }] });
+    prevRows[2].journey = Object.assign({}, j, { id: 'UP:a', members: [{ wrId: 'wr-up' }] });
+    const noStore = { rtStore: { ready: () => false }, log: quiet };
+    // 324040 still on the VOLVO WR -> carried; X1 now on a WR outside its journey -> not carried; UP was up -> not carried.
+    const rows = [volvoRow(), row({ equipmentId: 'X1', workRequestId: 'wr-new' }), row({ equipmentId: 'UP', workRequestId: 'wr-up' })];
+    expect(J.stampRows(rows, Object.assign({ prevRows }, noStore))).toBe(1);
+    expect(rows[0].journey).toEqual(j);
+    expect(rows[0].journey).not.toBe(j);
+    expect(rows[1].journey).toBeUndefined();
+    expect(rows[2].journey).toBeUndefined();
+    // A WR listed as a secondary also matches; no prevRows -> nothing.
+    const sec = [row({ workRequestId: 'wr-other', _secondaryWRs: [{ workRequestId: COX }] })];
+    expect(J.stampRows(sec, Object.assign({ prevRows }, noStore))).toBe(1);
+    expect(J.stampRows([volvoRow()], noStore)).toBe(0);
+    // With the rt store ready the store is the truth: nothing is carried forward.
+    const ready = [volvoRow()];
+    expect(J.stampRows(ready, { rtStore: S, prevRows })).toBe(0);
+    expect(ready[0].journey).toBeUndefined();
+  });
 });
 
 describe('digestOf', () => {

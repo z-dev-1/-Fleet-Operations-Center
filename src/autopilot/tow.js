@@ -126,10 +126,17 @@ function towClock(x) {
   return out;
 }
 
-/** isTowLogistics(msg, { towWr }) -> a vendor comment on a tow WR, or tow-logistics wording (ETA, driver, pickup). */
+/**
+ * isTowLogistics(msg, { towWr, openTow, question }) -> a vendor comment on a tow WR, or tow-logistics wording
+ * (ETA, driver, pickup) while the row has an open tow WR (openTow). On a non-tow WR a message the caller marks as a
+ * question (question: true) is never tow logistics, so a dealer ask that mentions a tow or a pickup still counts.
+ */
 function isTowLogistics(msg, opts) {
   if (!_isObj(msg)) return false;
-  if (opts && opts.towWr === true && msg.side === 'vendor') return true;
+  const o = _isObj(opts) ? opts : {};
+  if (o.towWr === true && msg.side === 'vendor') return true;
+  if (o.towWr !== true && o.openTow !== true) return false;
+  if (o.towWr !== true && o.question === true) return false;
   return TOW_LOGISTICS_RE.test(_s(msg.text));
 }
 

@@ -235,6 +235,7 @@ function relayMessages(row, opts) {
   const used = new Set();
   const out = [];
   const rowIsTow = WK.kindOf(r) === 'tow';
+  const openTow = !!TOW.towWrOf(r);
   const entries = _conversationEntries(r.fullConversation).slice().reverse();
   for (const en of entries) {
     const md = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/.exec(_s(en.date));
@@ -269,8 +270,10 @@ function relayMessages(row, opts) {
     }
     if (!Number.isFinite(at) || !cur(at)) continue;
     const m = { at, atFallback, side, author, text: en.body, echo: isOffsiteEcho(en.body), internal };
-    // Item 6: a tow-logistics comment (the tow vendor on a tow WR, or ETA / driver / pickup wording) is phase 'tow'.
-    if (TOW.isTowLogistics(m, { towWr: rowIsTow })) m.phase = 'tow';
+    // Item 6: a tow-logistics comment (the tow vendor on a tow WR, or ETA / driver / pickup wording while the row
+    // has an open tow WR) is phase 'tow'. A question on a non-tow WR is never tagged, even if it mentions a tow.
+    const question = TO_US_RE.test(_s(m.text)) || _s(m.text).includes('?');
+    if (TOW.isTowLogistics(m, { towWr: rowIsTow, openTow, question })) m.phase = 'tow';
     out.push(m);
   }
   return out.sort((a, b) => a.at - b.at);

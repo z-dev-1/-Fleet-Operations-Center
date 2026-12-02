@@ -146,8 +146,12 @@ describe('G0 TOW_WO', () => {
 });
 
 describe('tow-logistics comments are phase tow (never an external vendor question)', () => {
-  it('isTowLogistics: ETA / driver / pickup wording, or any vendor comment on a tow WR', () => {
-    expect(TOW.isTowLogistics({ side: 'vendor', text: 'Driver is en route, tow ETA 3 PM' })).toBe(true);
+  it('isTowLogistics: ETA / driver / pickup wording while a tow WR is open, or any vendor comment on a tow WR', () => {
+    expect(TOW.isTowLogistics({ side: 'vendor', text: 'Driver is en route, tow ETA 3 PM' }, { openTow: true })).toBe(true);
+    // No open tow WR on the row: the wording rule does not apply.
+    expect(TOW.isTowLogistics({ side: 'vendor', text: 'Driver is en route, tow ETA 3 PM' })).toBe(false);
+    // A question on a non-tow WR is never tow logistics, even with a tow WR open.
+    expect(TOW.isTowLogistics({ side: 'vendor', text: 'Estimate attached, please approve. Towing company dropped it off yesterday.' }, { openTow: true, question: true })).toBe(false);
     expect(TOW.isTowLogistics({ side: 'vendor', text: 'Can you approve the estimate?' })).toBe(false);
     expect(TOW.isTowLogistics({ side: 'vendor', text: 'Can you approve the estimate?' }, { towWr: true })).toBe(true);
     expect(TOW.isTowLogistics({ side: 'amazon', text: 'please send it' }, { towWr: true })).toBe(false);
@@ -168,5 +172,36 @@ describe('tow-logistics comments are phase tow (never an external vendor questio
     const ask = msgs.find((m) => /approve/.test(m.text));
     expect([tow.phase, L.isExternalVendorMsg(tow)]).toEqual(['tow', false]);
     expect([ask.phase, L.isExternalVendorMsg(ask)]).toEqual([undefined, true]);
+  });
+  it('review fix: a dealer approval question on a repair WR that mentions a tow or a pickup still stages dealerQuestion', () => {
+    const at = Date.parse('2026-11-27T15:00:00Z');
+    const d = new Date(at);
+    const md = (d.getMonth() + 1) + '/' + d.getDate();
+    const ASKS = [
+      'Repairs complete, ready for pick up the unit. Please advise',
+      'Can you approve the estimate? Unit is ready to pick up the truck after.',
+      'Estimate attached, please approve. Towing company dropped it off yesterday.',
+      'Please advise if you want us to proceed, the tow driver left the keys',
+    ];
+    for (const text of ASKS) {
+      // With the open tow secondary (repairRow default) and with no tow WR at all.
+      for (const sec of [undefined, []]) {
+        const row = repairRow(Object.assign({
+          offsiteStage: 'repair', offsiteStageSince: '2026-11-25T14:00:00Z',
+          fullConversation: 'Conversation\n' + md + ' - Example Truck Center: ' + text,
+          relayFacts: { facts: [], events: [{ via: 'comment', at: new Date(at).toISOString(), author: 'Example Truck Center', side: 'vendor', internal: false }] },
+        }, sec ? { _secondaryWRs: sec } : {}));
+        const m = L.relayMessages(row, { now: at + H })[0];
+        expect([text, m.phase, L.isExternalVendorMsg(m)]).toEqual([text, undefined, true]);
+        expect(evAt(row, 2).items.map((i) => i.action)).toContain('dealerQuestion');
+      }
+    }
+    // Tow wording with no question and no open tow WR is not tagged either.
+    const plain = repairRow({
+      _secondaryWRs: [],
+      fullConversation: 'Conversation\n' + md + ' - Example Truck Center: Towing company dropped it off yesterday',
+      relayFacts: { facts: [], events: [{ via: 'comment', at: new Date(at).toISOString(), author: 'Example Truck Center', side: 'vendor', internal: false }] },
+    });
+    expect(L.relayMessages(plain, { now: at + H })[0].phase).toBeUndefined();
   });
 });

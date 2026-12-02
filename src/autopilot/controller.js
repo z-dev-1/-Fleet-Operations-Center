@@ -367,10 +367,17 @@ function createController(deps) {
         // step 4: close open rows that no longer apply.
         const items = Array.isArray(ev.items) ? ev.items : [];
         // Item 5: a question already staged (or DM'd) under an earlier fingerprint of this journey keeps that row.
+        // Any other card keeps the row it had under a pre-journey key (legacyFingerprints), so the key switch
+        // does not close and re-stage it.
         for (const it of items) {
-          if ((it.action !== 'dealerQuestion' && it.action !== 'decisionNeeded') || cs.followUpByFp(u, it.fingerprint)) continue;
-          const prev = cs.followUpByNote(u, it.action, it.noteAt, it.noteSha, keys);
-          if (prev && prev.fingerprint) it.fingerprint = prev.fingerprint;
+          if (cs.followUpByFp(u, it.fingerprint)) continue;
+          if (it.action === 'dealerQuestion' || it.action === 'decisionNeeded') {
+            const prev = cs.followUpByNote(u, it.action, it.noteAt, it.noteSha, keys);
+            if (prev && prev.fingerprint) it.fingerprint = prev.fingerprint;
+            continue;
+          }
+          const lf = (Array.isArray(it.legacyFingerprints) ? it.legacyFingerprints : []).find((f) => cs.followUpByFp(u, f));
+          if (lf) it.fingerprint = lf;
         }
         const byAction = new Map(items.map((it) => [it.action, it]));
         let oursD = null;
@@ -408,6 +415,7 @@ function createController(deps) {
             if (!ex || !cs.FU_OPEN.includes(ex.status)) continue;
           }
           const spec = Object.assign({}, it, { episodeKey, gate: it.gate || ev.gate || null });
+          delete spec.legacyFingerprints;
           const r = cs.upsertFollowUp(spec, {
             unitId: u, caseId: c ? c.case_id : null, mode, newEvidenceAt: ev.newEvidenceAt, now, restageGapMs: gapMs,
             resolver: { lastOffsiteAt, lastRelayClaimAt: ev.resolver ? ev.resolver.lastRelayClaimAt : null, norm: it.norm || null },

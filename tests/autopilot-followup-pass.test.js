@@ -280,7 +280,42 @@ describe('FEAT-3 item 5: follow-ups keyed on the journey, not the flipping prima
     expect(all.filter((r) => r.close_reason === 'episode_changed')).toEqual([]);
     expect(qs().map((r) => [r.followup_id, r.status])).toEqual([[q[0].followup_id, 'sent_dm']]);
     expect(F.cs.listDmDue()).toEqual([]);
-    if (upd) expect(F.cs.followUpById(upd.followup_id)).toMatchObject({ status: 'pending', episode_key: 'J:' + JID });
+    // G3b stages only the question on this row, so no updateRequest card exists (pre-deploy cards: next tests).
+    expect(upd).toBeUndefined();
+    expect(fus('U321908').map((r) => r.action)).toEqual(['dealerQuestion']);
+  });
+
+  it('a pre-deploy updateRequest card under wr-1:900100 keeps its row (id, fingerprint, staged_at) across the switch and a WR flip', () => {
+    setup({ rows: [mkRow('U100')] });
+    pass();
+    const first = one();
+    expect(first).toMatchObject({ action: 'updateRequest', status: 'pending', episode_key: EP });
+    const jr = { id: 'U100:202611100800', members: [{ wrId: 'wr-1' }, { wrId: 'wr-2' }] };
+    for (const wr of ['wr-1', 'wr-2', 'wr-1']) {
+      env.world.rows = [mkRow('U100', { workRequestId: wr, journey: jr })];
+      env.clock.advance(5 * MIN);
+      pass();
+      expect(fus().map((r) => [r.followup_id, r.status, r.episode_key, r.fingerprint, r.staged_at]))
+        .toEqual([[first.followup_id, 'pending', 'J:U100:202611100800', first.fingerprint, first.staged_at]]);
+    }
+    expect(fus().filter((r) => r.close_reason === 'changed' || r.close_reason === 'episode_changed')).toEqual([]);
+  });
+
+  it('a fleet rebuilt by another writer (no rt store) carries the journey forward, so the J: rows stay open', () => {
+    const JR = require('../src/repair-timeline/journey');
+    setup({ rows: [row5(REPAIR)] });
+    pass();
+    const q = qs();
+    expect(q.map((r) => [r.status, r.episode_key])).toEqual([['pending', 'J:' + JID]]);
+    // The standby / load-via-api writers rebuild the rows without row.journey; stampRows carries it forward.
+    const fresh = [row5(TOW, false)];
+    expect(JR.stampRows(fresh, { rtStore: { ready: () => false }, prevRows: env.world.rows })).toBe(1);
+    expect(fresh[0].journey).toEqual(journey());
+    env.world.rows = fresh;
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(fus('U321908').filter((r) => r.close_reason === 'episode_changed')).toEqual([]);
+    expect(qs().map((r) => [r.followup_id, r.status, r.episode_key])).toEqual([[q[0].followup_id, 'pending', 'J:' + JID]]);
   });
 
   it('a pre-deploy open row under 983a3fb5:21503087 is re-keyed to the journey key, not closed, and stays the one question', () => {
