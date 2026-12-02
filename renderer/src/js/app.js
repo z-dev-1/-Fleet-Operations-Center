@@ -44,11 +44,11 @@ import { init as initNotesLinks }         from './views/notes-links.js';
 import { init as initRcaQueue }           from './views/rca-queue.js';
 import { init as initDailyCall }          from './views/daily-call.js';
 import { init as initDbrView }            from './views/dbr-view.js';
-import { init as initMeetings }           from './views/meetings.js';
 import { init as initWorkflowIntel }      from './views/workflow-intelligence.js';
 import { init as initTrends }             from './views/trends.js';
 import { init as initAutopilot }          from './views/autopilot.js';
 import { boot as bootZoomHub }            from './views/zoom-hub-boot.js';
+import { init as initAsana }              from './views/asana.js';
 
 function boot() {
   // Global error boundary — prevent white screen
@@ -146,12 +146,14 @@ initStatusBar(document.getElementById('status-bar-mount'));
   initRcaQueue(viewsMount);
   initDailyCall(viewsMount);
   initDbrView(viewsMount);
-  // Meetings tab (zoom.enabled): self-manages visibility; no-op when the flag is off.
-  initMeetings(viewsMount).catch((e) => console.warn('[meetings] init failed:', e && e.message));
   initWorkflowIntel(viewsMount);
   initTrends(viewsMount);
   initAutopilot(viewsMount);
-  bootZoomHub(viewsMount);   // flag-gated (zoom.*); does nothing unless an area is effective
+  // Zoom hub is flag-gated (zoom.*) and adds its tab asynchronously; the Asana
+  // tab is added once it settles so it always sits after Zoom.
+  Promise.resolve(bootZoomHub(viewsMount))
+    .catch(() => {})
+    .then(() => { try { initAsana(viewsMount); } catch (e) { console.warn('[asana] init failed:', e && e.message); } });
 
   // ── Settings drawer ────────────────────────────────────────────────────────
   initSettings();

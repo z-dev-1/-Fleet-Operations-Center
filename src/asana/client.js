@@ -246,13 +246,39 @@ function _activeUser() {
   try { return require('./users').getActiveUser(); } catch (_) { return null; }
 }
 
+// Resolve a workspace GID from (in order): active PAT user, config.workspace,
+// config.defaults.workspaceGid, or — on the Midway session — the first
+// workspace from /workspaces. Caches the discovered one back to config.
+async function _resolveWorkspaceGid() {
+  const cfg = loadConfig() || {};
+  const user = _activeUser();
+  const fromCfg = (user && user.workspaceGid)
+    || cfg.workspace
+    || (cfg.defaults && cfg.defaults.workspaceGid)
+    || null;
+  if (fromCfg) return fromCfg;
+  // Auto-detect via the API (works over Midway session or PAT).
+  try {
+    const ws = await getWorkspaces();   // -> [{ gid, name }]
+    const gid = Array.isArray(ws) && ws[0] && ws[0].gid;
+    if (gid) {
+      cfg.workspace = gid;              // cache so we don't re-fetch each call
+      saveConfig(cfg);
+      logger.info('Auto-detected Asana workspace: ' + gid + (ws[0].name ? ' (' + ws[0].name + ')' : ''));
+      return gid;
+    }
+  } catch (e) {
+    logger.warn('Workspace auto-detect failed: ' + e.message);
+  }
+  return null;
+}
+
 // Get the active user's assigned tasks via workspace task search.
 // opts: { completed, dueBefore, dueAfter, fields, limit }
 async function getMyTasks(opts) {
   opts = opts || {};
-  const user = _activeUser();
-  const wsGid = (user && user.workspaceGid) || (loadConfig().defaults && loadConfig().defaults.workspaceGid) || loadConfig().workspace;
-  if (!wsGid) throw new Error('No workspace configured for the active Asana user');
+  const wsGid = await _resolveWorkspaceGid();
+  if (!wsGid) throw new Error('No Asana workspace configured — set a Workspace GID in Settings, or connect so it can be auto-detected');
   const p = new URLSearchParams();
   p.set('assignee.any', 'me');
   p.set('completed', String(opts.completed != null ? opts.completed : false));
@@ -263,14 +289,47 @@ async function getMyTasks(opts) {
   return apiPaginate('/workspaces/' + wsGid + '/tasks/search?' + p.toString());
 }
 
+// Local-date YYYY-MM-DD (toISOString is UTC, which rolls to tomorrow in the evening).
+function _localDate(d) {
+  const x = d || new Date();
+  return x.getFullYear() + '-' + String(x.getMonth() + 1).padStart(2, '0') + '-' + String(x.getDate()).padStart(2, '0');
+}
+
+// Open tasks due today. due_on.after/before are exclusive, so bracket today
+// with yesterday/tomorrow (the old today/tomorrow pair could never match).
 async function getTodaysTasks() {
-  const today    = new Date().toISOString().split('T')[0];
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
-  return getMyTasks({ dueAfter: today, dueBefore: tomorrow, completed: false });
+  const now = new Date();
+  const yesterday = _localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1));
+  const tomorrow  = _localDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1));
+  return getMyTasks({ dueAfter: yesterday, dueBefore: tomorrow, completed: false });
 }
 
 async function completeTask(taskGid) {
   return updateTask(taskGid, { completed: true });
+}
+
+async function reopenTask(taskGid) {
+  return updateTask(taskGid, { completed: false });
+}
+
+// Create a task in the user's own My Tasks (no project needed).
+// opts: { dueOn: 'YYYY-MM-DD', notes }
+async function createMyTask(name, opts) {
+  opts = opts || {};
+  const wsGid = await _resolveWorkspaceGid();
+  if (!wsGid) throw new Error('No Asana workspace configured — connect to Asana first');
+  const data = { workspace: wsGid, assignee: 'me', name: String(name || '').trim() };
+  if (!data.name) throw new Error('Task name is required');
+  if (opts.dueOn) data.due_on = opts.dueOn;
+  if (opts.notes) data.notes = String(opts.notes);
+  const t = await apiRequest('/tasks?opt_fields=name,gid,due_on,completed,projects.name,permalink_url', 'POST', data);
+  logger.info('Created My Tasks task ' + (t && t.gid));
+  return t;
+}
+
+// Delete a task (used by the dev live-check cleanup; not exposed over IPC).
+async function deleteTask(taskGid) {
+  return apiRequest('/tasks/' + taskGid, 'DELETE');
 }
 
 // Find today's open task by exact name, optionally comment, then complete it.
@@ -361,6 +420,7 @@ function _multipart(fields, file) {
 }
 
 // Low-level multipart POST to the Asana API using the active user's token.
+// (PAT path only — the Midway-session upload goes through session.uploadToTask.)
 async function _postMultipart(endpoint, fields, file) {
   const token = await resolveToken();
   if (!token) throw new Error('No Asana auth configured. Add a user (PAT) in Settings.');
@@ -397,20 +457,48 @@ async function _postMultipart(endpoint, fields, file) {
   });
 }
 
-// Upload a local file to a task.
+// Guess a content type from a file extension (minimal, for uploads).
+function _guessContentType(name) {
+  const ext = String(name || '').toLowerCase().split('.').pop();
+  const map = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
+    pdf: 'application/pdf', csv: 'text/csv', txt: 'text/plain', json: 'application/json',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+  return map[ext] || 'application/octet-stream';
+}
+
+// Upload a local file to a task. Midway-session: route through the in-window
+// multipart upload (carries the Asana session + ticket); else PAT multipart.
 async function uploadFile(taskGid, filePath) {
   const fs = require('fs');
   const path = require('path');
   const buffer = fs.readFileSync(filePath);
-  const res = await _postMultipart('/tasks/' + taskGid + '/attachments',
-    {}, { filename: path.basename(filePath), buffer });
-  logger.info('Uploaded ' + path.basename(filePath) + ' to task ' + taskGid);
+  const filename = path.basename(filePath);
+  if (await _useMidway()) {
+    const session = require('./session');
+    const res = await session.uploadToTask(taskGid, {
+      base64: buffer.toString('base64'), filename, contentType: _guessContentType(filename),
+    });
+    logger.info('Uploaded ' + filename + ' to task ' + taskGid + ' (midway)');
+    return res;
+  }
+  const res = await _postMultipart('/tasks/' + taskGid + '/attachments', {}, { filename, buffer });
+  logger.info('Uploaded ' + filename + ' to task ' + taskGid);
   return res;
 }
 
 // Upload an in-memory buffer (e.g. a generated PDF/PNG) to a task.
 async function uploadBuffer(taskGid, buffer, fileName, contentType) {
   const buf = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+  if (await _useMidway()) {
+    const session = require('./session');
+    const res = await session.uploadToTask(taskGid, {
+      base64: buf.toString('base64'), filename: fileName || 'file',
+      contentType: contentType || _guessContentType(fileName),
+    });
+    logger.info('Uploaded buffer "' + (fileName || 'file') + '" to task ' + taskGid + ' (midway)');
+    return res;
+  }
   const res = await _postMultipart('/tasks/' + taskGid + '/attachments',
     {}, { filename: fileName || 'file', buffer: buf, contentType });
   logger.info('Uploaded buffer "' + (fileName || 'file') + '" to task ' + taskGid);
@@ -449,7 +537,7 @@ module.exports = {
   createTask, updateTask, addComment, searchTasks, getSections, moveTaskToSection,
   apiRequest, apiPaginate,
   // Workflow helpers (active user)
-  getMyTasks, getTodaysTasks, completeTask, completeDailyTask,
+  getMyTasks, getTodaysTasks, completeTask, reopenTask, createMyTask, deleteTask, completeDailyTask,
   batchCompleteDailies, createEscalation, getDailySummary, getComments: _getComments,
   // Attachments (native-https multipart)
   uploadFile, uploadBuffer, linkExternalFile, getAttachments,

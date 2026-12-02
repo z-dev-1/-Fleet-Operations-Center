@@ -105,11 +105,43 @@ function _attachBearerCapture(win) {
         if (a && /bearer/i.test(a)) _authHeader = a;
         const ticket = h['x-asana-ticket'] || h['X-Asana-Ticket'];
         if (ticket) _asanaTicket = ticket;
+        // DISCOVERY (ASANA_DISCOVER_WRITE=1): dump the FULL header set the real
+        // SPA sends on a WRITE (POST/PUT/PATCH/DELETE) to /api/, so we learn the
+        // exact CSRF/auth headers writes require. Written to asana-write.json.
+        if (process.env.ASANA_DISCOVER_WRITE === '1') {
+          const wm = (params.request && params.request.method || '').toUpperCase();
+          if (/POST|PUT|PATCH|DELETE/.test(wm) && /\/api\//.test(u)) {
+            try {
+              const fs = require('fs'); const path = require('path');
+              const out = path.join(require('electron').app.getPath('userData'), 'asana-write.json');
+              const redacted = {};
+              for (const [k, v] of Object.entries(h)) {
+                redacted[k] = /cookie/i.test(k) ? '(' + String(v).length + ' chars)' : String(v).slice(0, 40) + (String(v).length > 40 ? '…(' + String(v).length + ')' : '');
+              }
+              let prev = []; try { prev = JSON.parse(fs.readFileSync(out, 'utf8')); } catch (_) {}
+              prev.push({ method: wm, url: u.split('?')[0].replace(/https:\/\/[^/]+/, ''), headers: redacted });
+              fs.writeFileSync(out, JSON.stringify(prev.slice(-10), null, 2));
+            } catch (_) {}
+          }
+        }
       } catch (_) {}
     });
   } catch (e) {
     logger.warn('CDP attach failed (ticket capture disabled): ' + e.message);
   }
+}
+
+// Seed the Asana partition for Midway: disk Midway cookies, then a FRESH AEA from
+// the ACME posture token. The AEA in ~/.midway/cookie is the short-lived one from
+// the last mwinit and is usually stale; without a fresh one Midway shows
+// "AEA extension not installed" inside the Asana sign-in window.
+async function _seedMidway(ses) {
+  const auth = require('../scrapers/auth');
+  try { await auth.injectCookies(ses); } catch (e) { logger.warn('[session] Midway cookie seed failed: ' + e.message); }
+  try {
+    const r = await auth.injectAeaFromPostureToken(ses);
+    if (!r || !r.ok) logger.warn('[session] fresh AEA not injected: ' + ((r && r.reason) || 'unknown'));
+  } catch (e) { logger.warn('[session] fresh AEA inject failed: ' + e.message); }
 }
 
 // Ensure a warm, authenticated Asana window exists. Re-seeds Midway cookies
@@ -120,7 +152,7 @@ async function _ensureWindow() {
 
   if (_win && !_win.isDestroyed()) {
     // Re-seed cookies (cheap) so a long-lived warm window stays authed.
-    try { await injectCookies(_win.webContents.session); } catch (_) {}
+    await _seedMidway(_win.webContents.session);
     _scheduleTeardown();
     return _win;
   }
@@ -132,7 +164,7 @@ async function _ensureWindow() {
   _win = win;
   _attachBearerCapture(win);
 
-  await injectCookies(win.webContents.session);
+  await _seedMidway(win.webContents.session);
   win.loadURL(ASANA_HOME);
   await _waitQuiet(win, NAV_TOTAL_MS, NAV_QUIET_MS);
 
@@ -183,18 +215,30 @@ function _waitForAsanaAuthed(win, totalMs) {
 }
 
 // In-window fetch against Asana. Runs from the AUTHENTICATED Asana page context
-// so it inherits the SPA's session cookies; also replays the captured
-// x-asana-ticket + x-requested-with that the web app uses on its API calls.
+// so it inherits the SPA's session cookies; replays the captured x-asana-ticket
+// + x-requested-with; and — for WRITE methods — reads the `xsrf_token` cookie
+// from the page and sends it as the CSRF header. CONFIRMED live: reads (GET)
+// authorize with cookies+ticket, but writes (POST/PUT/DELETE) 401 WITHOUT the
+// XSRF token; Asana stores it in an `xsrf_token` cookie (48 chars).
 async function _fetchInWindow(win, url, method, body) {
+  const m = (method || 'GET').toUpperCase();
+  const isWrite = m === 'POST' || m === 'PUT' || m === 'DELETE' || m === 'PATCH';
   const headers = { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' };
   if (body != null) headers['Content-Type'] = 'application/json';
   if (_authHeader) headers['Authorization'] = _authHeader;
   if (_asanaTicket) headers['X-Asana-Ticket'] = _asanaTicket;
   const expr = `(async () => {
     try {
+      const headers = ${JSON.stringify(headers)};
+      // For writes, attach the CSRF token from the xsrf_token cookie (read in
+      // the page so it's always current). Asana expects it as X-Asana-XSRF-Token.
+      if (${isWrite ? 'true' : 'false'}) {
+        var mm = (document.cookie.match(/(?:^|;\\s*)xsrf_token=([^;]+)/) || [])[1];
+        if (mm) { var tok = decodeURIComponent(mm); headers['X-Asana-XSRF-Token'] = tok; headers['X-XSRF-Token'] = tok; }
+      }
       const res = await fetch(${JSON.stringify(url)}, {
-        method: ${JSON.stringify(method || 'GET')},
-        headers: ${JSON.stringify(headers)},
+        method: ${JSON.stringify(m)},
+        headers: headers,
         credentials: 'include',
         ${body != null ? `body: ${JSON.stringify(JSON.stringify({ data: body }))},` : ''}
       });
@@ -238,6 +282,53 @@ async function checkAuth() {
   }
 }
 
+// Upload a file to a task over the Midway session. The file is passed as base64
+// into the authenticated page, reconstructed to a Blob, and POSTed as multipart
+// via the page's own fetch (so it carries the Asana session) with the ticket.
+// file: { base64, filename, contentType }
+async function uploadToTask(taskGid, file) {
+  return _withLock(async () => {
+    const win = await _ensureWindow();
+    const url = ASANA_BASE + '/api/1.0/attachments';
+    const headers = { 'X-Requested-With': 'XMLHttpRequest' };
+    if (_asanaTicket) headers['X-Asana-Ticket'] = _asanaTicket;
+    // Build the request IN the page: decode base64 -> Blob -> FormData. Do NOT
+    // set Content-Type (the browser sets the multipart boundary automatically).
+    const expr = `(async () => {
+      try {
+        const headers = ${JSON.stringify(headers)};
+        var mm = (document.cookie.match(/(?:^|;\\s*)xsrf_token=([^;]+)/) || [])[1];
+        if (mm) { var tok = decodeURIComponent(mm); headers['X-Asana-XSRF-Token'] = tok; headers['X-XSRF-Token'] = tok; }
+        const b64 = ${JSON.stringify(file.base64)};
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const blob = new Blob([bytes], { type: ${JSON.stringify(file.contentType || 'application/octet-stream')} });
+        const fd = new FormData();
+        fd.append('parent', ${JSON.stringify(String(taskGid))});
+        fd.append('file', blob, ${JSON.stringify(file.filename || 'file')});
+        const res = await fetch(${JSON.stringify(url)}, {
+          method: 'POST',
+          headers: headers,
+          credentials: 'include',
+          body: fd,
+        });
+        const txt = await res.text();
+        let json = null; try { json = JSON.parse(txt); } catch(_) {}
+        return { ok: res.ok, status: res.status, json, text: json ? null : txt.slice(0, 500) };
+      } catch (e) { return { ok: false, status: 0, error: String(e && e.message || e) }; }
+    })()`;
+    const r = await win.webContents.executeJavaScript(expr);
+    if (!r || !r.ok) {
+      const msg = (r && r.json && r.json.errors && r.json.errors.map((e) => e.message).join(', '))
+        || (r && (r.error || r.text)) || ('HTTP ' + (r && r.status));
+      throw new Error('Asana upload ' + (r && r.status) + ': ' + msg);
+    }
+    const j = r.json || {};
+    return j.data !== undefined ? j.data : j;
+  });
+}
+
 // First-time interactive sign-in: Asana's SAML flow shows its own login page
 // (email entry) on a cold partition before handing off to Amazon Midway. Open
 // a VISIBLE window so the user completes that once; the persist:asana partition
@@ -255,7 +346,7 @@ function signIn() {
     win.setMenuBarVisibility(false);
     _win = win;
     _attachBearerCapture(win);
-    try { await injectCookies(win.webContents.session); } catch (_) {}
+    await _seedMidway(win.webContents.session);
     win.loadURL(ASANA_HOME);
     const authed = await _waitForAsanaAuthed(win, 3 * 60 * 1000);   // 3 min for the user
     if (!authed) {
@@ -277,4 +368,33 @@ function signIn() {
   });
 }
 
-module.exports = { asanaApi, checkAuth, signIn, dispose };
+// WRITE-header discovery: open a VISIBLE Asana window on My Tasks and idle so
+// the user can perform ONE write (e.g. check a task off, add a comment). The
+// CDP capture (ASANA_DISCOVER_WRITE=1) records the exact headers the SPA sends
+// on that write -> asana-write.json. Only for debugging the 401-on-write issue.
+async function discoverWrites() {
+  return _withLock(async () => {
+    const { BrowserWindow } = require('electron');
+    const { injectCookies } = require('../scrapers/auth');
+    dispose();
+    const win = new BrowserWindow({
+      show: true, width: 1200, height: 860, title: 'Asana — do ONE action (check a task / add a comment)',
+      webPreferences: { nodeIntegration: false, contextIsolation: true, partition: PARTITION },
+    });
+    win.setMenuBarVisibility(false);
+    _win = win;
+    _attachBearerCapture(win);
+    await _seedMidway(win.webContents.session);
+    win.loadURL('https://app.asana.com/0/my-tasks');
+    const authed = await _waitForAsanaAuthed(win, 90000);
+    logger.info('[session] discoverWrites: authed=' + authed + ' — PERFORM ONE WRITE in the window now (check a task / add a comment)');
+    if (_warmTimer) { clearTimeout(_warmTimer); _warmTimer = null; }
+    await sleep(70000);   // give the user time to do one write action
+    logger.info('[session] discoverWrites: capture window complete — see asana-write.json');
+    try { win.hide(); } catch (_) {}
+    _scheduleTeardown();
+    return { ok: true };
+  });
+}
+
+module.exports = { asanaApi, checkAuth, signIn, uploadToTask, discoverWrites, dispose };
