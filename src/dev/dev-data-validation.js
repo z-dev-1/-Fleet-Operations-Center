@@ -390,9 +390,11 @@ async function liveDtna(ref, cachedEntry, d, now) {
   const out = { state: dtnaState(d), entry: null, errors: [] };
   if (out.state !== 'WARM') return out;
   try {
-    const rec = await withTimeout(d.dtnaClient.getCaseRecord(ref.caseId), READ_TIMEOUT_MS, 'dtna getCaseRecord');
+    // silent:true: a rejected context may only trigger the silent forced refresh (no credential
+    // auto-fill, respects the app's sign-in guard and cooldown). Plan §7.
+    const rec = await withTimeout(d.dtnaClient.getCaseRecord(ref.caseId, { silent: true }), READ_TIMEOUT_MS, 'dtna getCaseRecord');
     if (!rec || !rec.ok) { out.errors.push({ step: 'dtna getCaseRecord', code: (rec && rec.code) || 'DTNA_ERROR', message: 'not ok' }); return out; }
-    const com = await withTimeout(d.dtnaClient.getComments(ref.caseId), READ_TIMEOUT_MS, 'dtna getComments');
+    const com = await withTimeout(d.dtnaClient.getComments(ref.caseId, { silent: true }), READ_TIMEOUT_MS, 'dtna getComments');
     if (!com || !com.ok) { out.errors.push({ step: 'dtna getComments', code: (com && com.code) || 'DTNA_ERROR', message: 'not ok' }); return out; }
     const c = _isObj(cachedEntry) ? cachedEntry : {};
     const ro = c.repairOrderId ? { Id: c.repairOrderId, Name: c.repairOrderNo || '' } : null;

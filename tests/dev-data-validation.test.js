@@ -188,6 +188,24 @@ describe('run() with fakes', () => {
     expect(calls).toEqual([]);
   });
 
+  it('warm DTNA: getCaseRecord and getComments are called with silent:true', async () => {
+    const { deps, calls } = fixture();
+    const seen = [];
+    deps.dtnaSession.canAutoSync = () => true;
+    deps.dtnaCapture = { current: () => ({ ok: true }), ageMs: () => 60e3 };
+    deps.dtnaClient = Object.assign(forbidden(calls, ['pullCase', 'bulkPull', 'syncAttachments', 'listCaseIds', 'getComment']), {
+      getCaseRecord: async (id, opts) => { seen.push(['getCaseRecord', id, opts]); return { ok: true, value: { Id: id } }; },
+      getComments: async (id, opts) => { seen.push(['getComments', id, opts]); return { ok: true, value: [] }; },
+      normalizeCase: (rec, ro, com, o) => ({ caseId: o.caseId, caseNumber: '' }),
+    });
+    const r = await P.liveDtna({ kind: 'dtna', caseId: 'C1' }, { caseNumber: 'N1' }, deps, NOW);
+    expect(r.state).toBe('WARM');
+    expect(r.errors).toEqual([]);
+    expect(r.entry).toEqual({ caseId: 'C1', caseNumber: 'N1' });
+    expect(seen).toEqual([['getCaseRecord', 'C1', { silent: true }], ['getComments', 'C1', { silent: true }]]);
+    expect(calls).toEqual([]);
+  });
+
   it('a hung read is cut by the read timeout and recorded inline', async () => {
     const { deps } = fixture();
     deps.aap.getServiceIfWarm = () => new Promise(() => {});
