@@ -203,11 +203,24 @@ function statusOf(x) {
   const days = Math.max(0, Math.floor(((ep.closedAt || now) - ep.openedAt) / DAY));
   const observed = ep.openedBasis === 'observed';
   const completion = vis.filter((e) => e.kind === 'repair_complete').sort((a, b) => a.at - b.at)[0] || null;
+  // F4 (320170): a repair_complete owns the header only while it is the latest
+  // lifecycle signal. A later non-ready offsite stage (row or stage_changed),
+  // dealer arrival or estimate submission means a NEW estimate opened in this
+  // episode, so the header falls through to the current offsite stage.
+  const lastDone = vis.filter((e) => e.kind === 'repair_complete').sort((a, b) => b.at - a.at)[0] || null;
+  const _notReady = (st) => !!_s(st).trim() && _s(st).trim().toLowerCase() !== 'ready';
+  const _later = [];
+  if (_notReady(row.offsiteStage)) _later.push(_ms(row.offsiteStageSince));
+  for (const e of vis) {
+    if ((e.kind === 'stage_changed' && _notReady(e.slots && e.slots.stage)) || e.kind === 'arrived_dealer' || e.kind === 'estimate_submitted') _later.push(e.at);
+  }
+  const supersededAt = _later.filter((t) => Number.isFinite(t)).reduce((m, t) => (m == null || t > m ? t : m), null);
+  const stageCompletion = completion && !(supersededAt != null && lastDone && supersededAt > lastDone.at) ? completion : null;
   const leftYard = CE.leftYardEvidence(row, col.notes);
   let stage;
   let stageSince = null;
-  if (col.towPending.pending && !leftYard && !completion) stage = 'Awaiting tow / at yard';
-  else if (completion) { stage = 'Repair complete'; stageSince = completion.at; } else if (row.offsiteStage) {
+  if (col.towPending.pending && !leftYard && !stageCompletion) stage = 'Awaiting tow / at yard';
+  else if (stageCompletion) { stage = 'Repair complete'; stageSince = stageCompletion.at; } else if (row.offsiteStage) {
     stage = T.stageLabel(row.offsiteStage, row.offsiteStageDetail);
     stageSince = _ms(row.offsiteStageSince);
   } else if (canon && canon.phase) stage = _s(canon.phase).replace(/_/g, ' ');
@@ -243,7 +256,7 @@ function statusOf(x) {
     + (open.length > 3 ? ' +' + (open.length - 3) + ' more' : '') : 'nothing open');
   const lastText = lastOurs ? 'Last by us: ' + lastOurs.headline + ' ' + T.md(lastOurs.at) + (lastOurs.channel ? ' (' + lastOurs.channel + ')' : '') : '';
   const towEv = vis.filter((e) => e.kind === 'tow_requested' || e.kind === 'tow_in_progress').sort((a, b) => a.at - b.at)[0];
-  const s1 = 'Repair stage: ' + stage + '.' + (col.towPending.pending && !leftYard && !completion ? ' Awaiting tow to dealer' + (towEv ? ' since ' + T.md(towEv.at) : '') + '.' : '');
+  const s1 = 'Repair stage: ' + stage + '.' + (col.towPending.pending && !leftYard && !stageCompletion ? ' Awaiting tow to dealer' + (towEv ? ' since ' + T.md(towEv.at) : '') + '.' : '');
   const s2 = etr ? 'ETR ' + T.md(etr) + (etrMissed ? ' missed' + (next === 'get a revised ETR' ? '; no revised date' : '') : '') + '.' : 'ETR Unknown.';
   const theirs = vis.filter((e) => e.actorSide === 'theirs').sort((a, b) => a.at - b.at);
   const lt = theirs[theirs.length - 1];
