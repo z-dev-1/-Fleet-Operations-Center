@@ -35,7 +35,7 @@ const { isSetupComplete } = require('../../setup/state');
 const { buildWRUrls } = require('./wr_capture');
 
 const ROOT_DIR = path.join(__dirname, '..', '..');
-const { OFFSITE_FIELDS, offsiteUrlOf, clearOffsite } = require('../utils/offsite-owner');
+const { OFFSITE_FIELDS, offsiteUrlOf, clearOffsite, alignEstimateRef } = require('../utils/offsite-owner');
 
 // auth.propagation (default OFF, F2): the six auth toasts below advise
 // "mwinit --refresh-aea" / "mwinit -f", which is the wrong remedy during a
@@ -1193,14 +1193,17 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
                   if (blankV(row[k]) && !blankV(p[k])) row[k] = p[k];
                 }
                 if (p._offsiteWrId && blank(row._offsiteWrId)) row._offsiteWrId = p._offsiteWrId;
+                // F3: a carried row with split state (link on estimate B,
+                // asistSrUrl still on older A) follows the link.
+                alignEstimateRef(row);
                 // Extra open WOs (secondary / planned WR cards in the unit panel).
                 // The bulk build attaches them from the same lists as the U/P
                 // counts, so its result wins (a closed WO drops off). Carry the
                 // previous ones only where the bulk build could not see them:
                 // planned WOs when its PLANNED pass failed, unplanned ones when
                 // it counted no open unplanned WO for this unit (per-unit
-                // fallback primary). Planned WOs hydration tagged _outsideBulk
-                // are always carried: the bulk filters can't return them.
+                // fallback primary). WOs hydration tagged _outsideBulk (planned
+                // or unplanned) are always carried: the bulk can't return them.
                 const _kept = _wrMapper.keepPrevSecondaryWRs(row, p, {
                   planned: _plannedPassFailed,
                   unplanned: !(Number(row.openUnplanned) > 0),
@@ -1222,6 +1225,13 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
                   const pw = row._plannedWRData;
                   if (pw && blank(pw.fullConversation) && prevConv.has(pw.workRequestId)) pw.fullConversation = prevConv.get(pw.workRequestId);
                 }
+              } else if (row.workRequestId) {
+                // The bulk picked a different primary WR: carry only the open
+                // WOs hydration tagged _outsideBulk (planned or unplanned) — the
+                // bulk can't return them; the next hydration re-decides them.
+                const _kx = _wrMapper.keepPrevSecondaryWRs(row, p, { outsideBulk: true });
+                row._secondaryWRs = _kx.secondary;
+                row._plannedWRData = _kx.planned;
               }
             }
           }
@@ -1440,10 +1450,11 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
               if (fr && Array.isArray(fr._secondaryWRs)) {
                 // refreshUnit's PLANNED search failed or timed out: keep the
                 // planned WO the bulk build attached to this row.
-                // Planned WOs the bulk filters can't return get tagged so the
-                // next rebuild's carry-forward keeps them.
+                // Planned AND unplanned WOs the bulk row lacks get tagged so the
+                // next rebuild's carry-forward keeps them (F2: an extra open
+                // unplanned WR was dropped whenever the bulk counted >=1).
                 const _m = require('../scrapers/aap_api_mapper');
-                const kept = _m.markOutsideBulkPlanned(_m.keepPrevSecondaryWRs(fr, r, { planned: fr._plannedPassOk === false }), r);
+                const kept = _m.markOutsideBulkPlanned(_m.keepPrevSecondaryWRs(fr, r, { planned: fr._plannedPassOk === false }), r, { unplanned: true });
                 r._secondaryWRs = kept.secondary;
                 r._plannedWRData = kept.planned;
               }
@@ -1479,6 +1490,10 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
                       if (fr[k] != null && fr[k] !== '' && fr[k] !== '--') r[k] = fr[k];
                     }
                     r._offsiteWrId = fr.workRequestId;
+                    // F3: the comments name the current (newest) estimate; an
+                    // asistSrUrl still on an older estimate follows it (and its
+                    // notes go stale) so the dealer reply ref matches the link.
+                    alignEstimateRef(r);
                   } else if (rowUrl) {
                     // Current WR's comments don't name the row's offsite. Keep it
                     // only if something ties it to THIS WR; otherwise it's left over

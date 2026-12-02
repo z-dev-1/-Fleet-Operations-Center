@@ -1453,7 +1453,7 @@ async function buildFleetDataset(opts = {}) {
 // CONFIRMED (2026-10-16): searching a unit with the default filter can return 0
 // WOs even when it has open ones (its program/status isn't in the default set),
 // which is why some units got no serviceUrl. Here we query by equipmentId with
-// the status filter and the narrowing filters CLEARED, see every WO, and pick
+// the status filter CLEARED (UNPLANNED, then PLANNED), see every WO, and pick
 // the open one (newest tiebreak). Returns the WO object or null.
 async function findOpenWO(unitNumber) {
   const u = String(unitNumber || '').trim().toUpperCase();
@@ -1478,27 +1478,17 @@ async function findOpenWO(unitNumber) {
   let hit = pickOpen((res && res.serviceAggregates) || []);
   if (hit) return hit;
 
-  // ATTEMPT 2 — widened: the default body also constrains category ('UNPLANNED'),
-  // lifecycleStates (['UNAVAILABLE']), assetPrograms (['DSP-MMBT','vupAfp']) and
-  // fleetIds. A unit whose OPEN WO falls outside ANY of those (e.g. a PLANNED
-  // DAMAGE work request, or a program/fleet not in the default set) is dropped
-  // by attempt 1 even though it has an open WO. CONFIRMED cases: 922483, B13014,
-  // 321186 — all Status=Scheduled, Sub=Created, WRSource=DAMAGE. Setting these
-  // dimensions to null (NOT [] — an empty array over-constrained the body and
-  // returned nothing) means "no filter on this dimension", so the unit's open WO
-  // is seen regardless of its category/program/lifecycle/fleet.
-  res = await searchServices({
-    equipmentIds: [u],
-    statuses: [],
-    category: null,
-    lifecycleStates: null,
-    assetPrograms: null,
-    fleetIds: null,
-    page: 1,
-  });
+  // ATTEMPT 2 — the PLANNED pass. Attempt 1 is pinned to the default category
+  // ('UNPLANNED'), so a unit whose only OPEN WO is PLANNED (e.g. a DAMAGE work
+  // request — 922483, B13014, 321186, B62020: Status=Scheduled, Sub=Created) is
+  // dropped by attempt 1. `category` and `fleetIds` are NON-NULLABLE: AAP
+  // answers HTTP 400 to category:null, fleetIds:null or a missing fleetIds
+  // (livecheck v2 tiers 2-4), so we never send null. The fleet/program/
+  // lifecycle defaults stay (the caller's keys merge over DEFAULT_SEARCH_REQUEST).
+  res = await searchServices({ equipmentIds: [u], statuses: [], category: 'PLANNED', page: 1 });
   hit = pickOpen((res && res.serviceAggregates) || []);
   if (hit) {
-    logger.info('findOpenWO: ' + u + ' resolved via widened query (outside default category/program/lifecycle/fleet)');
+    logger.info('findOpenWO: ' + u + ' resolved via PLANNED pass (outside the default UNPLANNED category)');
   }
   return hit;
 }
@@ -1527,39 +1517,29 @@ async function refreshUnit(unitNumber) {
     const r1 = await searchServices({ equipmentIds: [u], statuses: [], page: 1 });
     unplannedWOs = (r1 && r1.serviceAggregates) || [];
     allWOs = unplannedWOs;
-    // If the restrictive body hid them, widen (same two-tier logic as findOpenWO).
-    if (!allWOs.length) {
-      const r2 = await searchServices({
-        equipmentIds: [u], statuses: [], category: null,
-        lifecycleStates: null, assetPrograms: null, fleetIds: null, page: 1,
-      });
-      allWOs = (r2 && r2.serviceAggregates) || [];
-      plannedPassOk = true; // category:null covers PLANNED too
-    } else {
-      // Attempt 1 is pinned to category UNPLANNED, so a unit with an open
-      // unplanned WO never saw its open PLANNED one. One bounded PLANNED pass
-      // (filters nulled: planned DAMAGE WRs fall outside them); on failure the
-      // unit keeps the unplanned-only result.
-      let plannedWOs = [];
-      try {
-        const rp = await _withTimeout(searchServices({
-          equipmentIds: [u], statuses: [], category: 'PLANNED',
-          lifecycleStates: null, assetPrograms: null, fleetIds: null, page: 1,
-        }), 8000);
-        plannedWOs = (rp && rp.serviceAggregates) || [];
-        plannedPassOk = true;
-      } catch (_) { plannedWOs = []; }
-      const seenIds = new Set(unplannedWOs.map(_wid).filter(Boolean));
-      const extra = [];
-      for (const w of plannedWOs) {
-        const id = _wid(w);
-        if (!id || seenIds.has(id)) continue;
-        seenIds.add(id);
-        plannedIds.add(id);
-        extra.push(w);
-      }
-      allWOs = unplannedWOs.concat(extra);
+    // Attempt 1 is pinned to category UNPLANNED, so it never sees the unit's
+    // PLANNED WOs (and a unit whose only open WO is PLANNED gets nothing). One
+    // bounded PLANNED pass, always. `category`/`fleetIds` are non-nullable
+    // (AAP 400s on null — livecheck v2), so the fleet/program/lifecycle
+    // defaults stay. On failure the unit keeps the unplanned-only result.
+    let plannedWOs = [];
+    try {
+      const rp = await _withTimeout(searchServices({
+        equipmentIds: [u], statuses: [], category: 'PLANNED', page: 1,
+      }), 8000);
+      plannedWOs = (rp && rp.serviceAggregates) || [];
+      plannedPassOk = true;
+    } catch (_) { plannedWOs = []; }
+    const seenIds = new Set(unplannedWOs.map(_wid).filter(Boolean));
+    const extra = [];
+    for (const w of plannedWOs) {
+      const id = _wid(w);
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      plannedIds.add(id);
+      extra.push(w);
     }
+    allWOs = unplannedWOs.concat(extra);
   } catch (_) { allWOs = []; unplannedWOs = []; plannedPassOk = false; }
 
   // Classify WOs. The search with statuses:[] returns the unit's ENTIRE WO
@@ -1756,7 +1736,8 @@ async function getWorkOrderDetailViaApi(equipmentId) {
     let r1 = await searchServices({ equipmentIds: [u.toUpperCase()], statuses: [], page: 1 });
     let list = (r1 && r1.serviceAggregates) || [];
     if (!list.length) {
-      const r2 = await searchServices({ equipmentIds: [u.toUpperCase()], statuses: [], category: null, lifecycleStates: null, assetPrograms: null, fleetIds: null, page: 1 });
+      // PLANNED pass (category/fleetIds are non-nullable: AAP 400s on null).
+      const r2 = await searchServices({ equipmentIds: [u.toUpperCase()], statuses: [], category: 'PLANNED', page: 1 });
       list = (r2 && r2.serviceAggregates) || [];
     }
     const ts = (w) => Number(w.modifiedTimestamp || w.actualStartDateTime || w.scheduledDateTime || 0);

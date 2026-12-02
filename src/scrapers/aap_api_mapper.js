@@ -241,6 +241,26 @@ function _pickLocation(wo, assetSummary) {
 // thread). Returns { url, label, source } or null. serviceDetail may be the
 // full aggregate (with workRequest.comments[]) or anything collectAllComments
 // can read.
+// F3 (320170): Decisiv estimate ids increase over time on one portal host, so a
+// later comment that re-mentions an OLDER estimate must not pull the row back
+// to it. Among the estimates on the same host as the last-mentioned one, take
+// the highest numeric id; ties / non-numeric ids keep the last mention.
+function _newestEstimate(urls) {
+  const parse = (u) => {
+    const m = /^https?:\/\/([a-z0-9.\-]+)\/fleet\/estimates\/([A-Za-z0-9_\-]+)/i.exec(u);
+    return m ? { host: m[1].toLowerCase(), id: /^\d{1,15}$/.test(m[2]) ? Number(m[2]) : null } : { host: '', id: null };
+  };
+  let best = urls[urls.length - 1];
+  const last = parse(best);
+  if (last.id == null) return best;
+  let bestId = last.id;
+  for (const u of urls) {
+    const p = parse(u);
+    if (p.host === last.host && p.id != null && p.id > bestId) { best = u; bestId = p.id; }
+  }
+  return best;
+}
+
 function extractOffsiteFromComments(serviceDetail) {
   const comments = collectAllComments(serviceDetail);
   if (!comments.length) return null;
@@ -258,7 +278,7 @@ function extractOffsiteFromComments(serviceDetail) {
   const req = grabAll(/https?:\/\/[a-z0-9.\-]+decisiv\.net\/service_requests\/[A-Za-z0-9_\-]+/gi);
   const dtna = grabAll(/https?:\/\/dtna\.my\.site\.com\/Servicetracker\/s\/case\/[A-Za-z0-9_\-]+/gi);
   // newest-wins: last element of the preferred non-empty list.
-  if (est.length)  return { url: est[est.length - 1],  label: 'Fleet Estimate', source: 'estimate' };
+  if (est.length)  return { url: _newestEstimate(est), label: 'Fleet Estimate', source: 'estimate' };
   if (req.length)  return { url: req[req.length - 1],  label: 'Service Request', source: 'service_request' };
   if (dtna.length) return { url: dtna[dtna.length - 1], label: 'DTNA Case', source: 'dtna' };
   return null;
@@ -647,6 +667,9 @@ function toSecondaryWR(wo, serviceDetail, opts) {
 // keep.outsideBulk: also carry prev's planned entries tagged _outsideBulk
 // (see markOutsideBulkPlanned), even when keep.planned is false.
 // An entry already in `fresh` (or its primary) is never added twice.
+// keep.outsideBulk also carries prev's UNPLANNED entries tagged _outsideBulk
+// (hydration found them; markOutsideBulkPlanned(..., { unplanned: true })),
+// even when keep.unplanned is false.
 // Returns { secondary, planned }; inputs are not modified.
 function keepPrevSecondaryWRs(fresh, prev, keep) {
   const f = fresh || {};
@@ -659,7 +682,7 @@ function keepPrevSecondaryWRs(fresh, prev, keep) {
   const add = [];
   for (const s of (Array.isArray(p._secondaryWRs) ? p._secondaryWRs : [])) {
     if (!s || !s.workRequestId || have.has(s.workRequestId)) continue;
-    if (!(s._wrType === 'planned' ? keepPlanned(s) : k.unplanned)) continue;
+    if (!(s._wrType === 'planned' ? keepPlanned(s) : (k.unplanned || (k.outsideBulk && s._outsideBulk)))) continue;
     have.add(s.workRequestId);
     add.push(s);
   }
@@ -675,7 +698,12 @@ function keepPrevSecondaryWRs(fresh, prev, keep) {
 // carry-forward keeps them. The next hydration replaces them with its own
 // result, so a closed one drops off there. Returns { secondary, planned }
 // with tagged copies; inputs are not modified.
-function markOutsideBulkPlanned(kept, bulkRow) {
+// opts.unplanned: also tag UNPLANNED secondaries the bulk row lacks (the bulk
+// keeps only one open unplanned WR per unit as primary + counted siblings, so
+// a rebuild that counted >=1 open unplanned WR would drop the extra ones
+// hydration found). Without opts, only planned entries are tagged.
+function markOutsideBulkPlanned(kept, bulkRow, opts) {
+  const o = opts || {};
   const b = bulkRow || {};
   const bulkIds = new Set((Array.isArray(b._secondaryWRs) ? b._secondaryWRs : [])
     .concat(b._plannedWRData ? [b._plannedWRData] : [])
@@ -683,7 +711,8 @@ function markOutsideBulkPlanned(kept, bulkRow) {
     .map((s) => s.workRequestId));
   const tagged = new Map();
   const tag = (s) => {
-    if (!s || s._wrType !== 'planned' || !s.workRequestId || bulkIds.has(s.workRequestId) || s._outsideBulk) return s;
+    if (!s || !(s._wrType === 'planned' || o.unplanned === true)) return s;
+    if (!s.workRequestId || bulkIds.has(s.workRequestId) || s._outsideBulk) return s;
     if (!tagged.has(s.workRequestId)) tagged.set(s.workRequestId, Object.assign({}, s, { _outsideBulk: true }));
     return tagged.get(s.workRequestId);
   };

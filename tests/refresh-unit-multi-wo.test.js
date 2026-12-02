@@ -3,7 +3,8 @@
 // order. Attempt 1 is pinned to category UNPLANNED, so the open PLANNED WO of a
 // 122269/322283/B62281-shaped unit (1 unplanned + 1 planned) needs its own
 // PLANNED pass. The fake AAP page routes /serviceaggregates/search by
-// body.category (UNPLANNED / PLANNED / null = both) from MULTI.byUnit.
+// body.category (UNPLANNED / PLANNED) from MULTI.byUnit; like live AAP it
+// answers 400 to category:null (non-nullable).
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createRequire } from 'module';
 import fs from 'fs';
@@ -16,6 +17,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'refresh-unit-multi-wo-'));
 require('../src/config/paths').setDataDir(tmpDir);
 const aap = require('../src/scrapers/aap_api');
 const { mkRoutedPage, mkProvider } = require('./helpers/fake-aap-page.cjs');
+const { DEFAULT_SEARCH_REQUEST } = require('../src/scrapers/aap_longdwell');
 
 const ok = (json) => ({ ok: true, status: 200, json });
 const fail = (status = 500) => ({ ok: false, status, json: { message: 'boom' } });
@@ -29,7 +31,7 @@ function mkRouter(spec) {
     if (isSearch(r)) {
       const u = units[r.body.equipmentIds[0]] || { unplanned: [], planned: [] };
       if (r.body.category === 'PLANNED') return spec.planned ? spec.planned(r) : ok({ serviceAggregates: u.planned });
-      if (r.body.category === null) return ok({ serviceAggregates: u.unplanned.concat(u.planned) });
+      if (r.body.category == null) return fail(400);
       return ok({ serviceAggregates: u.unplanned });
     }
     if (r.method === 'GET' && /\/history$/.test(r.path)) return ok({ serviceChangeLogs: [] });
@@ -71,7 +73,7 @@ describe('refreshUnit multi open WOs', () => {
     expect(row._plannedWRData.workRequestId).toBe('svc-m1-p');
     const planned = page.requests.filter((r) => isSearch(r) && r.body.category === 'PLANNED');
     expect(planned).toHaveLength(1);
-    expect(planned[0].body).toMatchObject({ equipmentIds: ['M1001'], statuses: [], category: 'PLANNED', fleetIds: null, assetPrograms: null, lifecycleStates: null });
+    expect(planned[0].body).toMatchObject({ equipmentIds: ['M1001'], statuses: [], category: 'PLANNED', fleetIds: DEFAULT_SEARCH_REQUEST.fleetIds, lifecycleStates: ['UNAVAILABLE'] });
   });
   it('single open WO: no secondary, no planned card, the completed WO is absent', async () => {
     useRouter();

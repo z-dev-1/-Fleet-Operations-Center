@@ -20,6 +20,8 @@
  * and sends NOTHING; normal transitions resume from the next run.
  */
 
+const OO = require('../utils/offsite-owner');
+
 const GAP_MS = 6 * 3600 * 1000;
 
 // Fields deep-scan updates on its in-memory rows (offsite enrich + case stage).
@@ -95,13 +97,19 @@ function overlayDeepScanFields(liveRows, scannedRows) {
         if (typeof s[k] === 'string' && s[k] && s[k] !== r[k]) { r[k] = s[k]; touched = true; }
       }
     }
+    // F3 (320170): same WR but the two copies name DIFFERENT Decisiv estimates
+    // (hydration adopted a newer estimate from the WR comments). The other
+    // copy's notes / stage describe the old estimate: never copy them over.
+    const _eS = OO.decisivEstimateIdOf(s.offsiteShopEventUrl || s.savedOffsiteUrl);
+    const _eR = OO.decisivEstimateIdOf(r.offsiteShopEventUrl || r.savedOffsiteUrl);
+    const _otherEstimate = !!(_eS && _eR && _eS !== _eR);
     // Notes: newer asistScrapedAt wins.
-    if (_t(s.asistScrapedAt) > _t(r.asistScrapedAt)) {
+    if (!_otherEstimate && _t(s.asistScrapedAt) > _t(r.asistScrapedAt)) {
       for (const k of NOTE_FIELDS) if (s[k] != null && s[k] !== r[k]) { r[k] = s[k]; touched = true; }
     }
     // Stage trio (incl. an API "no status" answer = empty stage): newer
     // _stageReadAt wins, copied together so stage/detail/since never mix.
-    if (_t(s._stageReadAt) > _t(r._stageReadAt)) {
+    if (!_otherEstimate && _t(s._stageReadAt) > _t(r._stageReadAt)) {
       for (const k of STAGE_FIELDS) {
         if (k === 'offsiteStageHistory') {   // arrays: only a scanned array, compared by value
           if (Array.isArray(s[k]) && JSON.stringify(s[k]) !== JSON.stringify(r[k])) { r[k] = s[k]; touched = true; }
