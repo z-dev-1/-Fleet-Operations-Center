@@ -21,6 +21,7 @@ const CE = require('./completion-evidence');
 const WK = require('./wr-kind');
 const TOW = require('./tow');
 const ARR = require('./arrival');
+const OOS = require('./out-of-scope');
 
 const DAY = T.DAY;
 const HOUR = T.HOUR;
@@ -32,7 +33,7 @@ const GATES = Object.freeze({
   FAR_ETR_QUIET: 'FAR_ETR_QUIET', COMMITMENT_PENDING: 'COMMITMENT_PENDING', DUPLICATE_PENDING: 'DUPLICATE_PENDING',
   DISMISSED: 'DISMISSED', ANSWERED: 'ANSWERED', OUR_NOTE_COOLDOWN: 'OUR_NOTE_COOLDOWN', NOTHING_DUE: 'NOTHING_DUE',
   NO_NEW_OFFSITE_FACTS: 'NO_NEW_OFFSITE_FACTS', RELAY_CURRENT: 'RELAY_CURRENT', AWAITING_TOW: 'AWAITING_TOW',
-  TOW_WO: 'TOW_WO',
+  TOW_WO: 'TOW_WO', OUT_OF_SCOPE_1P: 'OUT_OF_SCOPE_1P',
 });
 const INTERNAL_FACT_KEYS = Object.freeze([
   'serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName', 'destinationCity', 'destinationState',
@@ -403,6 +404,40 @@ function towCheckItems(t) {
   }];
 }
 
+/** The AAP WR link of a WR id, built from the row's own serviceUrl (…/service/<primary id>); null when there is none. */
+function _serviceUrlOf(row, wrId) {
+  const u = _first(row.serviceUrl);
+  if (!u) return null;
+  if (_s(row.workRequestId).trim() === wrId) return u;
+  return /\/service\/[^/?#\s]+$/.test(u) ? u.replace(/[^/?#\s]+$/, encodeURIComponent(wrId)) : null;
+}
+/**
+ * mcsBuddyItems({ row, oos, now, internal, stampFp }) -> [mcsBuddyEscalation item] (autopilot defects item 9). An
+ * internal card that the user sends to the MCS Buddy (template MCS_OUT_OF_SCOPE, Slack text, never a vendor post).
+ * Fingerprint journeyKey|oos|<wrId>: at most one per 1P WR.
+ */
+function mcsBuddyItems(t) {
+  const { row, oos } = t;
+  const ownDtna = _ownedDtnaCaseNumber(row);
+  const facts = {
+    unit: _first(row.equipmentId), vendor: oos.vendor || null, wrId: oos.wrId, signals: oos.signals.slice(), quote: oos.quote || null,
+    outOfScopeAt: oos.at, ro: oos.wrId === _s(row.workRequestId).trim() ? _first(row.vendorWorkOrderId) : null,
+    serviceUrl: _serviceUrlOf(row, oos.wrId), refUrl: _ownedDecisivUrl(row),
+    dtnaCaseNo: ownDtna && /^\d{1,12}$/.test(ownDtna) ? ownDtna : null, domicile: _first(row.domicileSite),
+  };
+  const dd = downtimeDaysOf(row, t.now);
+  if (dd != null) facts.downtimeDays = dd;
+  const why = ['1P out of scope: ' + oos.signals.join(', ')];
+  if (!oos.open) why.push('1P WR closed; no dealer work request in the journey yet');
+  const spec = {
+    action: 'mcsBuddyEscalation', template: 'MCS_OUT_OF_SCOPE', asks: [], confirmAsks: [], facts, internal: t.internal,
+    ref: { refMode: 'internal', wrId: oos.wrId, vendor: oos.vendor || null }, repeat: null, commitment: null,
+    escalate: false, escalateReason: null, why,
+  };
+  t.stampFp(spec, (k) => L.sha1(k + '|oos|' + oos.wrId));
+  return [spec];
+}
+
 /** evaluate(input) -> Evaluation (§B5). */
 function evaluate(input) {
   const x = _isObj(input) ? input : {};
@@ -444,9 +479,15 @@ function evaluate(input) {
   };
   // Item 6: the tow clock item rides along on every outcome (an open tow WR primary or secondary).
   const towItems = towCheckItems({ row, now, cfg, episodeKey, internal: internalFactsOf(row, pred) });
+  // Item 9: the MCS Buddy item rides along like the tow clock item (set after G0).
+  let oosItems = [];
   const done = (o) => {
     Object.assign(base, o);
     if (towItems.length && !base.items.some((it) => it.action === 'towCheck')) base.items = base.items.concat(towItems);
+    if (oosItems.length && !base.items.some((it) => it.action === 'mcsBuddyEscalation')) {
+      base.items = base.items.concat(oosItems);
+      if (base.decision === 'none') base.decision = 'stage';
+    }
     return base;
   };
 
@@ -454,6 +495,21 @@ function evaluate(input) {
   const towPick = TOW.towWrOf(row);
   if (towPick && towPick.primary && !TOW.hasOpenRepair(row)) {
     return done({ decision: 'watch', gate: GATES.TOW_WO, watch: { reason: GATES.TOW_WO }, items: [] });
+  }
+
+  // Item 9 (after G0, before G1 / G3b): a 1P WR reported out of scope. With no dealer WR in the journey yet, an MCS
+  // Buddy item is staged. With a dealer successor (the referral already happened, user decision 9.2) nothing is
+  // staged; the finding is timeline context only. Either way, when the row's primary WR is that 1P vendor's WR, no
+  // vendor ETR / status ask goes to it (gate OUT_OF_SCOPE_1P).
+  const oos = OOS.outOfScopeOf({ row, relayMsgs: L.relayMessages(row, { now, episode: episodeOf(row) }), journey: _isObj(row.journey) ? row.journey : null });
+  if (oos.hit) {
+    if (!oos.dealerSuccessor) oosItems = mcsBuddyItems({ row, oos, now, internal: internalFactsOf(row, pred), stampFp });
+    if (oos.suppress) {
+      return done({
+        decision: oosItems.length ? 'stage' : 'watch', gate: GATES.OUT_OF_SCOPE_1P, gateDetail: oos.dealerSuccessor ? 'dealer_successor' : null,
+        watch: oosItems.length ? null : { reason: GATES.OUT_OF_SCOPE_1P }, items: [],
+      });
+    }
   }
 
   // G1

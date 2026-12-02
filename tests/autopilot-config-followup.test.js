@@ -20,6 +20,7 @@ describe('defaults (§B15)', () => {
         dealerQuestion: { mode: 'auto' }, completeFlag: { mode: 'approval' }, proposalText: { mode: 'approval' },
         dtnaUpdateRequest: { mode: 'approval' }, arrivalOffsiteUpdate: { mode: 'shadow' }, arrivalDealerNote: { mode: 'shadow' },
         decisionNeeded: { mode: 'approval' }, towCheck: { mode: 'approval' }, arrivalRequest: { mode: 'approval' },
+        mcsBuddyEscalation: { mode: 'approval' },
       },
       scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, aiDailyMax: 60, preEtrBusinessDays: 1,
       businessDays: true, commitmentGraceHours: 3, aiCommitmentFallback: true, aiCommitmentMinConfidence: 0.7, aiJudgment: true,
@@ -30,7 +31,16 @@ describe('defaults (§B15)', () => {
     });
     expect(cfg.warnings).toEqual([]);
     expect(C.AUTO_LOCKED).toEqual(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest',
-      'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest']);
+      'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+  });
+
+  it('FEAT-6 item 9: mcsBuddyEscalation defaults to approval and auto is locked (stored -> approval + warning; patch -> LOCKED_V2)', () => {
+    expect(C.FU_ACTIONS).toContain('mcsBuddyEscalation');
+    const cfg = resolve({ actions: { mcsBuddyEscalation: { mode: 'auto' } } });
+    expect(cfg.followUp.actions.mcsBuddyEscalation.mode).toBe('approval');
+    expect(cfg.warnings).toEqual(['followup-auto-locked:mcsBuddyEscalation']);
+    expect(C.saveAutopilotPatch({ followUp: { actions: { mcsBuddyEscalation: { mode: 'auto' } } } }, { store: F.settingsStore({}), env: {} }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', key: 'followUp.actions.mcsBuddyEscalation.mode' });
   });
 
   it('FEAT-4 item 7: arrivalRequest defaults to approval and auto is locked; the old arrival keys stay valid', () => {

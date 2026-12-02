@@ -17,6 +17,7 @@ export const autopilotApi = {
   units: _ap('units'),
   deepInvestigate: _ap('deepInvestigate'),
   followups: _ap('followups'),
+  sendMcs: _ap('sendMcs'),
   onChanged: (cb) => (window.autopilot && typeof window.autopilot.onChanged === 'function' ? window.autopilot.onChanged(cb) : () => {}),
 };
 

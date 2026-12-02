@@ -345,6 +345,15 @@ export function codeMessage(code) {
     NOT_FOUND: 'The case was not found.',
     SETTINGS_WRITE_FAILED: 'The settings could not be saved.',
     STORAGE_UNAVAILABLE: 'Local storage is unavailable.',
+    // Item 9: Send to MCS Buddy.
+    NO_MCS_BUDDY: 'No MCS Buddy assigned in Contact Book. Nothing was sent.',
+    MULTIPLE_MCS_BUDDIES: 'Multiple MCS Buddies assigned in Contact Book. Nothing was sent.',
+    SLACK_NOT_AUTHENTICATED: 'Slack is not signed in. Nothing was sent.',
+    NOT_LEADER: 'This app is not the production instance. Nothing was sent.',
+    SHADOW: 'Follow-ups are in shadow mode. Nothing was sent.',
+    NOT_PENDING: 'The item is no longer pending.',
+    SEND_FAILED: 'The Slack DM could not be sent.',
+    NOT_RECORDED: 'The DM was sent, but it could not be recorded.',
   };
   return M[code] || ('Error: ' + String(code || 'unknown'));
 }
@@ -682,6 +691,7 @@ export const GATE_SENTENCES = Object.freeze({
   RELAY_CURRENT: 'Relay already has the latest off-site facts',
   AWAITING_TOW: 'the unit is waiting on the tow to the dealer',
   TOW_WO: 'only a tow work order is open; Autopilot watches the tow',
+  OUT_OF_SCOPE_1P: 'the 1P vendor reported the repair out of scope, so no ETR or status ask goes to it',
   STAGED: 'a Vendor follow-up item is staged below',
 });
 
@@ -703,9 +713,10 @@ export const FU_ACTION_LABELS = Object.freeze({
   decisionNeeded: 'Decision needed (internal)',
   towCheck: 'Tow check',
   arrivalRequest: 'Arrival request (diagnosis ETA)',
+  mcsBuddyEscalation: 'Out of scope (MCS Buddy DM)',
 });
 const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
 // towCheck: an internal card at the nudge; a vendor-visible Relay comment on the tow WR once it escalates (breach).
 function _towBreach(r) { return !!r && r.action === 'towCheck' && _obj(r.ref) && r.ref.refMode === 'relay'; }
 // arrivalRequest (item 7): the channel routeOf picked ('dealer' Decisiv, 'dtna', 'relay', 'proposal'), else null.
@@ -745,7 +756,7 @@ export function followUpItems(list) {
     const ai = r.judge_decision ? 'AI: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') : '';
     return {
       id: _str(r.followup_id), unit: _str(r.unit_id), caseId: _str(r.case_id), action, template: _str(r.template), status,
-      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK|ARRIVAL_DIAG_ETA)$/.test(r.template)
+      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK|ARRIVAL_DIAG_ETA|MCS_OUT_OF_SCOPE)$/.test(r.template)
         ? ' — ' + _str(r.template).replace(/_/g, ' ') : ''),
       why, ai,
       shadow: status === 'shadow',
@@ -757,6 +768,8 @@ export function followUpItems(list) {
         dtna: pending && (action === 'dtnaUpdateRequest' || _arrMode(r) === 'dtna'),
         relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay' || _towBreach(r) || _arrMode(r) === 'relay'),
         dismiss: pending && FU_DISMISSABLE.includes(action),
+        // Item 9: the one Slack DM to the Contact Book MCS Buddy, sent only on this button.
+        mcs: pending && action === 'mcsBuddyEscalation',
       },
       item: r,
     };
@@ -808,7 +821,7 @@ export function followUpModesText(status) {
 
 export const TABS = Object.freeze([['needs', 'Needs You'], ['staged', 'Staged'], ['watching', 'Watching'], ['activity', 'Activity']]);
 export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck', 'arrivalRequest']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
 export const CARD_KINDS = Object.freeze({
   dealerQuestion: { key: 'question', tag: '❓ Dealer asked us' },
   updateRequest: { key: 'update', tag: '📨 Update request' },
@@ -822,6 +835,7 @@ export const CARD_KINDS = Object.freeze({
   decisionNeeded: { key: 'question', tag: '🧭 Decision needed (internal)' },
   towCheck: { key: 'relay', tag: '🚚 Tow check' },
   arrivalRequest: { key: 'update', tag: '📍 Arrival request' },
+  mcsBuddyEscalation: { key: 'question', tag: '🔧 Out of scope → MCS Buddy' },
 });
 export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
 export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
@@ -1077,6 +1091,12 @@ const RULE_WHY = Object.freeze({
   '5b': () => 'The repair looks at risk (parts, ETR slips or a stalled stage).',
   7: (c) => 'No dealer update in ' + (c.staleHours || 24) + ' h and no ETR on file.',
 });
+// src/autopilot/out-of-scope.js SIGNALS -> plain words.
+const OOS_SIGNAL_TEXT = Object.freeze({
+  vendor_out_of_scope: 'the vendor said it cannot finish the repair', afp_dealer_referral: 'AFP Dealer Referral executed',
+  repair_complete_no: 'Repair Complete: No', reactivation_not_eligible: 'Reactivation Not Eligible',
+  is_repair_complete_false: 'the work request closed with the repair not complete',
+});
 /** whySentence(why, cfg) -> one plain "Why this" sentence for a stored why_json entry. */
 export function whySentence(w, cfg) {
   const s = _str(w).trim();
@@ -1096,6 +1116,11 @@ export function whySentence(w, cfg) {
       + ' for us, but no vendor-visible message asks for it.';
   }
   if (s === 'repair complete') return 'The dealer or AAP reports the repair complete, but AAP still shows the unit Unavailable.';
+  if ((m = /^1P out of scope: (.+)$/.exec(s))) {
+    const said = m[1].split(/,\s*/).map((k) => OOS_SIGNAL_TEXT[k] || k.replace(/_/g, ' '));
+    return 'The 1P vendor\'s work request shows it is out of scope (' + said.join('; ') + ').';
+  }
+  if (s === '1P WR closed; no dealer work request in the journey yet') return 'The 1P work request is closed and no dealer work request exists yet.';
   if ((m = /^new off-site (.+)$/.exec(s))) return 'New off-site ' + m[1].replace(/\betr\b/gi, 'ETR') + ' to record in Relay.';
   return _cap(s);
 }
@@ -1120,6 +1145,7 @@ export function recipientLabel(action, r, cfg) {
       + (ref.vendorSync === 'vendor_system' ? 'also synced to vendor system' : 'Relay Garage only');
   }
   if (action === 'towCheck') return 'You (internal tow check, nothing is sent)';
+  if (action === 'mcsBuddyEscalation') return 'MCS Buddy (Slack DM to the one MCS contact in Contact Book)';
   return ({
     dtnaUpdateRequest: 'Dealer (DTNA case)', offsiteUpdate: 'Relay WR comment',
     arrivalOffsiteUpdate: 'Relay WR comment', arrivalDealerNote: 'Dealer (Decisiv thread)',
@@ -1196,6 +1222,39 @@ export function towCheckText(f) {
   return head + ': ' + tail.join(', ');
 }
 
+// Slack mrkdwn escaping and the https rule of followup_assist (_esc, _https), for the MCS twin.
+const _slackEsc = (s) => _str(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const _slackHttps = (u) => { const s = _str(u).trim(); return /^https:\/\/[^\s"'<>|]+$/i.test(s) ? s : ''; };
+/**
+ * mcsPreviewText(facts) -> the MCS_OUT_OF_SCOPE Slack DM an mcsBuddyEscalation row becomes. Twin of followup_assist
+ * _mcsText (pinned by tests/followup-mcs-template.test.js); the sender also runs the vendor quote through the
+ * sharing redaction before it builds the text.
+ */
+export function mcsPreviewText(f) {
+  const s = _obj(f) ? f : {};
+  const sig = _arr(s.signals);
+  const lines = ['🔧 *' + _slackEsc(s.unit) + '* · ' + _slackEsc(s.vendor || '1P vendor') + (_str(s.ro).trim() ? ' RO ' + _slackEsc(_str(s.ro).trim()) : '')
+    + ': out of scope for 1P vendor.' + (_str(s.quote).trim() ? ' "' + _slackEsc(_str(s.quote).trim()) + '"' : '')];
+  const internal = [];
+  if (sig.includes('afp_dealer_referral')) internal.push('AFP Dealer Referral executed');
+  const rc = sig.includes('repair_complete_no') || sig.includes('is_repair_complete_false');
+  const ne = sig.includes('reactivation_not_eligible');
+  if (rc || ne) internal.push([rc ? 'Repair Complete: No' : '', ne ? 'Reactivation Not Eligible' : ''].filter(Boolean).join(', '));
+  if (internal.length) lines.push('Internal: ' + internal.join(' / ') + '.');
+  lines.push('Needs dealer referral + tow.');
+  const links = [];
+  const su = _slackHttps(s.serviceUrl);
+  const du = _slackHttps(s.refUrl);
+  if (su) links.push('<' + su + '|AAP WR ↗>');
+  if (du) links.push('<' + du + '|Decisiv ↗>');
+  if (/^\d{1,12}$/.test(_str(s.dtnaCaseNo))) links.push('DTNA case ' + _str(s.dtnaCaseNo));
+  if (links.length) lines.push('Links: ' + links.join(' · '));
+  const tail = [Number.isFinite(s.downtimeDays) ? 'Down ' + s.downtimeDays + ' d' : '', _str(s.domicile).trim() ? 'domicile ' + _slackEsc(_str(s.domicile).trim()) : ''].filter(Boolean).join(', ');
+  if (tail) lines.push(tail.charAt(0).toUpperCase() + tail.slice(1) + '.');
+  const body = lines.join('\n');
+  return body.length > 1800 ? body.slice(0, 1799) + '…' : body;
+}
+
 /** arrivalFactLine(ms) -> 'UNIT ARRIVED 11/29 2:10 PM PER GPS' or '' (same text as relay-actions.js arrivalLine). */
 export function arrivalFactLine(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
@@ -1255,6 +1314,7 @@ export function cardModel(row, gate, opts) {
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
   else if (action === 'decisionNeeded') { text = dmPreviewText(r || { unit_id: unit, facts: f, action }); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }
   else if (action === 'towCheck' && !_towBreach(r)) { text = towCheckText(f); textLabel = 'Internal tow check (nothing is sent and no DM goes out)'; }
+  else if (action === 'mcsBuddyEscalation') { text = mcsPreviewText(f); textLabel = 'Slack DM to the MCS Buddy, sent only when you click Send to MCS Buddy'; }
   else if (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate') {
     const arrived = action === 'arrivalOffsiteUpdate' ? arrivalFactLine(f.arrivedAt) : '';
     text = offsiteSummaryText(f) + (arrived ? '\n' + arrived : '');
@@ -1275,7 +1335,7 @@ export function cardModel(row, gate, opts) {
 
   const ref = r && _obj(r.ref) ? r.ref : {};
   const sum = _sum(g) || {};
-  const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false };
+  const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false };
   const caseId = _str((r && r.case_id) || (g && g.caseId));
   buttons.answer = QUESTION_ACTIONS.has(action);
   buttons.openCase = !!caseId;

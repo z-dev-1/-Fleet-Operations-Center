@@ -8,6 +8,8 @@
  *   3. asks the AI for a due date when the parser saw a commitment without one;
  *   4. posts a dealer question to the user's own Just Me channel, starting with the user's
  *      own <@mention> so the Just Me watcher skips it. Nothing goes to a dealer.
+ * Not on the timer: sendMcsBuddy, called when the user clicks "Send to MCS Buddy" on a 1P out-of-scope card
+ * (src/ipc/followup-mcs.js), DMs the one Contact Book MCS Buddy, or nobody.
  * Every step goes through the autopilot facade, which returns DISABLED (before any SQL)
  * when the autopilot or the follow-up loop is off. Every AI call is reserved first
  * (reserveFollowUpAi) and runs at low priority on the isolated lane. Text that goes into a
@@ -49,6 +51,9 @@ const PHONE_RE = /(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
 const MONEY_RE = /\$\s?\d[\d,]*(?:\.\d+)?/g;
 const URL_RE = /\bhttps?:\/\/\S+/gi;
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MCS_CONTACTS_KEY = 'contacts';   // the Contact Book store key (services/contact-book.js STORE_KEY)
+const MCS_FU_ID_RE = /^fu_[a-f0-9]{16}$/;
+const MCS_QUOTE_MAX = 200;
 
 let _log = null;
 function _logger(d) {
@@ -433,6 +438,99 @@ async function _dmStep(ap, cfg, d, now, ch, out) {
   }
 }
 
+// ── autopilot defects item 9: 1P out of scope -> one Slack DM to the Contact Book MCS Buddy ──────────
+/**
+ * _mcsText(spec) -> the MCS_OUT_OF_SCOPE Slack text. spec: { unit, vendor, ro, quote, signals[], serviceUrl, refUrl,
+ * dtnaCaseNo, downtimeDays, domicile } (the item's facts, quote already redacted). The MCS Buddy is an internal
+ * audience (ai-context internal-audience rule); the text still carries no contact data, and the vendor text can never
+ * mention, link or ping. Twin: renderer autopilot-logic.js mcsPreviewText (tests/followup-mcs-template.test.js).
+ */
+function _mcsText(spec) {
+  const s = spec || {};
+  const sig = Array.isArray(s.signals) ? s.signals : [];
+  const lines = ['\uD83D\uDD27 *' + _esc(s.unit) + '* \u00B7 ' + _esc(s.vendor || '1P vendor') + (_s(s.ro).trim() ? ' RO ' + _esc(_s(s.ro).trim()) : '')
+    + ': out of scope for 1P vendor.' + (_s(s.quote).trim() ? ' "' + _esc(_s(s.quote).trim()) + '"' : '')];
+  const internal = [];
+  if (sig.includes('afp_dealer_referral')) internal.push('AFP Dealer Referral executed');
+  const rc = sig.includes('repair_complete_no') || sig.includes('is_repair_complete_false');
+  const ne = sig.includes('reactivation_not_eligible');
+  if (rc || ne) internal.push([rc ? 'Repair Complete: No' : '', ne ? 'Reactivation Not Eligible' : ''].filter(Boolean).join(', '));
+  if (internal.length) lines.push('Internal: ' + internal.join(' / ') + '.');
+  lines.push('Needs dealer referral + tow.');
+  const links = [];
+  const su = _https(s.serviceUrl);
+  const du = _https(s.refUrl);
+  if (su) links.push('<' + su + '|AAP WR \u2197>');
+  if (du) links.push('<' + du + '|Decisiv \u2197>');
+  if (/^\d{1,12}$/.test(_s(s.dtnaCaseNo))) links.push('DTNA case ' + _s(s.dtnaCaseNo));
+  if (links.length) lines.push('Links: ' + links.join(' \u00B7 '));
+  const tail = [Number.isFinite(s.downtimeDays) ? 'Down ' + s.downtimeDays + ' d' : '', _s(s.domicile).trim() ? 'domicile ' + _esc(_s(s.domicile).trim()) : ''].filter(Boolean).join(', ');
+  if (tail) lines.push(tail.charAt(0).toUpperCase() + tail.slice(1) + '.');
+  const body = lines.join('\n');
+  return body.length > DM_TEXT_MAX ? body.slice(0, DM_TEXT_MAX - 1) + '\u2026' : body;
+}
+
+/** mcsBuddiesOf(contacts) -> the Contact Book MCS Buddies: identityType 'mcs', enabled !== false, with a Slack id. */
+function mcsBuddiesOf(list) {
+  return (Array.isArray(list) ? list : []).filter((c) => _isObj(c) && c.identityType === 'mcs' && c.enabled !== false
+    && typeof c.slackId === 'string' && c.slackId.trim() !== '');
+}
+
+/**
+ * sendMcsBuddy(ap, followupId, deps) -> { ok:true, status:'sent_dm', channel:'slack_mcs' } | { ok:false, code }.
+ * Production only, on the user's "Send to MCS Buddy" click (src/ipc/followup-mcs.js). Skipped when not the
+ * production leader (NOT_LEADER) or in shadow (SHADOW). The recipient is a hard rule: exactly one Contact Book
+ * contact with identityType 'mcs', enabled and a Slack id. Zero -> NO_MCS_BUDDY and more than one ->
+ * MULTIPLE_MCS_BUDDIES, both before any Slack call and with no fallback of any kind (no sender-profile inference,
+ * no Slack search, no Just Me channel). Delivery is recorded with markFollowUpDelivered(id, { channel:'slack_mcs' }).
+ */
+async function sendMcsBuddy(ap, followupId, deps) {
+  const d = deps || {};
+  const log = _logger(d);
+  if (typeof followupId !== 'string' || !MCS_FU_ID_RE.test(followupId)) return { ok: false, code: 'INVALID_INPUT' };
+  try {
+    let leader = true;
+    try {
+      const c = _dep(d, 'cluster', () => require('../cluster'));
+      leader = !c || typeof c.mayRunProduction !== 'function' || c.mayRunProduction() !== false;
+    } catch (_) { leader = true; }   // fail-open, like runOnce
+    if (!leader) { log.info('[followup-assist] not production leader — MCS Buddy DM skipped'); return { ok: false, code: 'NOT_LEADER' }; }
+    const fc = ap.followUpConfig();
+    if (!fc || !fc.ok) return { ok: false, code: (fc && fc.code) || 'UNAVAILABLE' };
+    if (_isObj(fc.config) && fc.config.shadow === true) { log.info('[followup-assist] shadow mode — MCS Buddy DM skipped'); return { ok: false, code: 'SHADOW' }; }
+    const it = ap.mcsFollowUp(followupId);
+    if (!it || !it.ok || !_isObj(it.item)) return { ok: false, code: (it && it.code) || 'NOT_FOUND' };
+    const store = _dep(d, 'store', () => require('../store'));
+    let contacts = [];
+    try { contacts = store.load(MCS_CONTACTS_KEY, []) || []; } catch (_) { contacts = []; }
+    const buddies = mcsBuddiesOf(contacts);
+    if (buddies.length === 0) { log.info('[followup-assist] no MCS Buddy assigned in Contact Book — not sent'); return { ok: false, code: 'NO_MCS_BUDDY' }; }
+    if (buddies.length > 1) { log.info('[followup-assist] multiple MCS Buddies assigned — not sent'); return { ok: false, code: 'MULTIPLE_MCS_BUDDIES' }; }
+    const slack = _dep(d, 'slack', () => require('./slack_send'));
+    let auth;
+    try { auth = await slack.checkLiveAuth(); } catch (_) { auth = null; }
+    if (!auth || !auth.authenticated) { log.info('[followup-assist] Slack not authenticated — MCS Buddy DM skipped'); return { ok: false, code: 'SLACK_NOT_AUTHENTICATED' }; }
+    const f = _isObj(it.item.facts) ? it.item.facts : {};
+    const text = _mcsText(Object.assign({}, f, {
+      unit: _s(f.unit || it.item.unit_id), quote: _s(f.quote).trim() ? _clean(f.quote, MCS_QUOTE_MAX, d) : null,
+    }));
+    try {
+      const channelId = await slack.openConversation({ id: buddies[0].slackId.trim(), type: 'user' });
+      await slack.sendToChannel(channelId, text);
+    } catch (_) {
+      log.warn('[followup-assist] MCS Buddy DM failed');
+      return { ok: false, code: 'SEND_FAILED' };
+    }
+    const clock = _dep(d, 'clock', () => Date.now);
+    const m = ap.markFollowUpDelivered(followupId, { at: clock(), channel: 'slack_mcs' });
+    if (!m || !m.ok) { log.warn('[followup-assist] MCS Buddy DM sent but not recorded: ' + ((m && m.code) || 'UNKNOWN')); return { ok: false, code: 'NOT_RECORDED', sent: true }; }
+    return { ok: true, status: 'sent_dm', channel: 'slack_mcs' };
+  } catch (e) {
+    log.warn('[followup-assist] MCS Buddy send failed: ' + ((e && e.code) || 'INTERNAL'));
+    return { ok: false, code: (e && typeof e.code === 'string' && e.code) || 'INTERNAL' };
+  }
+}
+
 /**
  * runOnce(ap, deps) -> { skipped } | { ok, imported, judged, commitments, commitmentsTried, dms }
  * ap: the autopilot facade (require('../autopilot') or a createAutopilot() instance).
@@ -506,6 +604,6 @@ function start(ctx, deps) {
 function _resetForTests() { _started = false; _busy = false; }
 
 module.exports = {
-  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText,
-  FIRST_RUN_MS, INTERVAL_MS, STATE_MAP, _resetForTests,
+  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText, _mcsText, mcsBuddiesOf, sendMcsBuddy,
+  FIRST_RUN_MS, INTERVAL_MS, STATE_MAP, MCS_CONTACTS_KEY, _resetForTests,
 };

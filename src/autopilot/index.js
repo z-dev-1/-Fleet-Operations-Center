@@ -32,7 +32,9 @@ try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = {
 // Off-site follow-up facade (design §B12.4, §B13, §B19).
 const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
 const FU_DISMISS_PREFIX = 'dismiss-followup:';
-const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest']);
+const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+// Internal cards that are not a dealer ask: a dismiss writes no ledger row (it must not dedupe a later dealer ask).
+const FU_NO_LEDGER_DISMISS = new Set(['towCheck', 'mcsBuddyEscalation']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
 const FU_JUDGE_SPACING_MS = 10 * 60000;
@@ -358,8 +360,8 @@ function createAutopilot(deps) {
     const keys = (Array.isArray(row.asks) ? row.asks : []).map((a) => (a && typeof a === 'object' ? a.key : a)).filter(Boolean);
     const norm = row.resolver && row.resolver.norm ? row.resolver.norm : null;
     const channel = relay || arrMode === 'relay' ? 'relay' : (action === 'dtnaUpdateRequest' || arrMode === 'dtna' ? 'dtna' : 'decisiv');
-    // A tow check is about the tow WR, not a dealer ask: no ledger row (it must not dedupe a later dealer ask).
-    const ledgerRow = action === 'towCheck' ? null : {
+    // A tow check (the tow WR) and an MCS Buddy item (internal) are not dealer asks: no ledger row.
+    const ledgerRow = FU_NO_LEDGER_DISMISS.has(action) ? null : {
       unit_id: unit, episode_key: row.episode_key, channel, what: relay ? 'facts' : 'asks',
       fp: relay ? fuLedger.factsFp(norm || {}) : fuLedger.asksFp(keys),
       keys_json: relay ? null : JSON.stringify(keys), facts_json: relay && norm ? JSON.stringify(norm) : null, at: now,
@@ -456,6 +458,19 @@ function createAutopilot(deps) {
       return done ? { ok: true, status: 'sent_dm' } : { ok: false, code: 'NOT_FOUND' };
     });
   }
+  /**
+   * mcsFollowUp(id) (autopilot defects item 9, read-only) -> { ok:true, item } for a pending mcsBuddyEscalation row;
+   * NOT_FOUND for any other row, NOT_PENDING once it is no longer pending. The Slack send is in followup_assist.
+   */
+  function mcsFollowUp(id) {
+    return _fu(() => {
+      if (!_fuId(id)) return _fuBad();
+      const r = cs.followUpById(id);
+      if (!r || r.action !== 'mcsBuddyEscalation') return { ok: false, code: 'NOT_FOUND' };
+      if (r.status !== 'pending') return { ok: false, code: 'NOT_PENDING' };
+      return { ok: true, item: r };
+    });
+  }
   function recordWriteLedger(rows) {
     return _fu((fc, now) => {
       if (!Array.isArray(rows) || rows.length > FU_LEDGER_MAX) return _fuBad();
@@ -532,7 +547,7 @@ function createAutopilot(deps) {
     boot, status, runOnce, control, setConfig, listCases, getCase, review, harnessRun, coverage, listUnits, deepInvestigate, followUpBoard, controller,
     reserveFollowUpAi, followUpJudgeable, applyFollowUpJudgment, recordJudgeFailure, followUpDmDue, reserveFollowUpDm,
     recordDmAttempt, markFollowUpDelivered, recordWriteLedger, commitmentsNeedingAi, recordAiCommitment, recordJustMeChannel,
-    followUpConfig, unitRow, followUpPassOnce,
+    followUpConfig, unitRow, followUpPassOnce, mcsFollowUp,
   };
 }
 
@@ -570,4 +585,5 @@ module.exports = {
   followUpConfig: (...a) => _inst().followUpConfig(...a),
   unitRow: (...a) => _inst().unitRow(...a),
   followUpPassOnce: (...a) => _inst().followUpPassOnce(...a),
+  mcsFollowUp: (...a) => _inst().mcsFollowUp(...a),
 };
