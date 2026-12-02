@@ -11,6 +11,8 @@
 
 const crypto = require('crypto');
 const T = require('./fu-timing');
+const TOW = require('./tow');
+const WK = require('./wr-kind');
 
 const MIN = 60 * 1000;
 const DAY = T.DAY;
@@ -218,7 +220,11 @@ function isOffsiteUpdateEntry(e) {
 // ── Relay messages (fullConversation joined to relayFacts.events) ───────────
 function isOffsiteEcho(text) { return OFFSITE_ECHO_RE.test(_s(text)); }
 
-/** relayMessages(row, { now, episode }) -> [{ at, atFallback, side, author, text, echo }] newest last. */
+/**
+ * relayMessages(row, { now, episode }) -> [{ at, atFallback, side, author, text, echo, internal }] newest last.
+ * internal: the matched relayFacts event's Internal Only flag (true | false); null when no event matched or the
+ * event carries no flag (unknown visibility).
+ */
 function relayMessages(row, opts) {
   const r = _isObj(row) ? row : {};
   const o = opts || {};
@@ -228,6 +234,8 @@ function relayMessages(row, opts) {
     .map((e) => ({ e, at: _ms(e.at) })).sort((a, b) => a.at - b.at);
   const used = new Set();
   const out = [];
+  const rowIsTow = WK.kindOf(r) === 'tow';
+  const openTow = !!TOW.towWrOf(r);
   const entries = _conversationEntries(r.fullConversation).slice().reverse();
   for (const en of entries) {
     const md = /^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/.exec(_s(en.date));
@@ -246,11 +254,13 @@ function relayMessages(row, opts) {
     }
     let at;
     let side;
+    let internal = null;
     let atFallback = false;
     if (hit >= 0) {
       used.add(hit);
       at = events[hit].at;
       side = events[hit].e.side || 'unknown';
+      if (typeof events[hit].e.internal === 'boolean') internal = events[hit].e.internal;
     } else {
       let y = md[3] ? (+md[3] < 100 ? 2000 + +md[3] : +md[3]) : new Date(now).getFullYear();
       at = new Date(y, mo - 1, dd, 12).getTime();
@@ -259,9 +269,18 @@ function relayMessages(row, opts) {
       side = _classifyRelayAuthor(author, { vendor: r.vendor }).side;
     }
     if (!Number.isFinite(at) || !cur(at)) continue;
-    out.push({ at, atFallback, side, author, text: en.body, echo: isOffsiteEcho(en.body) });
+    const m = { at, atFallback, side, author, text: en.body, echo: isOffsiteEcho(en.body), internal };
+    // Item 6: a tow-logistics comment (the tow vendor on a tow WR, or ETA / driver / pickup wording while the row
+    // has an open tow WR) is phase 'tow'. A question on a non-tow WR is never tagged, even if it mentions a tow.
+    const question = TO_US_RE.test(_s(m.text)) || _s(m.text).includes('?');
+    if (TOW.isTowLogistics(m, { towWr: rowIsTow, openTow, question })) m.phase = 'tow';
+    out.push(m);
   }
   return out.sort((a, b) => a.at - b.at);
+}
+/** A vendor comment the vendor can see: side vendor, verified not Internal Only, not tagged with a phase (tow logistics). */
+function isExternalVendorMsg(m) {
+  return _isObj(m) && m.side === 'vendor' && m.internal === false && !m.phase;
 }
 
 /** The Relay message a fact came from (§B4 echo rule), or null. */
@@ -368,11 +387,11 @@ function _askKeys(item) {
   const a = item && Array.isArray(item.asks) ? item.asks : [];
   return a.map((x) => (typeof x === 'string' ? x : x && x.key)).filter(Boolean);
 }
-/** MF-2: the repeat-ask cycle is part of the fingerprint for updateRequest / dtnaUpdateRequest / proposalText. */
+/** MF-2: the repeat-ask cycle is part of the fingerprint for updateRequest / updateRequestRelay / dtnaUpdateRequest / proposalText. */
 function itemFp(item, ctx) {
   const it = item || {};
   const c = ctx || {};
-  const usesCycle = (it.action === 'updateRequest' || it.action === 'dtnaUpdateRequest' || it.action === 'proposalText')
+  const usesCycle = (it.action === 'updateRequest' || it.action === 'updateRequestRelay' || it.action === 'dtnaUpdateRequest' || it.action === 'proposalText')
     && it.template !== 'ETR_CONFIRMATION';
   const body = it.action === 'offsiteUpdate' ? factsFp(it.norm) : asksFp(_askKeys(it));
   const etr = (it.facts && it.facts.etr) || it.etr || '';
@@ -387,9 +406,18 @@ function _json(v, dflt) {
 }
 function _rowKeys(r) { const k = r.keys != null ? r.keys : _json(r.keys_json, []); return Array.isArray(k) ? k.map(String) : []; }
 function _rowFacts(r) { const f = r.facts != null ? r.facts : _json(r.facts_json, {}); return _isObj(f) ? f : {}; }
+/**
+ * episodeKeyMatches(keys, key): key equals one of keys, or starts with '<wrId>:' for a '<wrId>:*' entry
+ * (the legacy WR-based keys of a journey; autopilot defects item 5).
+ */
+function episodeKeyMatches(keys, key) {
+  const k = _s(key);
+  return (Array.isArray(keys) ? keys : [keys]).some((x) => { const s = _s(x); return !!s && (s.endsWith(':*') ? k.startsWith(s.slice(0, -1)) : k === s); });
+}
 function _ledger(ledger, episodeKey) {
+  const keys = (Array.isArray(episodeKey) ? episodeKey : [episodeKey]).filter((k) => !!k);
   return (Array.isArray(ledger) ? ledger : []).filter((r) => _isObj(r) && _num(r.at) != null
-    && (!episodeKey || !r.episode_key || r.episode_key === episodeKey));
+    && (!keys.length || !r.episode_key || episodeKeyMatches(keys, r.episode_key)));
 }
 
 function _relayFactsOf(row, msg) {
@@ -609,7 +637,7 @@ function offsiteUpdateGate(ctx) {
 module.exports = {
   LINE_RE, OUR_TITLE_RE, OEM_UPDATE_RE, TO_US_RE,
   sha1, sideOfLocation, parseNotes, isQuestionToUs, isOffsiteUpdateEntry,
-  relayMessages, isOffsiteEcho, messageForFact, parseOurText, dtnaSideOf, dtnaMessages,
-  normalizeFacts, factsFp, asksFp, itemFp, threadLedgerRows, lastMessages, dedupeAsks, offsiteUpdateGate,
+  relayMessages, isExternalVendorMsg, isOffsiteEcho, messageForFact, parseOurText, dtnaSideOf, dtnaMessages,
+  normalizeFacts, factsFp, asksFp, itemFp, threadLedgerRows, lastMessages, dedupeAsks, offsiteUpdateGate, episodeKeyMatches,
   _conversationEntries, _classifyRelayAuthor,
 };

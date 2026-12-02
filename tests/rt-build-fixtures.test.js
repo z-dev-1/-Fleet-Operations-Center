@@ -151,3 +151,81 @@ describe('rev and episodes', () => {
     expect(p.legacyLines.every((l) => !fx.notesStore().manualEntries.includes(l.raw))).toBe(true);
   });
 });
+
+// Autopilot defects item 10: the repair journey (journey.js, journey_json) folds retired WRs into the timeline as
+// context. 324040 (user decision 9.2, dealer WR d2b97974 already exists): the COX out-of-scope finding shows as a
+// wr_context event and the COX -> VOLVO handoff as a wr_handoff event, in time order; neither is actionable.
+describe('324040 journey context (item 10)', () => {
+  const J = require('../src/repair-timeline/journey');
+  const COX = '3175f2e7-c4fa-4c5d-9c35-d62af35b9d0d';
+  const VOLVO = 'd2b97974-4b6c-4f9c-a838-b8c2a4592946';
+  const T_COX = Date.parse('2026-11-30T14:47:05Z');
+  const T_COX_DONE = Date.parse('2026-11-30T17:01:27Z');
+  const T_VOLVO = Date.parse('2026-11-30T20:11:29Z');
+  const NOW = Date.parse('2026-11-30T21:00:00Z');
+  const quiet = { info() {}, warn() {}, debug() {} };
+  const coxRow = () => ({
+    equipmentId: '324040', lifecycleState: 'Unavailable', lifecycleReason: 'Offsite Shop Repair', workRequestId: COX, vendor: 'COX', vendorCode: 'COX',
+    vendorIntegrationType: 'Direct', level1: 'Engine', serviceCategory: 'UNPLANNED', wrTitle: 'Predictive Maintenance - Engine warnings',
+    wrCreatedAt: new Date(T_COX).toISOString(), created: new Date(T_COX).toISOString(), serviceState: 'Work In Progress', completed: '', _secondaryWRs: [],
+  });
+  const volvoRow = () => Object.assign(coxRow(), {
+    workRequestId: VOLVO, vendor: 'Volvo (ASIST)', vendorCode: 'VOLVO', vendorIntegrationType: 'None', wrTitle: 'DEALER EVENT: MULTIPLE WARNINGS ON DASH',
+    wrCreatedAt: new Date(T_VOLVO).toISOString(), created: new Date(T_VOLVO).toISOString(), serviceState: 'Scheduled', copiedFromWorkRequestId: COX,
+  });
+  const coxAggregate = () => ({
+    workRequest: { id: COX, vendor: 'COX', state: 'Completed', stateDisplay: 'Completed', createdDateTime: T_COX, completedDateTime: T_COX_DONE, isRepairComplete: false,
+      comments: [
+        { timestamp: '2026-11-30T17:21:56Z', createdBy: 'mcs-agent', internalOnly: true, text: 'Slack workflow AFP Dealer Referral executed successfully for this work request.' },
+        { timestamp: '2026-11-30T17:22:05Z', createdBy: 'mcs-agent', internalOnly: true, text: 'Repair verification results:\n1) Repair Complete: No\n2) Asset Reactivation Attempted: Not Eligible' },
+      ] },
+    workOrders: [{ vendor: 'COX', comments: [{ timestamp: '2026-11-30T17:01:28Z', createdBy: 'COX', internalOnly: false,
+      text: 'UPON START UP OF ENGINE LOWER END ENGINE KNOCK AUDIBLE. DUE TO INTERNAL ENGINE CONCERNS CAN NOT PROCEED WITH DIAGNOSTICS. UNIT NEEDS TO BE TOWED TO A DEALERSHIP FOR FURTHER REPAIR' }] }],
+  });
+  const api = (warm) => ({ isWarm: () => warm, getServiceIfWarm: async (id) => { if (id === COX) return coxAggregate(); throw new Error('404'); } });
+  async function journey324040() {
+    require('../src/autopilot/schema').ensureSchema();
+    B.buildUnit(coxRow(), { now: T_COX + H, stores: {} });
+    await J.refresh({ rows: [coxRow()], now: T_COX + H, deps: { rtStore: S, aapApi: api(false), log: quiet } });
+    await J.refresh({ rows: [volvoRow()], now: NOW, deps: { rtStore: S, aapApi: api(true), log: quiet } });
+    B.buildUnit(volvoRow(), { now: NOW, stores: {} });
+    const ep = S.episodesOf('324040')[0];
+    return { ep, events: S.eventsOfEpisode('324040', ep.episodeId) };
+  }
+
+  it('one wr_context for the retired COX WR (with the out-of-scope quote) and one COX -> VOLVO wr_handoff, in time order', async () => {
+    const { events } = await journey324040();
+    const ctx = events.filter((e) => e.kind === 'wr_context');
+    const ho = events.filter((e) => e.kind === 'wr_handoff');
+    expect(ctx).toHaveLength(1);
+    expect(ho).toHaveLength(1);
+    expect(ctx[0]).toMatchObject({ source: 'journey', sourceRef: 'wr:' + COX, at: T_COX_DONE, verification: 'Confirmed', owner: '', actorSide: 'system' });
+    expect(ctx[0].headline).toBe('COX WR Predictive Maintenance - Engine warnings completed 11/30');
+    expect(ctx[0].context).toMatch(/^1P out of scope: DUE TO INTERNAL ENGINE CONCERNS CAN NOT PROCEED/);
+    expect(ho[0]).toMatchObject({ source: 'journey', at: T_VOLVO, owner: '', actorSide: 'system', headline: 'Tracking moved COX \u2192 Volvo (ASIST) (copied from)' });
+    const order = events.slice().sort((a, b) => a.sortAt - b.sortAt).map((e) => e.kind).filter((k) => k === 'wr_context' || k === 'wr_handoff');
+    expect(order).toEqual(['wr_context', 'wr_handoff']);
+  });
+  it('never actionable: no We owe item, no Waiting on, and the payload shows them as AAP context', async () => {
+    const { events } = await journey324040();
+    const st = S.getUnitState('324040').status;
+    expect(st.weOwe).toEqual([]);
+    const jev = events.filter((e) => /^wr_(context|handoff)$/.test(e.kind));
+    expect(jev.every((e) => e.owner === '' && !e.evidence.question)).toBe(true);
+    // Waiting on comes from the other events only (journey events set no owner).
+    expect([T_COX_DONE, T_VOLVO]).not.toContain(st.waitingOn && st.waitingOn.since);
+    const p = V.get({ unitId: '324040', row: volvoRow(), notesEntry: {}, now: NOW, limit: 50 });
+    expect(p.events.filter((e) => e.kind === 'wr_context').map((e) => e.sourceLabel)).toEqual(['AAP']);
+  });
+  it('a retired WR whose detail read is still pending gets no event yet (its headline would freeze without the digest)', async () => {
+    require('../src/autopilot/schema').ensureSchema();
+    B.buildUnit(coxRow(), { now: T_COX + H, stores: {} });
+    await J.refresh({ rows: [coxRow()], now: T_COX + H, deps: { rtStore: S, aapApi: api(false), log: quiet } });
+    await J.refresh({ rows: [volvoRow()], now: NOW, deps: { rtStore: S, aapApi: api(false), log: quiet } });
+    B.buildUnit(volvoRow(), { now: NOW, stores: {} });
+    const ep = S.episodesOf('324040')[0];
+    const kinds = S.eventsOfEpisode('324040', ep.episodeId).map((e) => e.kind);
+    expect(kinds).not.toContain('wr_context');
+    expect(kinds).toContain('wr_handoff');
+  });
+});

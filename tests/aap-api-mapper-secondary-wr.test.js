@@ -10,7 +10,9 @@ const require = createRequire(import.meta.url);
 const mapper = require('../src/scrapers/aap_api_mapper');
 
 const KEYS = ['workRequestId', 'vendorWorkOrderId', 'vendor', 'serviceState', 'subState', 'serviceCategory', 'issueDetails', 'level1', 'level2',
-  'created', 'completed', 'totalCost', 'fullConversation', 'repairTimeline', '_wrType', '_serviceUUID', '_relayUrl'];
+  'created', 'completed', 'totalCost', 'fullConversation', 'repairTimeline', '_wrType', '_serviceUUID', '_relayUrl',
+  // FEAT-1 (autopilot defects item 1)
+  'vendorIntegrationType', 'wrCreatedAt', 'copiedFromWorkRequestId', 'isRepairComplete', 'wrTitle', 'vendorCode'];
 
 describe('toSecondaryWR', () => {
   it('returns exactly the card keys with the Relay URL for the WO', () => {
@@ -39,6 +41,48 @@ describe('toSecondaryWR', () => {
   });
 });
 
+// FEAT-1 (autopilot defects item 1): integration type, WR creation time, copied-from link,
+// repair-complete flag, title, raw vendor code and dealer-tow destination on both row shapes.
+describe('WR-kind fields (toFleetRow and toSecondaryWR)', () => {
+  const both = (wo, sd) => [mapper.toFleetRow(wo, null, sd), mapper.toSecondaryWR(wo, sd)];
+  it('livecheck 2 shape: search item vendorIntegrationType "None", no detail', () => {
+    const wo = Object.assign(mkWo({ id: 'afef5c60-0000', aaid: 'a', unit: '321838', vendor: 'VOLVO' }),
+      { vendorIntegrationType: 'None', title: 'DEALER EVENT: ENGINE', scheduledDateTime: Date.parse('2026-11-20T15:00:00Z') });
+    for (const out of both(wo, null)) {
+      expect(out).toMatchObject({ vendorIntegrationType: 'None', wrCreatedAt: '2026-11-20T15:00:00.000Z', copiedFromWorkRequestId: '',
+        isRepairComplete: null, wrTitle: 'DEALER EVENT: ENGINE', vendorCode: 'VOLVO' });
+    }
+  });
+  it('livecheck 5b shape: detail "DIRECT", copiedFromWorkRequestId, isRepairComplete:false, createdDateTime beats scheduled', () => {
+    const wo = Object.assign(mkWo({ id: '3175f2e7-0000', aaid: 'a', unit: '324040', vendor: 'COX' }),
+      { scheduledDateTime: Date.parse('2026-11-29T10:00:00Z') });
+    const sd = { workRequest: { vendorIntegrationType: 'DIRECT', copiedFromWorkRequestId: 'prior-wr-1', isRepairComplete: false,
+      createdDateTime: Date.parse('2026-11-29T09:00:00Z'), comments: [] }, workOrders: [] };
+    for (const out of both(wo, sd)) {
+      expect(out).toMatchObject({ vendorIntegrationType: 'Direct', wrCreatedAt: '2026-11-29T09:00:00.000Z', copiedFromWorkRequestId: 'prior-wr-1',
+        isRepairComplete: false, vendorCode: 'COX' });
+    }
+  });
+  it('the search item value wins over the detail; Reach / VendorUi normalize; unknown values -> ""', () => {
+    const wo = (v) => Object.assign(mkWo({ id: 'x', aaid: 'a', unit: 'U' }), { vendorIntegrationType: v });
+    const sd = { workRequest: { vendorIntegrationType: 'REACH' } };
+    expect(mapper.toFleetRow(wo('Direct'), null, sd).vendorIntegrationType).toBe('Direct');
+    expect(mapper.toFleetRow(wo(undefined), null, sd).vendorIntegrationType).toBe('Reach');
+    expect(mapper.toSecondaryWR(wo('VENDOR_UI'), null).vendorIntegrationType).toBe('VendorUi');
+    expect(mapper.toSecondaryWR(wo('Bogus'), null).vendorIntegrationType).toBe('');
+    expect(mapper.toSecondaryWR(wo(undefined), null)).toMatchObject({ vendorIntegrationType: '', wrCreatedAt: '', isRepairComplete: null });
+  });
+  it('toSecondaryWR maps the destination: yard tow (type + code) and dealer tow (street + city, no type/code)', () => {
+    const yard = Object.assign(mkWo({ id: 't1', aaid: 'a', unit: 'U' }), { destination: { type: 'AMAZON_FACILITY', code: 'ABE40', city: 'Allentown', subRegion: 'PA' } });
+    expect(mapper.toSecondaryWR(yard)).toMatchObject({ destinationType: 'AMAZON_FACILITY', destinationName: 'ABE40', destinationCity: 'Allentown', destinationState: 'PA' });
+    const dealer = Object.assign(mkWo({ id: 't2', aaid: 'a', unit: '39351', vendor: 'FLEETNET' }), { destination: { type: null, code: null,
+      latitude: 41.43256, longitude: -75.61829, street: '125 Monahan St', city: 'Dunmore', subRegion: 'Pennsylvania' } });
+    const s = mapper.toSecondaryWR(dealer);
+    expect(s).toMatchObject({ destinationStreet: '125 Monahan St', destinationCity: 'Dunmore', destinationState: 'Pennsylvania',
+      destinationLatLng: { lat: 41.43256, lng: -75.61829 } });
+    expect('destinationType' in s).toBe(false);
+  });
+});
 // keepPrevSecondaryWRs: used by hydration (refreshUnit's PLANNED search failed)
 // and by the bulk-rebuild carry-forward in src/window/index.js.
 describe('keepPrevSecondaryWRs', () => {

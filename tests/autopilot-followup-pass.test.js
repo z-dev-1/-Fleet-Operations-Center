@@ -154,6 +154,37 @@ describe('closes (§B12.3 step 4)', () => {
     expect(F.cs.followUpById(id)).toMatchObject({ status: 'superseded', close_reason: 'offsite_update' });
   });
 
+  it('FEAT-2 fix: a pending decisionNeeded closes sent_seen on our next Decisiv note and is not staged again', () => {
+    setup();
+    env.world.docs.canonicalState = { units: { U100: { decisionRequired: true, decisionQuestion: 'Approve the supplement?' } } };
+    pass();
+    const dn = fus().find((r) => r.action === 'decisionNeeded');
+    expect(dn).toMatchObject({ status: 'pending' });
+    expect(env.ctl.followUpGateFor('U100')).toMatchObject({ gate: 'WE_OWE_DECISION', gateDetail: 'decision_needed' });
+    env.world.rows[0].asistNotes = utcLine(NOW + 10 * MIN, US, 'Supplement approved, please proceed');
+    env.clock.advance(15 * MIN);
+    pass();
+    expect(F.cs.followUpById(dn.followup_id)).toMatchObject({ status: 'sent_seen', close_reason: 'our_note' });
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(fus().filter((r) => r.action === 'decisionNeeded').map((r) => r.status)).toEqual(['sent_seen']);
+  });
+
+  it('FEAT-1: a newer dealer update also supersedes a pending updateRequestRelay', () => {
+    const dtnaOnly = mkRow('U100', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+    setup({ rows: [dtnaOnly], autopilot: { followUp: { actions: { offsiteUpdate: { mode: 'off' }, updateRequestRelay: { mode: 'approval' } } } } });
+    pass();
+    const r = one();
+    expect(r).toMatchObject({ action: 'updateRequestRelay', status: 'pending' });
+    env.world.rows[0].offsiteFacts = {
+      facts: [etrFact('2026-11-26', at(24, 9)), etrFact('2026-12-05', NOW + H)],
+      events: [{ source: 'decisiv', side: 'dealer', via: 'note', author: 'Pat Advisor', at: iso(NOW + H) }],
+    };
+    env.clock.advance(2 * H);
+    pass();
+    expect(F.cs.followUpById(r.followup_id)).toMatchObject({ status: 'superseded', close_reason: 'offsite_update' });
+  });
+
   it('pendingExpiryHours (72 h) -> expired, and the same fingerprint is not re-staged inside the 24 h gap', () => {
     setup();
     pass();
@@ -192,6 +223,144 @@ describe('closes (§B12.3 step 4)', () => {
     expect(F.cs.followUpById(a)).toMatchObject({ status: 'closed', close_reason: 'episode_changed' });
     expect(F.cs.followUpById(b).status).toBe('pending');
     expect(env.ctl.followUpGateFor('U101')).not.toBe(null);
+  });
+});
+
+describe('FEAT-3 item 5: follow-ups keyed on the journey, not the flipping primary WR', () => {
+  const L5 = require('../src/autopilot/fu-ledger');
+  const OF5 = require('../src/autopilot/offsite-followup');
+  const REPAIR = '983a3fb5-0000-4000-8000-000000000001';
+  const TOW = '750793ca-0000-4000-8000-000000000002';
+  const EST5 = 'https://volvopg.asist.decisiv.net/fleet/estimates/21503087';
+  const JID = 'U321908:202611200000';
+  const QAT = at(27, 15);
+  const journey = () => ({ id: JID, openedAt: at(20, 0), trackedWrId: REPAIR, members: [{ wrId: REPAIR, kind: 'dealer' }, { wrId: TOW, kind: 'tow' }], handoffs: [] });
+  // 321908 shape: a dealer note asks us to approve; the primary flips between the repair WR and its tow WR.
+  const row5 = (wr, withJourney) => mkRow('U321908', Object.assign({
+    workRequestId: wr, asistSrUrl: EST5,
+    asistNotes: utcLine(QAT, 'Pat Advisor (Example Truck Center)', 'Please approve the estimate so we can proceed'),
+  }, withJourney === false ? {} : { journey: journey() }));
+  const qs = () => fus('U321908').filter((r) => r.action === 'dealerQuestion');
+  const legacyFp = (r) => L5.sha1(REPAIR + ':21503087|dealerQuestion|note|' + r.note_at + '|' + r.note_sha);
+  const preDeploy = () => {
+    // A pass on the old row shape (no journey) stages the question under the legacy WR key; the row is then
+    // given the pre-deploy fingerprint (episode key in the hash), exactly as the previous build wrote it.
+    setup({ rows: [row5(REPAIR, false)] });
+    pass();
+    const q = qs()[0];
+    expect(q).toMatchObject({ status: 'pending', episode_key: REPAIR + ':21503087' });
+    F.engine.prepare('UPDATE ap_followup SET fingerprint = ? WHERE followup_id = ?').run(legacyFp(q), q.followup_id);
+    return q;
+  };
+
+  it('journeyKeyOf: J:<journey id> with a journey; the legacy WR key without one; legacyKeysOf lists every member WR', () => {
+    expect(OF5.journeyKeyOf(row5(REPAIR))).toBe('J:' + JID);
+    expect(OF5.journeyKeyOf(row5(TOW))).toBe('J:' + JID);
+    expect(OF5.journeyKeyOf(row5(REPAIR, false))).toBe(REPAIR + ':21503087');
+    expect(OF5.journeyKeyOf(mkRow())).toBe(EP);
+    expect(OF5.legacyKeysOf(row5(TOW))).toEqual([TOW + ':*', REPAIR + ':*']);
+    expect(OF5.legacyKeysOf(mkRow())).toEqual([]);
+  });
+
+  it('321908 replay: primary 983a3fb5 -> 750793ca -> 983a3fb5 with the same journey id: no episode_changed close, one question, one DM', () => {
+    setup({ rows: [row5(REPAIR)] });
+    pass();
+    const q = qs();
+    expect(q).toHaveLength(1);
+    expect(q[0]).toMatchObject({ status: 'pending', episode_key: 'J:' + JID });
+    const upd = fus('U321908').find((r) => r.action === 'updateRequest');
+    expect(F.cs.listDmDue().map((r) => r.followup_id)).toEqual([q[0].followup_id]);
+    expect(F.cs.markDelivered(q[0].followup_id, { at: NOW + MIN, channel: 'justme' })).toBe(true);   // the one DM
+    for (const wr of [TOW, REPAIR]) {
+      env.world.rows = [row5(wr)];
+      env.clock.advance(5 * MIN);
+      pass();
+    }
+    const all = fus('U321908');
+    expect(all.filter((r) => r.close_reason === 'episode_changed')).toEqual([]);
+    expect(qs().map((r) => [r.followup_id, r.status])).toEqual([[q[0].followup_id, 'sent_dm']]);
+    expect(F.cs.listDmDue()).toEqual([]);
+    // G3b stages only the question on this row, so no updateRequest card exists (pre-deploy cards: next tests).
+    expect(upd).toBeUndefined();
+    expect(fus('U321908').map((r) => r.action)).toEqual(['dealerQuestion']);
+  });
+
+  it('a pre-deploy updateRequest card under wr-1:900100 keeps its row (id, fingerprint, staged_at) across the switch and a WR flip', () => {
+    setup({ rows: [mkRow('U100')] });
+    pass();
+    const first = one();
+    expect(first).toMatchObject({ action: 'updateRequest', status: 'pending', episode_key: EP });
+    const jr = { id: 'U100:202611100800', members: [{ wrId: 'wr-1' }, { wrId: 'wr-2' }] };
+    for (const wr of ['wr-1', 'wr-2', 'wr-1']) {
+      env.world.rows = [mkRow('U100', { workRequestId: wr, journey: jr })];
+      env.clock.advance(5 * MIN);
+      pass();
+      expect(fus().map((r) => [r.followup_id, r.status, r.episode_key, r.fingerprint, r.staged_at]))
+        .toEqual([[first.followup_id, 'pending', 'J:U100:202611100800', first.fingerprint, first.staged_at]]);
+    }
+    expect(fus().filter((r) => r.close_reason === 'changed' || r.close_reason === 'episode_changed')).toEqual([]);
+  });
+
+  it('a fleet rebuilt by another writer (no rt store) carries the journey forward, so the J: rows stay open', () => {
+    const JR = require('../src/repair-timeline/journey');
+    setup({ rows: [row5(REPAIR)] });
+    pass();
+    const q = qs();
+    expect(q.map((r) => [r.status, r.episode_key])).toEqual([['pending', 'J:' + JID]]);
+    // The standby / load-via-api writers rebuild the rows without row.journey; stampRows carries it forward.
+    const fresh = [row5(TOW, false)];
+    expect(JR.stampRows(fresh, { rtStore: { ready: () => false }, prevRows: env.world.rows })).toBe(1);
+    expect(fresh[0].journey).toEqual(journey());
+    env.world.rows = fresh;
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(fus('U321908').filter((r) => r.close_reason === 'episode_changed')).toEqual([]);
+    expect(qs().map((r) => [r.followup_id, r.status, r.episode_key])).toEqual([[q[0].followup_id, 'pending', 'J:' + JID]]);
+  });
+
+  it('a pre-deploy open row under 983a3fb5:21503087 is re-keyed to the journey key, not closed, and stays the one question', () => {
+    const q = preDeploy();
+    env.world.rows = [row5(REPAIR)];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(F.cs.followUpById(q.followup_id)).toMatchObject({ status: 'pending', episode_key: 'J:' + JID, fingerprint: legacyFp(q), staged_at: q.staged_at });
+    expect(qs()).toHaveLength(1);
+    expect(fus('U321908').filter((r) => r.close_reason === 'episode_changed')).toEqual([]);
+    // the tow flip right after the deploy changes nothing
+    env.world.rows = [row5(TOW)];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(qs().map((r) => [r.followup_id, r.status])).toEqual([[q.followup_id, 'pending']]);
+  });
+
+  it('a question DM\'d before the deploy is not staged (or DM\'d) again under the journey key', () => {
+    const q = preDeploy();
+    expect(F.cs.markDelivered(q.followup_id, { at: NOW + MIN, channel: 'justme' })).toBe(true);
+    for (const wr of [REPAIR, TOW, REPAIR]) {
+      env.world.rows = [row5(wr)];
+      env.clock.advance(5 * MIN);
+      pass();
+    }
+    expect(qs().map((r) => [r.followup_id, r.status])).toEqual([[q.followup_id, 'sent_dm']]);
+    expect(F.cs.listDmDue()).toEqual([]);
+  });
+
+  it('ledger rows written under the legacy WR key still count after the switch (our note cooldown holds)', () => {
+    setup({ rows: [mkRow('U100')] });
+    pass();
+    const first = one();
+    const noteAt = NOW + 10 * MIN;
+    env.world.rows[0].asistNotes = utcLine(noteAt, US, renderRow(first));
+    env.clock.advance(15 * MIN);
+    pass();
+    expect(F.cs.followUpById(first.followup_id).status).toBe('sent_seen');
+    expect(F.cs.ledgerFor('U100', EP).filter((l) => l.source === 'thread').length).toBe(1);
+    // the deploy: the same unit now carries a journey; the thread ledger row keyed wr-1:900100 still gates the next ask
+    env.world.rows = [Object.assign({}, env.world.rows[0], { journey: { id: 'U100:202611100800', members: [{ wrId: 'wr-1' }] } })];
+    env.clock.advance(5 * MIN);
+    pass();
+    expect(fus().filter((r) => r.status === 'pending')).toEqual([]);
+    expect(env.ctl.followUpGateFor('U100')).toMatchObject({ gate: 'OUR_NOTE_COOLDOWN', episodeKey: 'J:U100:202611100800' });
   });
 });
 
@@ -267,8 +436,23 @@ describe('modes, global shadow, business hours, disabled', () => {
 });
 
 describe('proposalText, 28 down units, restart', () => {
-  it('a caseless DTNA-only off-site unit -> one proposalText row; mode off -> none; dismiss via unit:<U>', () => {
-    const dtna = mkRow('U300', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+  it('a caseless DTNA-only off-site unit with a Relay WR -> one updateRequestRelay row; relay mode off -> none; dismiss via unit:<U>', () => {
+    const dtna = mkRow('U301', { asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
+    setup({ rows: [dtna] });
+    setFu({ actions: { updateRequestRelay: { mode: 'off' } } });
+    pass();
+    expect(fus('U301')).toEqual([]);
+    setFu({ actions: { updateRequestRelay: { mode: 'approval' } } });
+    pass();
+    const p = one('U301');
+    expect(p).toMatchObject({ action: 'updateRequestRelay', status: 'pending', case_id: null });
+    expect(p.ref).toMatchObject({ refMode: 'relay', wrId: dtna.workRequestId });
+    expect(p.why).toContain('DTNA case not pulled');
+    expect(env.ap.review('unit:U301', 'dismiss-followup:updateRequestRelay')).toEqual({ ok: true, followupId: p.followup_id, status: 'dismissed' });
+  });
+
+  it('a caseless DTNA-only off-site unit with no Relay WR -> one proposalText row; mode off -> none; dismiss via unit:<U>', () => {
+    const dtna = mkRow('U300', { workRequestId: '', asistSrUrl: '', offsiteShopEventUrl: DTNA_URL, dtnaCaseNumber: '1234567', vendorWorkOrderId: '' });
     setup({ rows: [dtna] });
     setFu({ actions: { proposalText: { mode: 'off' } } });
     pass();
@@ -489,55 +673,72 @@ describe('Part C: the board read (followUpBoard, gate summary) and settings appl
   });
 });
 
-describe('repair timeline §16: arrival items through the pass (D11 shadow default, D30, MF-11)', () => {
+describe('FEAT-4 item 7: the arrival request through the pass (approval default, journeyKey|arrival, MF-11)', () => {
   const ARR = at(27, 14, 5);
-  const arrRow = (extra) => mkRow('U100', Object.assign({ rtLocation: { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR, everAtDealer: true, arrivedAt: ARR } }, extra || {}));
+  // A fresh unit with a Relay Garage WR and no Decisiv ref: no dealer stage, no estimate, only a dealer ETR fact.
+  const arrRow = (extra) => mkRow('U100', Object.assign({ asistSrUrl: '', offsiteStage: '', offsiteStageSince: null, estimateStatus: '',
+    rtLocation: { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR, everAtDealer: true, arrivedAt: ARR } }, extra || {}));
   const arr = (a) => fus().filter((r) => r.action === a);
-  it('shadow by default; two passes keep the same rows open; a Relay post before the arrival or on the arrival day does not stop it; a later one closes it sent_seen and it is not staged again', () => {
+  it('one pending arrivalRequest on the Relay WR; a later arrivedAt keeps the same row; a later-day Relay post of ours closes it sent_seen and it is not staged again', () => {
     setup({ rows: [arrRow({ fullConversation: '11/26 - zsantiag: tow requested to dealer' })] });
     pass();
-    const ro = arr('arrivalOffsiteUpdate');
-    const dn = arr('arrivalDealerNote');
-    expect(ro.length).toBe(1);
-    expect(dn.length).toBe(1);
-    expect(ro[0]).toMatchObject({ status: 'shadow', template: 'OFFSITE_UPDATE', episode_key: EP, staged_at: NOW });
-    expect(ro[0].facts.arrivedAt).toBe(ARR);
-    expect(dn[0]).toMatchObject({ status: 'shadow', template: 'STATUS_CHECK' });
+    const a = arr('arrivalRequest');
+    expect(a.length).toBe(1);
+    expect(a[0]).toMatchObject({ status: 'pending', template: 'ARRIVAL_DIAG_ETA', episode_key: 'wr-1:none', staged_at: NOW, ref: { refMode: 'relay', wrId: 'wr-1' } });
+    expect(a[0].facts.arrivedAt).toBe(ARR);
+    expect(arr('arrivalOffsiteUpdate')).toEqual([]);
+    expect(arr('arrivalDealerNote')).toEqual([]);
+    // A GPS flap re-arrival 5 h later: same fingerprint, same open row (no 'changed' close, no second row).
     env.clock.advance(5 * MIN);
+    env.world.rows[0].rtLocation = { cls: 'AT_DEALER', source: 'AAP GPS', fixAt: ARR + 5 * H, everAtDealer: true, arrivedAt: ARR + 5 * H };
     pass();
-    expect(arr('arrivalOffsiteUpdate')).toEqual([expect.objectContaining({ followup_id: ro[0].followup_id, status: 'shadow', fingerprint: ro[0].fingerprint, staged_at: NOW })]);
-    // MF-11: a same-day Relay comment of ours (thread rows carry a synthetic noon time) does not stop it.
-    env.world.rows[0].fullConversation = '11/27 - zsantiag: unit at dealer\n11/26 - zsantiag: tow requested to dealer';
-    env.clock.advance(5 * MIN);
-    pass();
-    expect(F.cs.followUpById(ro[0].followup_id).status).toBe('shadow');
-    // A later-day Relay comment of ours closes it sent_seen; from then on it is not emitted.
+    expect(arr('arrivalRequest')).toEqual([expect.objectContaining({ followup_id: a[0].followup_id, status: 'pending', fingerprint: a[0].fingerprint, staged_at: NOW })]);
     env.clock.t = at(29, 13);
     env.world.lastOkAt = env.clock.t - H;
-    env.world.rows[0].fullConversation = '11/29 - zsantiag: unit checked in at dealer\n' + env.world.rows[0].fullConversation;
+    env.world.rows[0].fullConversation = '11/29 - zsantiag: unit checked in at dealer\n11/26 - zsantiag: tow requested to dealer';
     pass();
-    expect(F.cs.followUpById(ro[0].followup_id)).toMatchObject({ status: 'sent_seen', close_reason: 'our_note' });
+    expect(F.cs.followUpById(a[0].followup_id)).toMatchObject({ status: 'sent_seen', close_reason: 'our_note' });
     env.clock.advance(5 * MIN);
     env.world.lastOkAt = env.clock.t - H;
     pass();
-    expect(arr('arrivalOffsiteUpdate').map((r) => r.status)).toEqual(['sent_seen']);
-    expect(F.cs.followUpById(dn[0].followup_id).status).toBe('shadow');
+    expect(arr('arrivalRequest').map((r) => r.status)).toEqual(['sent_seen']);
   });
-  it('approval mode stages pending rows; both dismiss decisions are accepted', () => {
-    setup({ rows: [arrRow()], autopilot: { followUp: { actions: { offsiteUpdate: { mode: 'off' }, arrivalOffsiteUpdate: { mode: 'approval' }, arrivalDealerNote: { mode: 'approval' } } } } });
+  it('a Decisiv-routed arrivalRequest survives a later-day Relay comment of ours (only the routed channel covers it)', () => {
+    setup({ rows: [arrRow({ asistSrUrl: EST_URL, fullConversation: '11/26 - zsantiag: tow requested to dealer' })] });
     pass();
-    expect(arr('arrivalOffsiteUpdate')[0].status).toBe('pending');
-    expect(arr('arrivalDealerNote')[0].status).toBe('pending');
-    expect(env.ap.review('unit:U100', 'dismiss-followup:arrivalOffsiteUpdate').status).toBe('dismissed');
-    expect(env.ap.review('unit:U100', 'dismiss-followup:arrivalDealerNote').status).toBe('dismissed');
-    const led = F.cs.ledgerFor('U100', EP).filter((l) => l.source === 'autopilot').map((l) => [l.channel, l.status]).sort();
-    expect(led).toEqual([['decisiv', 'dismissed'], ['relay', 'dismissed']]);
-    env.clock.advance(5 * MIN);
+    const a = arr('arrivalRequest');
+    expect(a.length).toBe(1);
+    expect(a[0]).toMatchObject({ status: 'pending', ref: { refMode: 'dealer' } });
+    env.clock.t = at(29, 13);
+    env.world.lastOkAt = env.clock.t - H;
+    env.world.rows[0].fullConversation = '11/29 - zsantiag: unit checked in at dealer\n11/26 - zsantiag: tow requested to dealer';
     pass();
-    expect(fus().filter((r) => /^arrival/.test(r.action) && r.status === 'pending')).toEqual([]);
+    expect(arr('arrivalRequest')).toEqual([expect.objectContaining({ followup_id: a[0].followup_id, status: 'pending' })]);
+  });
+  it('the dismiss decision is accepted and writes a Relay ledger row; a unit already at the dealer stages nothing', () => {
+    setup({ rows: [arrRow()] });
+    pass();
+    expect(arr('arrivalRequest')[0].status).toBe('pending');
+    expect(env.ap.review('unit:U100', 'dismiss-followup:arrivalRequest').status).toBe('dismissed');
+    const led = F.cs.ledgerFor('U100', 'wr-1:none').filter((l) => l.source === 'autopilot').map((l) => [l.channel, l.status]);
+    expect(led).toEqual([['relay', 'dismissed']]);
+    setup({ rows: [arrRow({ offsiteStage: 'repair', offsiteStageSince: iso(at(24, 9)) })] });
+    pass();
+    expect(fus().filter((r) => /^arrival/.test(r.action))).toEqual([]);
+  });
+  it('an open arrivalOffsiteUpdate / arrivalDealerNote row from before the change closes through the normal !it path', () => {
+    setup({ rows: [arrRow()] });
+    for (const action of ['arrivalOffsiteUpdate', 'arrivalDealerNote']) {
+      F.cs.upsertFollowUp({ action, template: action === 'arrivalDealerNote' ? 'STATUS_CHECK' : 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts: { arrivedAt: ARR },
+        ref: { refMode: 'relay' }, why: [], episodeKey: 'wr-1:none', fingerprint: 'old-' + action, escalate: false },
+      { unitId: 'U100', caseId: null, mode: 'shadow', newEvidenceAt: null, now: NOW - H, restageGapMs: DAY, resolver: { lastOffsiteAt: null, lastRelayClaimAt: null, norm: null } });
+    }
+    expect(arr('arrivalOffsiteUpdate').map((r) => r.status)).toEqual(['shadow']);
+    pass();
+    for (const action of ['arrivalOffsiteUpdate', 'arrivalDealerNote']) expect(arr(action).map((r) => r.status)).toEqual(['closed']);
+    expect(arr('arrivalRequest').length).toBe(1);
   });
 });
-
 describe('repair timeline §11.2: AWAITING_TOW closes a pending COMPLETE_FLAG on the next pass (320170)', () => {
   it('a completeFlag staged while the record read "ready" closes once the unit reads as awaiting its tow', () => {
     const NOW2 = U320170.NOW;

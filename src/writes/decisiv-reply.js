@@ -29,9 +29,10 @@
  *     loadCaseRoster tries subcase_dealer first (narrower case roster), then
  *     dealer, and takes the first non-empty list that is not directory-sized
  *     (> DIRECTORY_SIZE entries, which is what a wrong id/filter returns: the
- *     whole dealer directory, ~212 people). Both empty -> DECISIV_NO_ROSTER;
- *     only directory-sized lists -> DECISIV_ROSTER_TOO_BROAD. Nothing can be
- *     staged in either case.
+ *     whole dealer directory, ~212 people). Both empty -> DECISIV_NO_ROSTER.
+ *     Only directory-sized lists -> scoped to the dealer-side people engaged
+ *     on the feed (scoped:'engagement'); nobody engaged on the list ->
+ *     DECISIV_ROSTER_TOO_BROAD. Nothing can be staged in either failure case.
  *
  * Logs carry codes and counts only, never text, names, emails or UUIDs.
  */
@@ -212,24 +213,59 @@ function buildReplyRequest(payload, noteId) {
 async function _fetchRoster(srUrl, id, filter) {
   try {
     const list = _rosterList(await _api().apiGetForCase(srUrl, rosterPath(id, filter)));
-    return { ok: true, filter, total: list.length, contacts: normalizeRoster(list) };
+    return { ok: true, filter, total: list.length, contacts: normalizeRoster(list), raw: list };
   } catch (e) {
     return { ok: false, filter, code: _code(e) };
   }
 }
 
+// { filter, contacts } from the first directory-sized list (filter order) that
+// keeps at least one engaged dealer-side contact, else null. The raw list is
+// matched before normalizeRoster so its MAX_ROSTER cap cannot drop an engaged
+// person from a 212-entry directory.
+function _scopeByEngagement(tried, scopeIds) {
+  const ids = scopeIds instanceof Set ? scopeIds : new Set();
+  let rec;
+  try { rec = require('./decisiv-recipients'); } catch (_) { return null; }
+  for (const r of tried) {
+    if (!r.ok || r.total <= DIRECTORY_SIZE) continue;
+    const picked = ids.size
+      ? r.raw.filter((c) => c && typeof c === 'object' && ids.has(String(c.id == null ? '' : c.id).trim().toLowerCase()))
+      : [];
+    const contacts = rec.scopeRosterByEngagement(normalizeRoster(picked), ids);
+    _log('[decisiv-reply] roster ' + r.filter + ' scoped by engagement: engaged=' + ids.size + ' kept=' + contacts.length);
+    if (contacts.length && contacts.length <= DIRECTORY_SIZE) return { filter: r.filter, contacts };
+  }
+  return null;
+}
+
 /**
- * { ok, caseId, filter, contacts } | { ok:false, code }. Reads the parent
+ * { ok, caseId, filter, contacts, scoped? } | { ok:false, code }. Reads the parent
  * estimate's activity_logs first; caseId is the latest note's estimate_id (or
  * the parent id when the note has none). caseId is the roster estimate_id
  * param and becomes the reply URL's estimate segment and subject_id.
  * Tries ROSTER_FILTERS in order; the first non-empty, case-sized list wins.
+ *
+ * Engagement scoping (FEAT-5 item 8b, option b; probe livecheck-roster.json):
+ * on live cases every id / group_id / filter combination returns the dealer
+ * directory (173 or 212 people), so when no filter gives a case-sized list,
+ * the first directory-sized list is cut down to the dealer-side people who
+ * authored or received a note on the feed (decisiv-recipients
+ * engagedDealerIds), Amazon-side contacts excluded, and returned with
+ * scoped:'engagement'. An empty cut, or one still above DIRECTORY_SIZE, fails
+ * closed with DECISIV_ROSTER_TOO_BROAD: a directory-sized list is never
+ * returned unscoped.
+ *
+ * caseIdHint (the row's Decisiv case id, digits) is compared with the case id
+ * from the feed and the result is logged. It never changes the roster id or
+ * the reply target: the probe showed the id does not narrow the roster, and a
+ * different sub-case's id (a 1-person roster) must not stand in for the case.
  */
-async function loadCaseRoster({ estimateId, srUrl } = {}, opts = {}) {
+async function loadCaseRoster({ estimateId, srUrl, caseIdHint } = {}, opts = {}) {
   const est = _digits(estimateId);
   if (!est || !srUrl) return { ok: false, code: 'DECISIV_BAD_REF' };
   const withEngagement = !!(opts && opts.withEngagement);
-  const latest = await latestNoteId({ estimateId: est, srUrl }, { withEngagement });
+  const latest = await latestNoteId({ estimateId: est, srUrl }, { withEngagement, withScope: true });
   if (!latest || !latest.ok) {
     const code = (latest && latest.code) || 'DECISIV_NO_NOTE';
     _log('[decisiv-reply] roster failed: ' + code);
@@ -237,6 +273,8 @@ async function loadCaseRoster({ estimateId, srUrl } = {}, opts = {}) {
   }
   const caseId = _digits(latest.caseId);
   if (!caseId) { _log('[decisiv-reply] roster failed: DECISIV_NO_CASE_ID'); return { ok: false, code: 'DECISIV_NO_CASE_ID' }; }
+  const hint = _digits(caseIdHint);
+  _log('[decisiv-reply] case id hint: ' + (!hint ? 'none' : (hint === caseId ? 'matches the case id' : 'differs from the case id')));
   const tried = [];
   for (const filter of ROSTER_FILTERS) {
     const r = await _fetchRoster(srUrl, caseId, filter);
@@ -247,6 +285,12 @@ async function loadCaseRoster({ estimateId, srUrl } = {}, opts = {}) {
       if (withEngagement) ok.engaged = Array.isArray(latest.engaged) ? latest.engaged : [];
       return ok;
     }
+  }
+  const scoped = _scopeByEngagement(tried, latest.scopeIds);
+  if (scoped) {
+    const ok = { ok: true, caseId, filter: scoped.filter, contacts: scoped.contacts, scoped: 'engagement' };
+    if (withEngagement) ok.engaged = Array.isArray(latest.engaged) ? latest.engaged : [];
+    return ok;
   }
   let code = 'DECISIV_NO_ROSTER';
   if (tried.some((r) => r.ok && r.contacts.length)) code = 'DECISIV_ROSTER_TOO_BROAD';
@@ -282,6 +326,12 @@ async function latestNoteId({ estimateId, srUrl } = {}, opts = {}) {
     let engaged = [];
     try { engaged = require('./decisiv-recipients').engagementFromNotes(json); } catch (_) { engaged = []; }
     out.engaged = engaged;
+  }
+  // Dealer-side contact ids on every non-draft note of the page (roster scoping). Never throws.
+  if (opts && opts.withScope) {
+    let ids = new Set();
+    try { ids = require('./decisiv-recipients').engagedDealerIds(json); } catch (_) { ids = new Set(); }
+    out.scopeIds = ids;
   }
   return out;
 }

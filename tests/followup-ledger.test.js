@@ -96,6 +96,14 @@ describe('fingerprints (MF-2)', () => {
     expect(L.itemFp(Object.assign({}, item, { action: 'proposalText' }), { episodeKey: EK, cycleAt: at(27) }))
       .not.toBe(L.itemFp(Object.assign({}, item, { action: 'proposalText' }), { episodeKey: EK, cycleAt: at(25) }));
   });
+  it('FEAT-1: updateRequestRelay uses the repeat cycle like updateRequest (ETR_CONFIRMATION excepted)', () => {
+    const r = Object.assign({}, item, { action: 'updateRequestRelay' });
+    expect(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) })).toBe(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) }));
+    expect(L.itemFp(r, { episodeKey: EK, cycleAt: at(27) })).not.toBe(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) }));
+    expect(L.itemFp(r, { episodeKey: EK, cycleAt: at(25) })).not.toBe(L.itemFp(item, { episodeKey: EK, cycleAt: at(25) }));
+    const e = Object.assign({}, r, { template: 'ETR_CONFIRMATION' });
+    expect(L.itemFp(e, { episodeKey: EK, cycleAt: at(25) })).toBe(L.itemFp(e, { episodeKey: EK, cycleAt: at(27) }));
+  });
   it('ETR_CONFIRMATION with the same ETR -> same fp regardless of cycle; a new ETR -> new fp', () => {
     const e = { action: 'updateRequest', template: 'ETR_CONFIRMATION', asks: [{ key: 'ETR_CONFIRM' }], facts: { etr: '2026-11-30' } };
     expect(L.itemFp(e, { episodeKey: EK, cycleAt: at(25) })).toBe(L.itemFp(e, { episodeKey: EK, cycleAt: at(27) }));
@@ -200,6 +208,21 @@ describe('Relay message join and local copies', () => {
     expect(m.map((x) => [x.text, x.at, x.side, x.atFallback])).toEqual([
       ['first', at(26, 8), 'amazon', false], ['second', at(26, 15), 'amazon', false], ['vendor note', at(27, 12), 'vendor', true],
     ]);
+  });
+  it('FEAT-2: internal comes from the matched relayFacts event; no event or no flag -> null; isExternalVendorMsg', () => {
+    const conv = ['11/26 - COX: shared note', '11/26 - COX: internal note', '11/27 - RelayGarage: Please confirm', '11/27 - KOONER: no event'].join('\n');
+    const ev = [rel(at(26, 8), 'COX', 'vendor'), Object.assign(rel(at(26, 15), 'COX', 'vendor'), { internal: true }), rel(at(27, 9), 'RelayGarage', 'system')];
+    const m = L.relayMessages(base({ fullConversation: conv, relayFacts: { facts: [], events: ev } }), { now: NOW, episode: EP });
+    expect(m.map((x) => [x.text, x.side, x.internal])).toEqual([
+      ['shared note', 'vendor', false], ['internal note', 'vendor', true], ['Please confirm', 'system', false], ['no event', 'vendor', null],
+    ]);
+    expect(m.map(L.isExternalVendorMsg)).toEqual([true, false, false, false]);
+    const noFlag = Object.assign(rel(at(26, 8), 'COX', 'vendor'));
+    delete noFlag.internal;
+    expect(L.relayMessages(base({ fullConversation: '11/26 - COX: x', relayFacts: { facts: [], events: [noFlag] } }), { now: NOW, episode: EP })[0].internal).toBe(null);
+    expect(L.isExternalVendorMsg({ side: 'vendor', internal: false, phase: 'tow' })).toBe(false);
+    expect(L.isExternalVendorMsg({ side: 'amazon', internal: false })).toBe(false);
+    expect(L.isExternalVendorMsg(null)).toBe(false);
   });
   it('messageForFact: within 60 s, or the single Amazon message of a fallback-dated day', () => {
     const msgs = [{ at: at(26, 9), side: 'amazon', atFallback: false }, { at: at(27, 12), side: 'amazon', atFallback: true }];

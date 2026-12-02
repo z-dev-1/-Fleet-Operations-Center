@@ -1013,9 +1013,11 @@ export const FOLLOW_UP_TITLES = Object.freeze({
   OFFSITE_UPDATE: 'OFFSITE',
   JUSTME_QUESTION: '\u2753',
   COMPLETE_FLAG: '\u2705 REPAIR COMPLETE',
+  TOW_CHECK: 'TOW CHECK',
+  ARRIVAL_DIAG_ETA: 'ARRIVAL - DIAGNOSIS ETA',
 });
 export const FOLLOW_UP_TEMPLATE_IDS = Object.freeze(['CONFIRMATION_NEEDED', 'FOLLOW_UP', 'UPDATE_REQUEST_REVISED', 'PARTS_UPDATE_REQUEST',
-  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST']);
+  'ETR_CONFIRMATION', 'STATUS_CHECK', 'UPDATE_REQUEST', 'TOW_CHECK', 'ARRIVAL_DIAG_ETA']);
 const FU_REF_MODES = Object.freeze(['dealer', 'relay', 'proposal', 'dtna']);
 const FU_REASON_TEMPLATES = Object.freeze(['UPDATE_REQUEST', 'UPDATE_REQUEST_REVISED', 'FOLLOW_UP', 'PARTS_UPDATE_REQUEST']);
 const FU_MAX_LINES = 10;
@@ -1023,9 +1025,10 @@ const FU_ASK_KEY_RE = /^[A-Z_]{2,20}$/;
 const FU_ASK_TEXT_RE = /^[A-Z0-9 /#(),.:_+-]{1,120}$/;
 const FU_CONFIRM_TEXT_RE = /^[A-Z0-9 /,.()-]{1,160}$/;
 const FU_URL_RE = /https?:\/\/[^\s]+/gi;
+const FU_WR_ID_RE = /^[A-Za-z0-9-]{4,64}$/;
 // Internal facts never reach dealer text (same list as main autopilot offsite-followup INTERNAL_FACT_KEYS).
 const FU_INTERNAL_FACT_KEYS = Object.freeze(['serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName',
-  'destinationCity', 'destinationState', 'towHint', 'signals', 'lifecycleState']);
+  'destinationCity', 'destinationState', 'towHint', 'signals', 'lifecycleState', 'priorWrs']);
 const FU_ID_RE = /^[A-Z0-9][A-Z0-9_+./-]{0,39}$/i;
 
 function _fuPlain(v) {
@@ -1090,6 +1093,23 @@ export function arrivalLine(arrivedAt) {
   return ARRIVAL_TITLE + ' ' + _fuMd(arrivedAt) + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0')
     + (h < 12 ? ' AM' : ' PM') + ' PER GPS';
 }
+// Autopilot defects item 6: the TOW_CHECK fact line, or null without tow facts (twin of main relay-action-draft.js towLine).
+export function towLine(f) {
+  const x = _fuPlain(f) ? f : {};
+  const created = typeof x.towCreatedAt === 'number' && Number.isFinite(x.towCreatedAt) ? x.towCreatedAt : null;
+  const dir = _fuStr(x.towDirection);
+  if (created == null && !dir) return null;
+  const route = [_fuStr(x.unit), (_fuStr(x.towFrom) || '?') + ' \u2192 ' + (_fuStr(x.towTo) || '?')].filter(Boolean).join(' ');
+  const tail = [];
+  if (created != null) {
+    const d = new Date(created);
+    const h = d.getHours();
+    tail.push('WR CREATED ' + _fuMd(created) + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0') + (h < 12 ? ' AM' : ' PM'));
+  }
+  if (typeof x.towHours === 'number' && Number.isFinite(x.towHours) && x.towHours >= 0) tail.push(Math.floor(x.towHours) + ' H AGO');
+  tail.push('NO PICKUP/COMPLETION SEEN');
+  return 'TOW ' + route + (dir ? ' (' + dir + ')' : '') + ': ' + tail.join(', ');
+}
 /** The Offsite Update text with the arrival line after its first line (unchanged without a valid arrivedAt). */
 export function withArrivalLine(text, arrivedAt) {
   const line = arrivalLine(arrivedAt);
@@ -1145,6 +1165,18 @@ function _renderFollowUp(facts, slots, fu, contacts) {
       const t = _fuStr(_fuPlain(c) ? c.text : c).toUpperCase();
       if (FU_CONFIRM_TEXT_RE.test(t)) known.push(t.replace(/\.$/, '') + '.');
     }
+  } else if (id === 'TOW_CHECK') {
+    const tl = towLine(f);
+    if (tl) known.push(tl);
+  } else if (id === 'ARRIVAL_DIAG_ETA') {
+    // Autopilot defects item 7 (twin of main): arrival time, dealer city, complaint and the WR.
+    const al = arrivalLine(f.arrivedAt);
+    if (al) known.push(al);
+    const city = [_fuStr(f.dealerCity), _fuStr(f.dealerState)].filter(Boolean).join(', ');
+    if (city) known.push('DEALER LOCATION: ' + city);
+    const complaint = _fuCleanSlot(f.complaint, contacts).slice(0, 120);
+    if (complaint) known.push('COMPLAINT: ' + complaint);
+    if (FU_WR_ID_RE.test(_fuStr(f.wrId))) known.push('WR: ' + _fuStr(f.wrId));
   }
   const calls = Number(f.callAttempts) || 0;
   let note = null;
@@ -1301,11 +1333,14 @@ export async function openDecisivReplyModal(unit, ref, deps, opts) {
   if (!r0) { d.toast.show('error', _decisivErr('DECISIV_BAD_REF')); return; }
   if (!d.bridge || typeof d.bridge.decisivReplyRoster !== 'function') { d.toast.show('error', 'Decisiv reply bridge unavailable.'); return; }
   d.toast.show('info', 'Loading the Decisiv case roster\u2026', 3000);
+  // The row's Decisiv case id from the Autopilot follow-up path (digits only), sent to main as a hint.
+  const hintRaw = String(opts && typeof opts === 'object' && opts.caseIdHint != null ? opts.caseIdHint : '').trim();
+  const hint = /^\d{1,15}$/.test(hintRaw) ? { caseIdHint: hintRaw } : {};
   let roster;
   try {
-    roster = await d.bridge.decisivReplyRoster(fu
+    roster = await d.bridge.decisivReplyRoster(Object.assign(fu
       ? { estimateId: r0.estimateId, srUrl: r0.srUrl, unit: u.equipmentId, escalate: fu.escalate }
-      : { estimateId: r0.estimateId, srUrl: r0.srUrl, unit: u.equipmentId });
+      : { estimateId: r0.estimateId, srUrl: r0.srUrl, unit: u.equipmentId }, hint));
   }
   catch (e) { roster = { ok: false, code: (e && e.message) || 'unknown' }; }
   if (!roster || !roster.ok) { d.toast.show('error', _decisivErr(roster && (roster.code || roster.error))); return; }
@@ -1399,7 +1434,7 @@ export async function openDecisivReplyModal(unit, ref, deps, opts) {
     d.toast.show('info', 'Waiting for your approval\u2026', 3000);
     let r;
     try {
-      r = await d.bridge.decisivReply({ unit: u.equipmentId, estimateId: r0.estimateId, srUrl: r0.srUrl, caseId, text, recipients: ids });
+      r = await d.bridge.decisivReply(Object.assign({ unit: u.equipmentId, estimateId: r0.estimateId, srUrl: r0.srUrl, caseId, text, recipients: ids }, hint));
     } catch (e) { r = { ok: false, error: e && e.message }; }
     const o = outcomeMessage(r, 'Decisiv reply');
     if (r && r.outcome === 'sent') o.text = 'Reply posted to Decisiv case ' + caseId + ' for ' + ids.length + ' recipient(s).';

@@ -5,7 +5,7 @@
  * timer of its own. A _running guard and a 4.5-minute minimum gap keep it to one run per cycle.
  *
  * Steps: (1) note watch; (2) buildUnit for every down unit and every unit with an open episode;
- * (3) location refresh (units with a confirmed transition are built again); (4) AI summaries;
+ * (3) location refresh (units with a confirmed transition are built again); (3b) repair journey; (4) AI summaries;
  * (5) notes:updated { unitId, rt: { rev } } for every unit whose rev changed; (6) daily retention.
  */
 
@@ -91,6 +91,12 @@ async function run(opts) {
         for (const id of (out.location && out.location.changed) || []) if (byId.has(id)) buildOne(byId.get(id));
       } catch (e) { log.warn('[rt] location refresh failed (non-fatal): ' + e.message); }
     }
+
+    // (3b) unit repair journey (autopilot defects item 4): bounded WR detail reads, warm AAP session only
+    try {
+      const J = d.journey || require('./journey');
+      out.journey = await J.refresh({ rows: targets, now, stores, deps: Object.assign({ rtStore: S, log }, d.journeyDeps || {}) });
+    } catch (e) { log.warn('[rt] journey refresh failed (non-fatal): ' + e.message); }
 
     // (4) AI summaries (down units only, under the caps)
     if (cfg.ai.enabled) {

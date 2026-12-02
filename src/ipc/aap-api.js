@@ -330,6 +330,10 @@ function registerAapApiIPC(ctx) {
         }
       } catch (e) { logger.warn('[load-via-api] fact refresh skipped: ' + e.message); }
 
+      // 4) Unit repair journey (autopilot defects item 4): row.journey (follow-up key) before the save.
+      try { require('../repair-timeline/journey').stampRows(rows, { prevRows: (store.load('fleetData', {}) || {}).rows }); }
+      catch (e) { logger.warn('[load-via-api] journey stamp skipped: ' + e.message); }
+
       const now = new Date().toISOString();
       const outPayload = {
         rows,
@@ -403,6 +407,8 @@ function registerAapApiIPC(ctx) {
               woFacts.refreshFleetFacts(rows, xf);
             }
           } catch (e) { logger.warn('[data-source] fact refresh skipped: ' + e.message); }
+          try { require('../repair-timeline/journey').stampRows(rows, { prevRows: (store.load('fleetData', {}) || {}).rows }); }
+          catch (e) { logger.warn('[data-source] journey stamp skipped: ' + e.message); }
           const now = new Date().toISOString();
           const out = { rows, count: rows.length, unavailableCount: ds.unavailableCount, syncedAt: now, scrapedAt: now, stale: false, source: 'aap-api' };
           store.save('fleetData', out);

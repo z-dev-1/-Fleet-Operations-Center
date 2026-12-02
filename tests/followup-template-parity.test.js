@@ -63,7 +63,43 @@ describe('main vs renderer follow-up branch', () => {
       }
     }
   }
-  it('covers 17 fixtures x 7 templates x 4 refModes', () => { expect(n).toBe(17 * 7 * 4); });
+  it('covers 17 fixtures x 9 templates x 4 refModes', () => { expect(n).toBe(17 * 9 * 4); });
+  it('FEAT-4 item 7: ARRIVAL_DIAG_ETA is a twin in both renderers; with arrival facts both print the same lines, without them none', () => {
+    expect(RAD.FU_TEMPLATE_IDS).toContain('ARRIVAL_DIAG_ETA');
+    expect(RAD.TITLES.ARRIVAL_DIAG_ETA).toBe('ARRIVAL - DIAGNOSIS ETA');
+    const arrivedAt = new Date(2026, 10, 27, 14, 5).getTime();
+    const af = { unit: 'U100', dealerName: 'Example Truck Center', dealerCity: 'Avon', dealerState: 'MA', component: 'Engine', caseNo: '21500001', ro: '55',
+      arrivedAt, complaint: 'Engine / Check engine light', wrId: 'abc12345-0000-1111-2222-333344445555', downtimeDays: 3, refUrl: EST };
+    const asks = [A('DIAGNOSIS', 'DIAGNOSIS ETA'), A('ESTIMATE_ETA', 'DIAGNOSTIC ESTIMATE')];
+    for (const refMode of ['relay', 'dealer', 'dtna', 'proposal']) {
+      const main = RAD.renderUpdateRequest(af, {}, { followUp: { templateId: 'ARRIVAL_DIAG_ETA', asks, refMode } }).text;
+      expect(ra.renderFollowUpText('ARRIVAL_DIAG_ETA', af, {}, { asks, refMode })).toBe(main);
+    }
+    const lines = RAD.renderUpdateRequest(af, {}, { followUp: { templateId: 'ARRIVAL_DIAG_ETA', asks, refMode: 'dealer' } }).text.split('\n');
+    expect(lines).toEqual(['ARRIVAL - DIAGNOSIS ETA - EXAMPLE TRUCK CENTER - U100 - ENGINE', 'UNIT ARRIVED 11/27 2:05 PM PER GPS', 'DEALER LOCATION: AVON, MA',
+      'COMPLAINT: ENGINE / CHECK ENGINE LIGHT', 'WR: ABC12345-0000-1111-2222-333344445555', 'NEED:', ' 1. DIAGNOSIS ETA', ' 2. DIAGNOSTIC ESTIMATE',
+      'DOWNTIME: 3 DAYS', 'REF: CASE 21500001 \u00B7 RO 55']);
+    expect(RAD.renderUpdateRequest({}, {}, { followUp: { templateId: 'ARRIVAL_DIAG_ETA' } }).text).toBe('ARRIVAL - DIAGNOSIS ETA');
+    expect(ra.renderFollowUpText('ARRIVAL_DIAG_ETA', {}, {}, {})).toBe('ARRIVAL - DIAGNOSIS ETA');
+  });
+  it('FEAT-3 item 6: TOW_CHECK is a twin in both renderers; with tow facts both print the same tow line, without them none', () => {
+    expect(RAD.FU_TEMPLATE_IDS).toContain('TOW_CHECK');
+    expect(RAD.TITLES.TOW_CHECK).toBe('TOW CHECK');
+    const created = new Date(2026, 10, 27, 14, 5).getTime();
+    const tf = { unit: 'U321908', towWrId: 'w-tow', towFrom: 'ABE40', towTo: 'MIMY01', towDirection: 'yard-to-yard', towCreatedAt: created, towHours: 25, downtimeDays: 3 };
+    const asks = [A('CURRENT_STATUS', 'PLEASE CONFIRM TOW ETA / PICKUP STATUS')];
+    for (const refMode of ['relay', 'dealer']) {
+      const main = RAD.renderUpdateRequest(tf, {}, { followUp: { templateId: 'TOW_CHECK', asks, refMode, escalate: true } }).text;
+      expect(ra.renderFollowUpText('TOW_CHECK', tf, {}, { asks, refMode, escalate: true })).toBe(main);
+      expect(main.split('\n')).toEqual(['TOW CHECK - U321908', 'TOW U321908 ABE40 \u2192 MIMY01 (YARD-TO-YARD): WR CREATED 11/27 2:05 PM, 25 H AGO, NO PICKUP/COMPLETION SEEN',
+        'NEED:', ' 1. PLEASE CONFIRM TOW ETA / PICKUP STATUS', 'DOWNTIME: 3 DAYS']);
+    }
+    expect(ra.towLine(tf)).toBe(RAD.towLine(tf));
+    expect(RAD.towLine({ unit: 'U1', towDirection: 'to-dealer' })).toBe('TOW U1 ? \u2192 ? (to-dealer): NO PICKUP/COMPLETION SEEN');
+    expect(RAD.towLine({})).toBe(null);
+    expect(ra.towLine(null)).toBe(null);
+    expect(RAD.renderUpdateRequest({}, {}, { followUp: { templateId: 'TOW_CHECK' } }).text).toBe('TOW CHECK');
+  });
   it('refMode dtna: both twins print the DTNA case number (never a URL) and the RO', () => {
     const f = Object.assign({}, BASE, { dtnaCaseNo: '15739936' });
     const asks = [A('ETR', 'ETR')];

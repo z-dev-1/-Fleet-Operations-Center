@@ -129,6 +129,10 @@ async function _tickFleet() {
         woFacts.refreshFleetFacts(rows, xf);
       }
     } catch (e) { logger.warn('[standby-daemon] fact refresh skipped: ' + e.message); }
+    // Unit repair journey (autopilot defects item 4): row.journey (follow-up key) before the save, from the rt
+    // store or carried forward from the previous fleetData.
+    try { require('../repair-timeline/journey').stampRows(rows, { prevRows: (store.load('fleetData', {}) || {}).rows }); }
+    catch (e) { logger.warn('[standby-daemon] journey stamp skipped: ' + e.message); }
     const now = new Date().toISOString();
     const out = { rows, count: rows.length, unavailableCount: ds.unavailableCount, scrapedAt: now, syncedAt: now, stale: false, source: 'aap-api-standby' };
     store.save('fleetData', out);              // shared key → auto-published if leader (Stage 9)

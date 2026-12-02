@@ -4,7 +4,8 @@
  * §B5; mandatory fixes MF-3, MF-8, MF-9). Pure: no I/O, no clock reads, no AI.
  *
  * evaluate(input) decides, for one down unit, what (if anything) to stage: an Offsite Update
- * Relay comment, a dealer template (or proposal text when the unit has no Decisiv reply ref),
+ * Relay comment, a dealer template (routeOf: Decisiv reply, DTNA, a Relay Garage WR comment, or
+ * proposal text only when the unit has no Relay Garage work order),
  * a dealer question for the user's private channel, or an internal repair-complete flag. Gates
  * G1-G9 run in order. The input is exactly { row, canonicalUnit, decisivCase, dtnaCase, ledger,
  * commitments, partsEtas, caseReasons, aiVendorFollowUp, now, cfg }; follow-up item rows are
@@ -17,6 +18,10 @@ const T = require('./fu-timing');
 const CM = require('./fu-commitments');
 const A = require('./fu-asks');
 const CE = require('./completion-evidence');
+const WK = require('./wr-kind');
+const TOW = require('./tow');
+const ARR = require('./arrival');
+const OOS = require('./out-of-scope');
 
 const DAY = T.DAY;
 const HOUR = T.HOUR;
@@ -28,15 +33,17 @@ const GATES = Object.freeze({
   FAR_ETR_QUIET: 'FAR_ETR_QUIET', COMMITMENT_PENDING: 'COMMITMENT_PENDING', DUPLICATE_PENDING: 'DUPLICATE_PENDING',
   DISMISSED: 'DISMISSED', ANSWERED: 'ANSWERED', OUR_NOTE_COOLDOWN: 'OUR_NOTE_COOLDOWN', NOTHING_DUE: 'NOTHING_DUE',
   NO_NEW_OFFSITE_FACTS: 'NO_NEW_OFFSITE_FACTS', RELAY_CURRENT: 'RELAY_CURRENT', AWAITING_TOW: 'AWAITING_TOW',
+  TOW_WO: 'TOW_WO', OUT_OF_SCOPE_1P: 'OUT_OF_SCOPE_1P',
 });
 const INTERNAL_FACT_KEYS = Object.freeze([
   'serviceUrl', 'decisivUrl', 'aapExpectedCompletedAt', 'destinationName', 'destinationCity', 'destinationState',
-  'towHint', 'signals', 'lifecycleState',
+  'towHint', 'signals', 'lifecycleState', 'priorWrs',
 ]);
 const DEFAULTS = Object.freeze({
   scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, preEtrBusinessDays: 1,
   businessDays: true, commitmentGraceHours: 3, escalateNoUpdateDays: 3, escalateOnCallAttempts: true,
   ourAskCooldownHours: 48, closeThresholdHours: 4, maxAsks: 3,
+  towNudgeHours: TOW.DEFAULT_NUDGE_HOURS, towBreachHours: TOW.DEFAULT_BREACH_HOURS,
 });
 const PART_RE = /^[A-Z0-9][A-Z0-9_+./-]{0,39}$/i;
 
@@ -136,6 +143,57 @@ function _ownedDecisivUrl(r) {
   return null;
 }
 
+// ── Route (autopilot defects item 2, user decision 3) ──────────────────────
+const ROUTE_ACTION = Object.freeze({ decisiv: 'updateRequest', dtna: 'dtnaUpdateRequest', relay: 'updateRequestRelay', proposal: 'proposalText' });
+const ROUTE_REF_MODE = Object.freeze({ decisiv: 'dealer', dtna: 'dtna', relay: 'relay', proposal: 'proposal' });
+/**
+ * routeOf(row, { ref, dtnaOn, dtnaWhy }) -> { route, vendorSync, why[] }. First match wins:
+ * a Decisiv reply ref -> 'decisiv'; a usable DTNA ref -> 'dtna'; any Relay Garage work order ->
+ * 'relay' whatever the vendor integration (integration only sets vendorSync: 'vendor_system' when
+ * the comment also reaches the vendor's own system, else 'rg_only'); no work order -> 'proposal'.
+ */
+function routeOf(row, opts) {
+  const r = _isObj(row) ? row : {};
+  const o = _isObj(opts) ? opts : {};
+  if (o.ref) return { route: 'decisiv', vendorSync: null, why: [] };
+  if (o.dtnaOn) return { route: 'dtna', vendorSync: null, why: [] };
+  const why = o.dtnaWhy ? [o.dtnaWhy] : [];
+  if (_s(r.workRequestId).trim()) {
+    const integ = WK.integrationOf(r);
+    if (integ === 'unknown') why.push('vendor integration unknown');
+    return { route: 'relay', vendorSync: integ === 'integrated' ? 'vendor_system' : 'rg_only', why };
+  }
+  why.push('no Relay Garage work order');
+  return { route: 'proposal', vendorSync: null, why };
+}
+
+// ── Follow-up episode key (autopilot defects item 5) ──────────────────────
+/** legacyKeyOf(row) -> the pre-journey key: workRequestId + ':' + the reply-ref estimate id (or 'none'). */
+function legacyKeyOf(row) {
+  const r = _isObj(row) ? row : {};
+  const ref = replyRefOf(r);
+  return _s(r.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+}
+/**
+ * journeyKeyOf(row) -> 'J:' + row.journey.id (one key per downtime episode, whatever WR is primary) when the row
+ * carries a journey; otherwise the legacy key. The controller and evaluate both use this, so they cannot drift.
+ */
+function journeyKeyOf(row) {
+  const r = _isObj(row) ? row : {};
+  const id = _isObj(r.journey) ? _s(r.journey.id).trim() : '';
+  return id ? 'J:' + id : legacyKeyOf(r);
+}
+/**
+ * legacyKeysOf(row) -> ['<wrId>:*', ...] for the row's WR and every journey member (the WR-based keys follow-up
+ * rows, ledger rows and commitments were written under before the journey key); [] without a journey.
+ */
+function legacyKeysOf(row) {
+  const r = _isObj(row) ? row : {};
+  if (!_isObj(r.journey) || !_s(r.journey.id).trim()) return [];
+  const ids = [_s(r.workRequestId).trim()].concat((Array.isArray(r.journey.members) ? r.journey.members : []).map((m) => (_isObj(m) ? _s(m.wrId).trim() : '')));
+  return [...new Set(ids.filter(Boolean))].map((id) => id + ':*');
+}
+
 // ── Episode (MF-8) ─────────────────────────────────────────────────────────
 function episodeOf(row) {
   const r = _isObj(row) ? row : {};
@@ -231,7 +289,24 @@ function internalFactsOf(row, pred) {
     aapExpectedCompletedAt: _first(row.aapExpectedCompletedAt), destinationName: _first(row.destinationName),
     destinationCity: _first(row.destinationCity), destinationState: _first(row.destinationState),
     towHint: pred.towHint, signals: pred.signals.slice(), lifecycleState: _first(row.lifecycleState),
+    priorWrs: priorWrsOf(row),
   };
+}
+/**
+ * priorWrsOf(row) -> the retired WRs of the row's journey (autopilot defects item 10), oldest first. Internal context
+ * only: it is never a fact, never printed in a vendor-facing template, and no item targets one of these WRs.
+ */
+function priorWrsOf(row) {
+  const j = _isObj(row.journey) && Array.isArray(row.journey.members) ? row.journey : null;
+  if (!j) return [];
+  const cur = _s(row.workRequestId).trim();
+  return j.members.filter((m) => _isObj(m) && m.retiredAt && _s(m.wrId).trim() && _s(m.wrId).trim() !== cur)
+    .map((m) => ({
+      wrId: _s(m.wrId).trim(), vendor: _first(m.vendor), kind: _first(m.kind), status: _first(m.status), completedAt: _first(m.completedAt),
+      flags: _isObj(m.digest) && Array.isArray(m.digest.flags) ? m.digest.flags.slice() : [],
+      linkBasis: _isObj(m.link) ? _first(m.link.basis) : null,
+    }))
+    .sort((a, b) => (_ms(a.completedAt) || 0) - (_ms(b.completedAt) || 0));
 }
 
 // ── Questions to us (§B5.6) and canonical triggers ─────────────────────────
@@ -247,13 +322,34 @@ function _questionTrigger(row, cu, dc, episode, now, dtnaMsgs) {
     && L.isQuestionToUs(newestOff, [row.dealerName, dc.dealerShortName])) {
     return { trigger: null, noteAt: newestOff.at, noteSha: L.sha1(newestOff.text), side: newestOff.side };
   }
+  // Relay: only a verified external vendor comment (not Internal Only, not RelayGarage, not tow logistics) counts.
+  const relay = L.relayMessages(row, { now, episode });
+  const ext = relay.filter(L.isExternalVendorMsg);
+  // Only our vendor-visible Relay comments answer the vendor; an Internal Only note of ours does not.
+  const relayOurs = relay.filter((m) => m.side === 'amazon' && m.internal === false);
+  const lastOursAt = Math.max(newestOurs || 0, relayOurs.length ? relayOurs[relayOurs.length - 1].at : 0) || null;
+  const newestExt = ext.length ? ext[ext.length - 1] : null;
+  const vendorName = _first(row.vendor);
+  const extEntry = newestExt ? { side: 'dealer', text: newestExt.text, location: newestExt.author } : null;
+  // The author is matched against the dealer names and, separately, the vendor name.
+  if (newestExt && (lastOursAt == null || newestExt.at > lastOursAt)
+    && (L.isQuestionToUs(extEntry, [row.dealerName, dc.dealerShortName]) || L.isQuestionToUs(extEntry, [vendorName]))) {
+    return { trigger: null, noteAt: newestExt.at, noteSha: L.sha1(newestExt.text), side: 'vendor', askedBy: vendorName || _first(newestExt.author) };
+  }
   let trigger = null;
   const awaiting = cu.awaitingReply;
   if (cu.decisionRequired === true) trigger = 'decision_required';
   else if (cu.nextActionType === 'reply_to_vendor') trigger = 'reply_to_vendor';
   else if ((Array.isArray(awaiting) && awaiting.length) || (typeof awaiting === 'string' && awaiting.trim())) trigger = 'awaiting_reply';
   if (!trigger) return null;
-  return { trigger, noteAt: newestOff ? newestOff.at : 0, noteSha: L.sha1('canonical|' + trigger), side: newestOff ? newestOff.side : null };
+  // Canonical-only: no external message newer than our last message backs the trigger.
+  const newestAny = newestExt && (!newestOff || newestExt.at > newestOff.at) ? newestExt : newestOff;
+  const backed = !!newestAny && (lastOursAt == null || newestAny.at > lastOursAt);
+  return {
+    trigger, noteAt: newestOff ? newestOff.at : 0, noteSha: L.sha1('canonical|' + trigger),
+    side: backed ? (newestAny === newestExt ? 'vendor' : newestAny.side) : 'internal', canonicalOnly: !backed,
+    askedBy: backed && newestAny === newestExt ? vendorName || _first(newestExt.author) : null,
+  };
 }
 
 function _hasEpisodeEvidence(row, resolver, F, episode, dc, dtnaMsgs) {
@@ -281,6 +377,84 @@ function _commitmentsOf(list) {
   })).filter((c) => c.at != null);
 }
 
+function _mdHm(ms) {
+  const d = new Date(ms);
+  const h = d.getHours();
+  return _md(ms) + ' ' + (h % 12 || 12) + ':' + String(d.getMinutes()).padStart(2, '0') + (h < 12 ? ' AM' : ' PM');
+}
+/**
+ * towCheckItems({ row, now, cfg, episodeKey, internal }) -> [] | [towCheck item] (item 6 tow clock). From
+ * towNudgeHours without pickup / completion: an internal card. From towBreachHours: the same row escalates
+ * (tow_overdue) with a vendor-visible Relay Garage comment on the tow WR (routeOf on the tow WR).
+ */
+function towCheckItems(t) {
+  const row = t.row;
+  const pick = TOW.towWrOf(row);
+  if (!pick) return [];
+  const w = pick.wr;
+  const clk = TOW.towClock({ row, towWr: w, now: t.now, cfg: t.cfg });
+  if (!clk.stage) return [];
+  const towId = _s(w.workRequestId).trim();
+  const breach = clk.stage === 'breach';
+  const facts = {
+    unit: _first(row.equipmentId), towWrId: towId, towVendor: _first(w.vendor), towFrom: _first(clk.tow.from), towTo: _first(clk.tow.to),
+    towDirection: clk.tow.direction, towCreatedAt: clk.tow.createdAt, towHours: clk.hours, towStage: clk.stage,
+  };
+  const dd = downtimeDaysOf(row, t.now);
+  if (dd != null) facts.downtimeDays = dd;
+  const why = ['tow WR created ' + _mdHm(clk.tow.createdAt) + ', ' + clk.hours + ' h ago, no pickup/completion seen'];
+  let ref;
+  if (breach) {
+    // A tow WR is a Relay Garage WR, so routeOf gives relay; integration only sets vendorSync.
+    const rt = routeOf(w, {});
+    ref = { refMode: ROUTE_REF_MODE[rt.route], wrId: towId, vendorSync: rt.vendorSync, vendor: _first(w.vendor) };
+    for (const y of rt.why) why.push(y);
+    if (rt.route === 'relay' && rt.vendorSync !== 'vendor_system') why.push('tow vendor not integrated: also call the tow provider');
+  } else {
+    ref = { refMode: 'internal', wrId: towId, vendor: _first(w.vendor) };
+  }
+  return [{
+    action: 'towCheck', template: 'TOW_CHECK', asks: breach ? [{ key: 'CURRENT_STATUS', text: 'PLEASE CONFIRM TOW ETA / PICKUP STATUS' }] : [],
+    confirmAsks: [], facts, internal: t.internal, ref, repeat: null, commitment: null,
+    escalate: breach, escalateReason: breach ? 'tow_overdue' : null, why,
+    fingerprint: L.sha1(t.episodeKey + '|towCheck|' + towId + '|' + clk.stage),
+  }];
+}
+
+/** The AAP WR link of a WR id, built from the row's own serviceUrl (…/service/<primary id>); null when there is none. */
+function _serviceUrlOf(row, wrId) {
+  const u = _first(row.serviceUrl);
+  if (!u) return null;
+  if (_s(row.workRequestId).trim() === wrId) return u;
+  return /\/service\/[^/?#\s]+$/.test(u) ? u.replace(/[^/?#\s]+$/, encodeURIComponent(wrId)) : null;
+}
+/**
+ * mcsBuddyItems({ row, oos, now, internal, stampFp }) -> [mcsBuddyEscalation item] (autopilot defects item 9). An
+ * internal card that the user sends to the MCS Buddy (template MCS_OUT_OF_SCOPE, Slack text, never a vendor post).
+ * Fingerprint journeyKey|oos|<wrId>: at most one per 1P WR.
+ */
+function mcsBuddyItems(t) {
+  const { row, oos } = t;
+  const ownDtna = _ownedDtnaCaseNumber(row);
+  const facts = {
+    unit: _first(row.equipmentId), vendor: oos.vendor || null, wrId: oos.wrId, signals: oos.signals.slice(), quote: oos.quote || null,
+    outOfScopeAt: oos.at, ro: oos.wrId === _s(row.workRequestId).trim() ? _first(row.vendorWorkOrderId) : (oos.ro || null),
+    serviceUrl: _serviceUrlOf(row, oos.wrId), refUrl: _ownedDecisivUrl(row),
+    dtnaCaseNo: ownDtna && /^\d{1,12}$/.test(ownDtna) ? ownDtna : null, domicile: _first(row.domicileSite),
+  };
+  const dd = downtimeDaysOf(row, t.now);
+  if (dd != null) facts.downtimeDays = dd;
+  const why = ['1P out of scope: ' + oos.signals.join(', ')];
+  if (!oos.open) why.push('1P WR closed; no dealer work request in the journey yet');
+  const spec = {
+    action: 'mcsBuddyEscalation', template: 'MCS_OUT_OF_SCOPE', asks: [], confirmAsks: [], facts, internal: t.internal,
+    ref: { refMode: 'internal', wrId: oos.wrId, vendor: oos.vendor || null }, repeat: null, commitment: null,
+    escalate: false, escalateReason: null, why,
+  };
+  t.stampFp(spec, (k) => L.sha1(k + '|oos|' + oos.wrId));
+  return [spec];
+}
+
 /** evaluate(input) -> Evaluation (§B5). */
 function evaluate(input) {
   const x = _isObj(input) ? input : {};
@@ -291,9 +465,20 @@ function evaluate(input) {
   const cfg = _cfg(x.cfg);
   const pred = isOffsite(row, cu);
   const ref = replyRefOf(row);
-  const episodeKey = _s(row.workRequestId) + ':' + (ref ? ref.estimateId : 'none');
+  const episodeKey = journeyKeyOf(row);
+  // Ledger rows written under the WR-based keys of this journey still count (item 5 transition safety).
+  const ledgerKeys = [episodeKey].concat(legacyKeysOf(row));
+  // The concrete pre-journey keys ('<wrId>:<estimate|none>') of the journey's WRs. A card also carries the
+  // fingerprints it had under them (legacyFingerprints), so the controller keeps a card staged before the
+  // journey-key switch instead of closing it as 'changed' and staging a new row.
+  const priorKeys = legacyKeysOf(row).map((k) => k.slice(0, -1) + (ref ? ref.estimateId : 'none'));
+  const stampFp = (spec, fn) => {
+    spec.fingerprint = fn(episodeKey);
+    if (priorKeys.length) spec.legacyFingerprints = priorKeys.map(fn);
+    return spec;
+  };
   // DTNA-only unit: an owned DTNA case whose pulled cache entry has a repair order (the
-  // Post to DTNA path needs it) gets a dealer item; otherwise today's proposal path.
+  // Post to DTNA path needs it) gets a dealer item; otherwise routeOf falls through to the Relay WR.
   const dtnaRef = ref ? null : dtnaRefOf(row);
   const dtnaEntry = _isObj(x.dtnaCase) ? x.dtnaCase : null;
   let dtnaWhy = null;
@@ -309,7 +494,40 @@ function evaluate(input) {
     decision: 'none', items: [], gate: null, gateDetail: null, relayGate: null, watch: null,
     resolver: null, approval: null, last: null, episodeKey, predicate: pred,
   };
-  const done = (o) => Object.assign(base, o);
+  // Item 6: the tow clock item rides along on every outcome (an open tow WR primary or secondary).
+  const towItems = towCheckItems({ row, now, cfg, episodeKey, internal: internalFactsOf(row, pred) });
+  // Item 9: the MCS Buddy item rides along like the tow clock item (set after G0).
+  let oosItems = [];
+  const done = (o) => {
+    Object.assign(base, o);
+    if (towItems.length && !base.items.some((it) => it.action === 'towCheck')) base.items = base.items.concat(towItems);
+    if (oosItems.length && !base.items.some((it) => it.action === 'mcsBuddyEscalation')) {
+      base.items = base.items.concat(oosItems);
+      if (base.decision === 'none') base.decision = 'stage';
+    }
+    return base;
+  };
+
+  // G0: the primary WR is a tow and the unit has no open repair WR -> watch the tow only.
+  const towPick = TOW.towWrOf(row);
+  if (towPick && towPick.primary && !TOW.hasOpenRepair(row)) {
+    return done({ decision: 'watch', gate: GATES.TOW_WO, watch: { reason: GATES.TOW_WO }, items: [] });
+  }
+
+  // Item 9 (after G0, before G1 / G3b): a 1P WR reported out of scope. With no dealer WR in the journey yet, an MCS
+  // Buddy item is staged. With a dealer successor (the referral already happened, user decision 9.2) nothing is
+  // staged; the finding is timeline context only. Either way, when the row's primary WR is that 1P vendor's WR, no
+  // vendor ETR / status ask goes to it (gate OUT_OF_SCOPE_1P).
+  const oos = OOS.outOfScopeOf({ row, relayMsgs: L.relayMessages(row, { now, episode: episodeOf(row) }), journey: _isObj(row.journey) ? row.journey : null });
+  if (oos.hit) {
+    if (!oos.dealerSuccessor) oosItems = mcsBuddyItems({ row, oos, now, internal: internalFactsOf(row, pred), stampFp });
+    if (oos.suppress) {
+      return done({
+        decision: oosItems.length ? 'stage' : 'watch', gate: GATES.OUT_OF_SCOPE_1P, gateDetail: oos.dealerSuccessor ? 'dealer_successor' : null,
+        watch: oosItems.length ? null : { reason: GATES.OUT_OF_SCOPE_1P }, items: [],
+      });
+    }
+  }
 
   // G1
   const viaScopeAll = !pred.offsite && cfg.scope === 'all' && x.aiVendorFollowUp === true;
@@ -328,17 +546,20 @@ function evaluate(input) {
   if (!_hasEpisodeEvidence(row, resolver, F, episode, dc, dtnaMsgs)) return done({ gate: GATES.NO_EPISODE_EVIDENCE });
 
   const ledger = Array.isArray(x.ledger) ? x.ledger : [];
-  const last = L.lastMessages({ row, ledger, now, episode, resolver, decisivCase: dc, dtnaCase, episodeKey });
+  const last = L.lastMessages({ row, ledger, now, episode, resolver, decisivCase: dc, dtnaCase, episodeKey: ledgerKeys });
   base.last = last;
   const caseNo = caseNumberOf(row, { episode });
   const partsEtas = Array.isArray(x.partsEtas) ? x.partsEtas : [];
   const partsEta = A.partsEtaOf({ row, partsEtas, episode, now });
   const facts = buildFacts({ row, dc, dtnaCase, resolver, approval, ref, caseNo, now, partsEta, F });
   const internal = internalFactsOf(row, pred);
-  const proposal = !pred.offsite || (!ref && !dtnaOn);
-  const refMode = proposal ? 'proposal' : (dtnaOn ? 'dtna' : 'dealer');
+  const rt = routeOf(row, { ref, dtnaOn, dtnaWhy });
+  const route = rt.route;
+  const proposal = route === 'proposal';
+  const refMode = ROUTE_REF_MODE[route];
   const refOf = () => Object.assign({ refMode, caseNo, refUrl: facts.refUrl, ro: facts.ro, dtnaCaseNo: facts.dtnaCaseNo, estimateId: facts.estimateId },
-    dtnaOn ? { dtnaCaseId: dtnaRef.caseId } : {});
+    dtnaOn ? { dtnaCaseId: dtnaRef.caseId } : {},
+    route === 'relay' ? { wrId: _s(row.workRequestId).trim(), vendorSync: rt.vendorSync, vendor: _first(row.vendor) } : {});
   // Part C: the dashboard's Watching / KPI summary of the unit (dealer-facing facts only).
   base.summary = {
     stage: facts.stage, stageLabel: facts.stageLabel, etr: facts.etr, etrMissed: facts.etrMissed, partsStatus: facts.partsStatus,
@@ -356,50 +577,54 @@ function evaluate(input) {
   const offsiteUpdate = () => {
     if (!pred.offsite) return [];
     const norm = L.normalizeFacts(resolver, facts);
-    const g = L.offsiteUpdateGate({ resolver, norm, last, ledger, episodeKey });
+    const g = L.offsiteUpdateGate({ resolver, norm, last, ledger, episodeKey: ledgerKeys });
     if (!g.stage) { base.relayGate = g.relayGate; return []; }
     const spec = {
       action: 'offsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts, internal, norm, ref: refOf(),
       repeat: null, commitment: null, escalate: false, escalateReason: null, why: g.fields.map((k) => 'new off-site ' + k),
     };
-    spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+    stampFp(spec, (k) => L.itemFp(spec, { episodeKey: k, cycleAt }));
     return [spec];
   };
 
-  // Repair timeline §16 (D11, D30, MF-11): arrival items, staged every pass while the GPS arrival
-  // (row.rtLocation.arrivedAt, in this episode) has no post of ours after it on that channel.
-  // They add items only; no gate or decision changes. No dealer note on a DTNA or proposal unit.
+  // Autopilot defects item 7: one arrival request (ARRIVAL_DIAG_ETA, routed by routeOf) on a genuine first GPS
+  // arrival in this episode only. A unit already at the dealer before the GPS arrival (arrival.js) gets nothing,
+  // and the gate summary says why. The fingerprint is journeyKey|arrival, so a GPS flap cannot re-stage it.
+  // It adds an item only; no gate or decision changes. arrivalOffsiteUpdate / arrivalDealerNote are no longer emitted.
   const arrivalItems = () => {
     if (!pred.offsite) return [];
     const loc = _isObj(row.rtLocation) ? row.rtLocation : null;
     const arrivedAt = loc ? _ms(loc.arrivedAt) : null;
     if (arrivedAt == null || arrivedAt < ep.startMs) return [];
+    const st = ARR.arrivalState({
+      row, dcEntry: _isObj(x.decisivCase) && x.decisivCase.ok !== false ? x.decisivCase : null, notes: L.parseNotes(row),
+      relayMsgs: L.relayMessages(row, { now, episode }), loc, journey: _isObj(row.journey) ? row.journey : null, episode,
+      stage: resolver.fields.stage, approval,
+      estimates: OT.allFacts(row).filter((f) => f.kind === 'estimate' && F.current(f)).map((f) => ({ at: _ms(f.at) })),
+    });
+    if (st.alreadyPresent) {
+      base.summary.why = ['already at dealer ' + (st.since != null ? 'since ' + _md(st.since) : '(' + st.basis[0] + ')')];
+      return [];
+    }
+    // A post of ours after the arrival on the routed channel already covers it (the same channel rule as the
+    // controller's _fuOursAt): a Relay ref on our Relay post, any other ref on our Decisiv / DTNA post.
+    const arrRef = refOf();
+    const viaRelay = !!arrRef && arrRef.refMode === 'relay';
     const arrivedYmd = T.localYmd(arrivedAt);
-    const sent = ledger.filter((l) => _isObj(l) && l.status === 'sent' && Number.isFinite(l.at));
     // Relay thread rows can carry a synthetic noon time, so they count only from the next local day.
-    const relayAfter = sent.some((l) => l.channel === 'relay'
-      && (l.source === 'thread' ? T.localYmd(l.at) > arrivedYmd : l.at > arrivedAt));
-    const dealerAfter = sent.some((l) => (l.channel === 'decisiv' || l.channel === 'dtna') && l.at > arrivedAt);
-    const aFacts = Object.assign({}, facts, { arrivedAt });
-    const fp = (action) => L.sha1(episodeKey + '|' + action + '|' + arrivedAt);
-    const why = ['unit arrived at the dealer ' + _md(arrivedAt)];
-    const out = [];
-    if (!relayAfter) {
-      out.push({
-        action: 'arrivalOffsiteUpdate', template: 'OFFSITE_UPDATE', asks: [], confirmAsks: [], facts: aFacts, internal,
-        norm: L.normalizeFacts(resolver, facts), ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
-        why, fingerprint: fp('arrivalOffsiteUpdate'),
-      });
-    }
-    if (!dealerAfter && ref) {
-      out.push({
-        action: 'arrivalDealerNote', template: 'STATUS_CHECK',
-        asks: [{ key: 'CURRENT_STATUS', text: 'CONFIRM CHECK-IN' }, { key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }], confirmAsks: [],
-        facts: aFacts, internal, ref: refOf(), repeat: null, commitment: null, escalate: false, escalateReason: null,
-        why, fingerprint: fp('arrivalDealerNote'),
-      });
-    }
-    return out;
+    if (ledger.some((l) => _isObj(l) && l.status === 'sent' && Number.isFinite(l.at)
+      && (viaRelay ? l.channel === 'relay' : (l.channel === 'decisiv' || l.channel === 'dtna'))
+      && (l.channel === 'relay' && l.source === 'thread' ? T.localYmd(l.at) > arrivedYmd : l.at > arrivedAt))) return [];
+    const complaint = _first(row.issueDetails, [row.level1, row.level2].map(_s).map((v) => v.trim()).filter(Boolean).join(' / '));
+    const aFacts = Object.assign({}, facts, { arrivedAt },
+      complaint ? { complaint: complaint.slice(0, 120) } : {}, _s(row.workRequestId).trim() ? { wrId: _s(row.workRequestId).trim() } : {});
+    const spec = {
+      action: 'arrivalRequest', template: 'ARRIVAL_DIAG_ETA', asks: A.buildAsks('ARRIVAL_DIAG_ETA', { facts: aFacts, now }, cfg),
+      confirmAsks: [], facts: aFacts, internal, ref: arrRef, repeat: null, commitment: null, escalate: false, escalateReason: null,
+      why: ['unit arrived at the dealer ' + _md(arrivedAt) + ' (first arrival)'].concat(rt.why),
+    };
+    stampFp(spec, (k) => L.sha1(k + '|arrival'));
+    return [spec];
   };
   const relayAndArrival = () => offsiteUpdate().concat(arrivalItems());
 
@@ -409,13 +634,23 @@ function evaluate(input) {
     if (q) {
       const gate = approval.state === 'pending' ? GATES.WE_OWE_APPROVAL
         : (q.trigger === 'decision_required' ? GATES.WE_OWE_DECISION : GATES.WE_OWE_REPLY);
+      // A canonical trigger no external message backs is an internal decision card, never a "dealer asked" DM.
+      const action = q.canonicalOnly ? 'decisionNeeded' : 'dealerQuestion';
+      const why = q.canonicalOnly ? 'canonical ' + q.trigger + ' (no vendor message)'
+        : (q.trigger ? 'canonical ' + q.trigger : (q.side === 'vendor' ? 'vendor comment asks us' : 'dealer note asks us'));
       const spec = {
-        action: 'dealerQuestion', template: 'JUSTME_QUESTION', asks: [], confirmAsks: [], facts, internal, ref: refOf(),
+        action, template: 'JUSTME_QUESTION', asks: [], confirmAsks: [], internal, ref: refOf(),
+        facts: Object.assign({}, facts, { askedSide: q.side }, q.askedBy ? { askedBy: q.askedBy } : {}),
         repeat: null, commitment: null, escalate: false, escalateReason: null, noteAt: q.noteAt, noteSha: q.noteSha,
-        side: q.side, trigger: q.trigger, gate, why: [q.trigger ? 'canonical ' + q.trigger : 'dealer note asks us'],
-        fingerprint: L.sha1(episodeKey + '|dealerQuestion|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
+        side: q.side, trigger: q.trigger, gate, why: [why],
+        // Item 5: a dealer question backed by a dated message is keyed on the unit, not the episode key, so the
+        // same question matches across a WR flip or the journey-key switch. Undated (noteAt 0) and internal
+        // decisionNeeded items stay on the episode key so they never match an earlier downtime.
+        fingerprint: L.sha1((action === 'dealerQuestion' && q.noteAt > 0 ? _s(row.equipmentId).trim().toUpperCase() : episodeKey)
+          + '|' + action + '|' + (q.trigger || 'note') + '|' + q.noteAt + '|' + q.noteSha),
       };
-      return done({ decision: 'stage', items: [spec], gate });
+      // gateDetail tells a gate-only card (action mode off) that no dealer message backs this gate.
+      return done({ decision: 'stage', items: [spec], gate, gateDetail: q.canonicalOnly ? 'decision_needed' : null });
     }
   }
 
@@ -440,7 +675,7 @@ function evaluate(input) {
         action: 'completeFlag', template: 'COMPLETE_FLAG', asks: [], confirmAsks: [], facts: readyFacts, internal, ref: refOf(),
         repeat: null, commitment: null, escalate: false, escalateReason: null, why: ['repair complete'],
       };
-      spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+      stampFp(spec, (k) => L.itemFp(spec, { episodeKey: k, cycleAt }));
       return done({ decision: 'flag', items: [spec].concat(relayAndArrival()), gate: GATES.REPAIR_COMPLETE });
     }
     if (_recordReady(x.caseReasons)) return done({ gate: GATES.RECORD_READY_UNVERIFIED, items: relayAndArrival() });
@@ -479,7 +714,7 @@ function evaluate(input) {
   const asks = A.buildAsks(template, { facts, confirmAsks: resolver.confirmAsks, approval, now }, cfg);
   if (!asks.length) return done({ gate: gate || GATES.NOTHING_DUE, gateDetail, items: relayItems });
   const dd = L.dedupeAsks({
-    keys: asks.map((a) => a.key), template, ledger, last, resolver, now, cfg, episodeKey, etrYmd: facts.etr,
+    keys: asks.map((a) => a.key), template, ledger, last, resolver, now, cfg, episodeKey: ledgerKeys, etrYmd: facts.etr,
     partsEtaFacts: A.partsEtaFacts({ row, partsEtas, episode, now }),
     partFactAt: _newestAt(row, 'part', F), orderFactAt: _newestAt(row, 'order', F),
   });
@@ -492,25 +727,26 @@ function evaluate(input) {
   const noUpd = facts.lastDealerUpdateAt == null ? (facts.downtimeDays != null && facts.downtimeDays * DAY > nDays)
     : now - facts.lastDealerUpdateAt > nDays;
   // A DTNA case entry has no contacts or roles: no escalation tier.
-  const escalate = !proposal && !dtnaOn && (callEsc || noUpd);
+  const escalate = route === 'decisiv' && (callEsc || noUpd);
   const why = ['template rule ' + pick.rule];
   if (facts.etrMissed) why.push('ETR ' + facts.etr + ' passed');
   if (facts.lastDealerUpdateAt) why.push('last dealer update ' + _md(facts.lastDealerUpdateAt));
   if (active) why.push('commitment due ' + _md(active.dueAt));
-  if (dtnaWhy && proposal) why.push(dtnaWhy);
+  for (const w of rt.why) why.push(w);
   const pulledAt = dtnaCase ? _ms(dtnaCase.pulledAt) : null;
   if (pulledAt != null && now - pulledAt > DAY) why.push('DTNA data pulled ' + _md(pulledAt));
   const spec = {
-    action: proposal ? 'proposalText' : (dtnaOn ? 'dtnaUpdateRequest' : 'updateRequest'), template, asks: kept, confirmAsks: resolver.confirmAsks.slice(0, 2),
+    action: ROUTE_ACTION[route], template, asks: kept, confirmAsks: resolver.confirmAsks.slice(0, 2),
     facts, internal, ref: refOf(), repeat: dd.repeat, commitment: template === 'FOLLOW_UP' && active ? active : null,
     escalate, escalateReason: escalate ? (facts.callAttempts > 0 ? 'call_attempts' : 'no_update_3d') : null, why,
   };
-  spec.fingerprint = L.itemFp(spec, { episodeKey, cycleAt });
+  stampFp(spec, (k) => L.itemFp(spec, { episodeKey: k, cycleAt }));
   return done({ decision: proposal ? 'proposal' : 'stage', items: [spec].concat(relayItems), gate, gateDetail });
 }
 
 module.exports = {
-  GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, dtnaRefOf, caseNumberOf, episodeOf, downtimeDaysOf, evaluate,
+  GATES, INTERNAL_FACT_KEYS, isOffsite, replyRefOf, dtnaRefOf, caseNumberOf, episodeOf, downtimeDaysOf, routeOf, evaluate,
+  journeyKeyOf, legacyKeyOf, legacyKeysOf,
   parseNotes: L.parseNotes, LINE_RE: L.LINE_RE,
   _ownedDtnaCaseNumber, _ownedOffsiteUrls, _DTNA_CASE_URL_RE,
 };

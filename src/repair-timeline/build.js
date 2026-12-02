@@ -19,6 +19,7 @@ const SRC = require('./sources');
 const DD = require('./dedupe');
 const OW = require('./owner');
 const LOC = require('./location');
+const OOS = require('../autopilot/out-of-scope');
 
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
@@ -27,6 +28,7 @@ const BUILD_V = 1;
 const EST_RE = /https?:\/\/(?:volvopg\.asist|pssmfleet|paccarpg)\.decisiv\.net\/fleet\/estimates\/(\d+)/i;
 const DTNA_RE = /dtna\.my\.site\.com\/Servicetracker\/s\/case\/([A-Za-z0-9]+)/i;
 const SPAN_KINDS = new Set(['parts_backorder', 'relay_update_posted', 'parts_eta']);
+const JOURNEY_READ_TRIES = 3;   // journey.js MAX_READ_TRIES: a retired WR whose detail read gave up
 
 function sha1(s) { return crypto.createHash('sha1').update(String(s)).digest('hex'); }
 function _s(v) { return v == null ? '' : String(v); }
@@ -77,6 +79,7 @@ function inputsFp(x) {
     ledger: [(x.ledgerAll || []).length, ledgerMax], commitments: (x.commitments || []).length,
     manual: ne.manualEntries || [], hidden: ne.hiddenEntries || [], archive: (ne.timelineArchive || []).map((a) => a && a.closedAt),
     meta: x.metaMax || 0, raw: !!x.raw, emails: x.emailEntries || 0, canon: x.canon || null, day: _localDayHour(x.now), loc: x.loc || null,
+    jr: x.journey || null,
   }));
 }
 
@@ -111,6 +114,78 @@ function _woStatusCand(prev, row, ep, now) {
   if (!was || !is || prev.lastWo === cur) return null;
   return { kind: 'wo_status', at: now, atPrecision: 'minute', source: 'aap', sourceRef: 'wo:' + sha1(prev.lastWo + '>' + cur + '|' + now).slice(0, 12),
     verification: 'Confirmed', owner: '', actorSide: 'system', slots: { old: was, new: is }, evidence: { channel: 'aap' } };
+}
+
+// Repair journey context (autopilot defects item 10). journey_json (journey.js) of this episode -> one wr_context
+// event per retired WR and one wr_handoff event per tracking handoff. Context only: no owner, never a We owe item,
+// nothing drafts on these WRs. Handoffs are the recorded ones plus the link chain that leads to the tracked WR
+// (a journey first built after both WRs existed has no recorded handoff). A link from a tow WR is never a handoff.
+function _journeyOf(state, ep) {
+  const j = state && _isObj(state.journey) ? state.journey : null;
+  return j && j.episodeId === ep.episodeId && Array.isArray(j.members) ? j : null;
+}
+function _vendorLabel(m) { return _s(m && (m.vendorName || m.vendor)).trim(); }
+function _wrHighlight(m) {
+  const dg = _isObj(m.digest) ? m.digest : {};
+  const vc = _isObj(dg.vendorComment) ? dg.vendorComment : null;
+  if (m.kind === '1P' && vc && OOS.VENDOR_SIGNAL_RE.test(_s(vc.text))) return '1P out of scope: ' + (OOS.quoteOf(vc.text) || '');
+  if (Array.isArray(dg.flags) && dg.flags.includes('AFP_DEALER_REFERRAL')) return 'AFP Dealer Referral';
+  return '';
+}
+function _journeyCands(j) {
+  const out = [];
+  const members = j.members.filter((m) => _isObj(m) && _s(m.wrId).trim());
+  const byId = new Map(members.map((m) => [_s(m.wrId).trim(), m]));
+  for (const m of members) {
+    // A stored event keeps its first headline, so wait for the retirement read (final status + digest) or its give-up.
+    if (!m.retiredAt || !(m.digest || m.backfilled || (m.readTries || 0) >= JOURNEY_READ_TRIES)) continue;
+    const at = _ms(m.completedAt) != null ? _ms(m.completedAt) : _ms(m.retiredAt);
+    if (at == null) continue;
+    out.push({ kind: 'wr_context', at, atPrecision: 'minute', source: 'journey', sourceRef: 'wr:' + _s(m.wrId).trim(), verification: 'Confirmed',
+      owner: '', actorSide: 'system',
+      slots: { vendor: _vendorLabel(m), title: _s(m.title), outcome: /cancel/i.test(_s(m.status)) ? 'cancelled' : 'completed', doneAt: at, highlight: _wrHighlight(m) },
+      evidence: { channel: 'aap', wrId: _s(m.wrId).trim(), kind: _s(m.kind) } });
+  }
+  const pairs = new Map();
+  const add = (fromId, toId, at, basis) => {
+    const a = byId.get(fromId);
+    const b = byId.get(toId);
+    if (!a || !b || fromId === toId || a.kind === 'tow' || b.kind === 'tow' || at == null) return;
+    const key = fromId + '>' + toId;
+    const prev = pairs.get(key);
+    if (prev && prev.at <= at) return;
+    pairs.set(key, { a, b, at, basis: basis || 'none', key });
+  };
+  // The link chain into the tracked WR, back to the first WR of the chain.
+  const seen = new Set();
+  let cur = byId.get(_s(j.trackedWrId).trim());
+  while (cur && !seen.has(cur.wrId)) {
+    seen.add(cur.wrId);
+    const l = _isObj(cur.link) ? cur.link : null;
+    const prior = l && l.to && l.basis && l.basis !== 'none' ? byId.get(_s(l.to).trim()) : null;
+    if (!prior || prior.kind === 'tow') break;
+    add(prior.wrId, cur.wrId, _ms(cur.wrCreatedAt) != null ? _ms(cur.wrCreatedAt) : _ms(cur.firstSeenAt), l.basis);
+    cur = prior;
+  }
+  for (const h of Array.isArray(j.handoffs) ? j.handoffs : []) {
+    if (!_isObj(h)) continue;
+    const to = byId.get(_s(h.to).trim());
+    const created = to ? _ms(to.wrCreatedAt) : null;
+    const seenAt = _ms(h.at);
+    add(_s(h.from).trim(), _s(h.to).trim(), created != null && (seenAt == null || created <= seenAt) ? created : seenAt, h.basis);
+  }
+  for (const p of pairs.values()) {
+    out.push({ kind: 'wr_handoff', at: p.at, atPrecision: 'minute', source: 'journey', sourceRef: 'handoff:' + p.key, verification: 'Confirmed',
+      owner: '', actorSide: 'system', slots: { fromVendor: _vendorLabel(p.a), toVendor: _vendorLabel(p.b), basis: p.basis },
+      evidence: { channel: 'aap', from: p.a.wrId, to: p.b.wrId } });
+  }
+  return out;
+}
+/** A short fingerprint of the journey parts the timeline shows (retired WRs, digests, handoffs, tracked WR). */
+function _journeyFp(j) {
+  if (!j) return null;
+  return j.members.map((m) => (_isObj(m) ? [m.wrId, m.retiredAt ? 1 : 0, m.completedAt || '', m.status || '', m.digest ? 1 : 0, m.link && m.link.to].join(':') : '')).join()
+    + '|' + _s(j.trackedWrId) + '|' + (Array.isArray(j.handoffs) ? j.handoffs.length : 0);
 }
 
 function _completionCands(col, row, dc, now) {
@@ -298,6 +373,7 @@ function buildUnit(row, ctx) {
     row: r, notesEntry, dc, dtna, ledgerAll, commitments: commitAll, metaMax: S.maxManualMetaCreated(unitId), raw: !!raw,
     emailEntries, canon: canon ? { d: canon.decisionRequired, q: canon.decisionQuestion, p: canon.phase } : null, now,
     loc: state && state.location && Array.isArray(state.location.transitions) ? state.location.transitions.map((t) => t && (t.kind + ':' + t.at)).join() : null,
+    journey: state && _isObj(state.journey) && Array.isArray(state.journey.members) ? _journeyFp(state.journey) : null,
   });
   if (!c.force && !raw && state && state.inputsFp === fp) return { ok: true, available: true, changed: false, skipped: true, rev: state.rev };
 
@@ -321,6 +397,8 @@ function buildUnit(row, ctx) {
   const cands = col.candidates.slice();
   for (const pe of plan.events) cands.push(_lifecycleCand(pe, r, ep));
   for (const t of LOC.transitionsOf(state && state.location, ep.episodeId)) cands.push(_locationCand(t));
+  const journey = _journeyOf(state, ep);
+  if (journey) for (const jc of _journeyCands(journey)) cands.push(jc);
   const wo = _woStatusCand(state && state.status, r, ep, now);
   if (wo) cands.push(wo);
   const dcEtr = _dcEtr(dc);

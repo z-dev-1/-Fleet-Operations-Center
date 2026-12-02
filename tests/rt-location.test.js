@@ -208,6 +208,81 @@ describe('confirmation and transitions', () => {
   });
 });
 
+describe('FEAT-4 item 7.1: an AT_DEALER unit never flaps to ELSEWHERE when the dealer cannot be placed (321838)', () => {
+  const BERGEY = { lat: 42.1385, lng: -71.0417 };
+  const FAR = { lat: 42.6, lng: -71.6 };                        // ~35 mi away
+  const bergey = (over) => row(Object.assign({ dealerName: "Bergey's Truck Centers - Avon, MA" }, over));
+  const atDealer = (at) => ({ assetGeofence: "Bergey's Truck Centers", assetGeofenceAt: new Date(at).toISOString(), assetLatLng: { lat: BERGEY.lat, lng: BERGEY.lng } });
+  async function replay(list, d) {
+    let t = NOW;
+    for (const f of list) {
+      await LOC.refresh({ rows: [bergey(f(t))], now: t, cfg, stores: {}, deps: d });   // no Decisiv entry: dealer city ''
+      t += 5 * MIN;
+    }
+    return t;
+  }
+  it('321838 replay: geofence drops out twice (10:38 / 15:15 flaps), GPS at the same spot -> UNKNOWN, no left_dealer / arrived_dealer', async () => {
+    const d = deps();
+    const fence = (t) => atDealer(t - MIN);
+    const noFence = (t) => gps(BERGEY, t - MIN);
+    await replay([fence, fence, noFence, noFence, fence, fence, noFence, noFence, fence, fence], d);
+    const loc = locOf('U1');
+    expect(loc.cls).toBe('AT_DEALER');
+    expect(loc.transitions || []).toEqual([]);
+    expect(loc.current.cls).toBe('AT_DEALER');
+    expect(d.reverseGeocodeGps).not.toHaveBeenCalled();
+    const rows = [bergey()];
+    LOC.stampRows(rows, { now: NOW + H, cfg });
+    expect(rows[0].rtLocation).toMatchObject({ cls: 'AT_DEALER', arrivedAt: null });
+    expect(rows[0].rtLocation.firstAtDealerAt).toBeUndefined();
+  });
+  it('a positive signal still confirms left_dealer: GPS far from the last dealer fix, or an AT_YARD fix', async () => {
+    await replay([(t) => atDealer(t - MIN), (t) => atDealer(t - MIN), (t) => gps(FAR, t - MIN), (t) => gps(FAR, t - MIN)], deps());
+    expect(locOf('U1')).toMatchObject({ cls: 'ELSEWHERE' });
+    expect(locOf('U1').transitions.map((x) => x.kind)).toEqual(['left_dealer']);
+    freshDb('loc-left-yard');
+    await replay([(t) => atDealer(t - MIN), (t) => atDealer(t - MIN), (t) => geo('ABE40', t - MIN), (t) => geo('ABE40', t - MIN)], deps());
+    expect(locOf('U1').transitions.map((x) => x.kind)).toEqual(['left_dealer', 'back_at_yard']);
+    expect(locOf('U1').dealerFix || null).toBeNull();                 // cleared on left_dealer
+  });
+  it('dealerFix lifecycle: cleared on left_dealer; a unit confirmed at the dealer without one is seeded from its first GPS fix', async () => {
+    await replay([(t) => atDealer(t - MIN), (t) => atDealer(t - MIN), (t) => gps(FAR, t - MIN), (t) => gps(FAR, t - MIN)], deps());
+    expect(locOf('U1').dealerFix || null).toBeNull();
+    freshDb('loc-seed');
+    const fenceOnly = (t) => ({ assetGeofence: "Bergey's Truck Centers", assetGeofenceAt: new Date(t - MIN).toISOString() });
+    await replay([fenceOnly, fenceOnly], deps());
+    expect(locOf('U1')).toMatchObject({ cls: 'AT_DEALER' });
+    expect(locOf('U1').dealerFix || null).toBeNull();
+    // First GPS fix without a geofence: no leave signal (UNKNOWN), and it seeds the dealer point.
+    freshDb('loc-seed-gps');
+    await replay([fenceOnly, fenceOnly, (t) => gps(BERGEY, t - MIN)], deps());
+    expect(locOf('U1')).toMatchObject({ cls: 'AT_DEALER', current: { cls: 'UNKNOWN' }, dealerFix: BERGEY });
+    freshDb('loc-seed-left');
+    await replay([fenceOnly, fenceOnly, (t) => gps(BERGEY, t - MIN), (t) => gps(FAR, t - MIN), (t) => gps(FAR, t - MIN)], deps());
+    expect(locOf('U1').transitions.map((x) => x.kind)).toEqual(['left_dealer']);
+  });
+  it('a dealer with a known city: a geocode in another city is a positive signal; a failed geocode is not', async () => {
+    const d = deps({ reverseGeocodeGps: vi.fn(async (lat) => (lat === DUNMORE.lat ? { locCity: 'Dunmore', locState: 'PA' } : { locCity: 'Wilkes-Barre', locState: 'PA' })) });
+    const near = { lat: DUNMORE.lat + 0.01, lng: DUNMORE.lng };       // < 1 mi: only the geocode can say it left
+    await cycles([(t) => gps(DUNMORE, t - MIN), (t) => gps(DUNMORE, t - MIN), (t) => gps(near, t - MIN), (t) => gps(near, t - MIN)], d);
+    expect(locOf('U1').transitions.map((x) => x.kind)).toEqual(['left_dealer']);
+    freshDb('loc-geo-fail');
+    const d2 = deps({ reverseGeocodeGps: vi.fn(async (lat) => (lat === DUNMORE.lat ? { locCity: 'Dunmore', locState: 'PA' } : null)) });
+    await cycles([(t) => gps(DUNMORE, t - MIN), (t) => gps(DUNMORE, t - MIN), (t) => gps(near, t - MIN), (t) => gps(near, t - MIN)], d2);
+    expect(locOf('U1')).toMatchObject({ cls: 'AT_DEALER', current: { cls: 'UNKNOWN' } });
+    expect(locOf('U1').transitions || []).toEqual([]);
+  });
+  it('rtLocation.firstAtDealerAt carries the first dealer presence of the episode once a transition exists', async () => {
+    await replay([(t) => atDealer(t - MIN), (t) => atDealer(t - MIN), (t) => gps(FAR, t - MIN), (t) => gps(FAR, t - MIN), (t) => atDealer(t - MIN), (t) => atDealer(t - MIN)], deps());
+    const loc = locOf('U1');
+    expect(loc.transitions.map((x) => x.kind)).toEqual(['left_dealer', 'arrived_dealer']);
+    const rl = LOC.rtLocationOf(loc, NOW + H, 24 * H);
+    expect(rl.firstAtDealerAt).toBe(loc.transitions[0].at);
+    expect(rl.arrivedAt).toBe(loc.transitions[1].at);
+    expect(rl.firstAtDealerAt).toBeLessThan(rl.arrivedAt);
+  });
+});
+
 describe('stampRows (synchronous, before the fleetData save)', () => {
   it('copies the stored class onto down rows only; stale -> UNKNOWN; left_yard -> leftYard for the canonical guard', async () => {
     const d = deps({ reverseGeocodeGps: vi.fn(async () => ({ locCity: 'Scranton', locState: 'PA' })) });

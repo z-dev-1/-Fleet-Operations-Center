@@ -8,6 +8,8 @@
  *   3. asks the AI for a due date when the parser saw a commitment without one;
  *   4. posts a dealer question to the user's own Just Me channel, starting with the user's
  *      own <@mention> so the Just Me watcher skips it. Nothing goes to a dealer.
+ * Not on the timer: sendMcsBuddy, called when the user clicks "Send to MCS Buddy" on a 1P out-of-scope card
+ * (src/ipc/followup-mcs.js), DMs the one Contact Book MCS Buddy, or nobody.
  * Every step goes through the autopilot facade, which returns DISABLED (before any SQL)
  * when the autopilot or the follow-up loop is off. Every AI call is reserved first
  * (reserveFollowUpAi) and runs at low priority on the isolated lane. Text that goes into a
@@ -43,11 +45,15 @@ const DTNA_KINDS = new Set(['dtnaComment', 'dtnaChatter']);
 const DTNA_CASE_ID_RE = /^500[A-Za-z0-9]{15}$/;
 const CHANNEL_LABEL = Object.freeze({ relay: 'AAP', dtna: 'DTNA', decisiv: 'Decisiv' });
 const CANONICAL_TRIGGERS = ['decision_required', 'reply_to_vendor', 'awaiting_reply'];
+const DM_ASKED_SIDES = new Set(['dealer', 'oem', 'vendor']);
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
 const PHONE_RE = /(?:\+?1[\s.-]?)?\(?\b\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/g;
 const MONEY_RE = /\$\s?\d[\d,]*(?:\.\d+)?/g;
 const URL_RE = /\bhttps?:\/\/\S+/gi;
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MCS_CONTACTS_KEY = 'contacts';   // the Contact Book store key (services/contact-book.js STORE_KEY)
+const MCS_FU_ID_RE = /^fu_[a-f0-9]{16}$/;
+const MCS_QUOTE_MAX = 200;
 
 let _log = null;
 function _logger(d) {
@@ -92,8 +98,8 @@ function _chk(r) {
 function _episodeOf(row) {
   const ref = OF.replyRefOf(row);
   const ep = OF.episodeOf(row);
-  const wr = typeof row.workRequestId === 'string' || typeof row.workRequestId === 'number' ? String(row.workRequestId) : '';
-  return { ref, startMs: ep.startMs, episodeKey: wr + ':' + (ref ? ref.estimateId : 'none') };
+  // Same key as the follow-up pass (journey key, else the legacy WR key; autopilot defects item 5).
+  return { ref, startMs: ep.startMs, episodeKey: OF.journeyKeyOf(row) };
 }
 
 // ── §B6.3 write-gate import ────────────────────────────────────────────────
@@ -251,12 +257,15 @@ function _commitmentPrompt(m) {
 // ── §B11 Just Me DM ────────────────────────────────────────────────────────
 /**
  * _dmText(userId, spec) -> Slack mrkdwn (<= 1800 chars). The first token is the user's own
- * mention so the Just Me watcher skips the message. spec: { unit, dealer, askedAt, question,
- * stageLabel, etr, parts, downDays, suggestion, decisivUrl, serviceUrl }.
+ * mention so the Just Me watcher skips the message. spec: { unit, dealer, side, askedAt, question,
+ * stageLabel, etr, parts, downDays, suggestion, decisivUrl, serviceUrl }. side: who wrote the question
+ * (dealer | oem | vendor -> "<dealer> asked"; anything else -> "Decision needed (internal)").
  */
 function _dmText(userId, spec) {
   const s = spec || {};
-  const head = '<@' + _s(userId) + '> \u2753 *' + _esc(s.unit) + '* \u00B7 ' + _esc(s.dealer || 'Dealer') + ' asked'
+  // "<dealer> asked" only when an off-site party (dealer, OEM, vendor) actually wrote the question.
+  const who = DM_ASKED_SIDES.has(s.side) ? _esc(s.dealer || 'Dealer') + ' asked' : 'Decision needed (internal)';
+  const head = '<@' + _s(userId) + '> \u2753 *' + _esc(s.unit) + '* \u00B7 ' + who
     + (Number.isFinite(s.askedAt) && s.askedAt > 0 ? ' (' + _mdhm(s.askedAt) + ')' : '') + ': "' + _esc(s.question) + '"';
   const ctx = 'CONTEXT: ' + _esc(s.stageLabel || 'STAGE UNKNOWN') + ' \u00B7 ETR ' + (_ymdMd(s.etr) || 'NONE')
     + ' \u00B7 PARTS ' + _esc(s.parts || '\u2014') + (Number.isFinite(s.downDays) ? ' \u00B7 DOWN ' + s.downDays + ' DAYS' : '');
@@ -292,7 +301,8 @@ function _questionOf(item, row, d, store, dtnaCase, now) {
   const trigger = CANONICAL_TRIGGERS.find((t) => _sha1('canonical|' + t) === sha) || null;
   const dtna = _isObj(dtnaCase) ? L.dtnaMessages(dtnaCase, { now }) : [];
   if (!trigger) {
-    const e = L.parseNotes(row).concat(dtna).find((n) => n.at === item.note_at && _sha1(n.text) === sha);
+    const relay = L.relayMessages(row, { now }).filter(L.isExternalVendorMsg);
+    const e = L.parseNotes(row).concat(dtna, relay).find((n) => n.at === item.note_at && _sha1(n.text) === sha);
     return e ? _clean(e.text, DM_CLIP, d) : null;
   }
   let cu = null;
@@ -386,13 +396,19 @@ async function _dmStep(ap, cfg, d, now, ch, out) {
   try { auth = await slack.checkLiveAuth(); } catch (_) { auth = null; }
   if (!auth || !auth.authenticated || !auth.userId) { log.info('[followup-assist] Slack not authenticated — DM skipped'); return; }
   for (const item of due.items) {
+    // Only a dealerQuestion is DM'd; decisionNeeded (canonical-only, internal) never is.
+    if (!_isObj(item) || (item.action != null && item.action !== 'dealerQuestion')) continue;
     const ur = _chk(ap.unitRow(item.unit_id));
     if (!ur.ok) continue;
     const question = _questionOf(item, ur.row, d, store, ur.dtnaCase, now);
     if (!question) { log.debug('[followup-assist] question text not found'); continue; }
     const f = _isObj(item.facts) ? item.facts : {};
+    // Rows staged before askedSide existed: a note-backed question came from the dealer side.
+    const side = _s(f.askedSide) || (CANONICAL_TRIGGERS.some((t) => _sha1('canonical|' + t) === _s(item.note_sha)) ? '' : 'dealer');
+    // A vendor question is named after the vendor (askedBy), never the dealer.
+    const asker = side === 'vendor' ? (_s(f.askedBy) || 'Vendor') : f.dealerName;
     const spec = {
-      unit: f.unit || item.unit_id, dealer: f.dealerName ? _clean(f.dealerName, 80, d) : null, askedAt: item.note_at, question,
+      unit: f.unit || item.unit_id, dealer: asker ? _clean(asker, 80, d) : null, side, askedAt: item.note_at, question,
       stageLabel: f.stageLabel, etr: f.etr, parts: f.partsStatus, downDays: Number.isFinite(f.downtimeDays) ? f.downtimeDays : null,
       decisivUrl: f.refUrl, serviceUrl: ur.row.serviceUrl,
     };
@@ -419,6 +435,117 @@ async function _dmStep(ap, cfg, d, now, ch, out) {
     }
     const m = _chk(ap.markFollowUpDelivered(item.followup_id, { at: now, channel: 'justme' }));
     if (m.ok) out.dms++;
+  }
+}
+
+// ── autopilot defects item 9: 1P out of scope -> one Slack DM to the Contact Book MCS Buddy ──────────
+/**
+ * _mcsText(spec) -> the MCS_OUT_OF_SCOPE Slack text. spec: { unit, vendor, ro, quote, signals[], serviceUrl, refUrl,
+ * dtnaCaseNo, downtimeDays, domicile } (the item's facts, quote already redacted). The MCS Buddy is an internal
+ * audience (ai-context internal-audience rule); the text still carries no contact data, and the vendor text can never
+ * mention, link or ping. Twin: renderer autopilot-logic.js mcsPreviewText (tests/followup-mcs-template.test.js).
+ */
+function _mcsText(spec) {
+  const s = spec || {};
+  const sig = Array.isArray(s.signals) ? s.signals : [];
+  const lines = ['\uD83D\uDD27 *' + _esc(s.unit) + '* \u00B7 ' + _esc(s.vendor || '1P vendor') + (_s(s.ro).trim() ? ' RO ' + _esc(_s(s.ro).trim()) : '')
+    + ': out of scope for 1P vendor.' + (_s(s.quote).trim() ? ' "' + _esc(_s(s.quote).trim()) + '"' : '')];
+  const internal = [];
+  if (sig.includes('afp_dealer_referral')) internal.push('AFP Dealer Referral executed');
+  const rc = sig.includes('repair_complete_no') || sig.includes('is_repair_complete_false');
+  const ne = sig.includes('reactivation_not_eligible');
+  if (rc || ne) internal.push([rc ? 'Repair Complete: No' : '', ne ? 'Reactivation Not Eligible' : ''].filter(Boolean).join(', '));
+  if (internal.length) lines.push('Internal: ' + internal.join(' / ') + '.');
+  lines.push('Needs dealer referral + tow.');
+  const links = [];
+  const su = _https(s.serviceUrl);
+  const du = _https(s.refUrl);
+  if (su) links.push('<' + su + '|AAP WR \u2197>');
+  if (du) links.push('<' + du + '|Decisiv \u2197>');
+  if (/^\d{1,12}$/.test(_s(s.dtnaCaseNo))) links.push('DTNA case ' + _s(s.dtnaCaseNo));
+  if (links.length) lines.push('Links: ' + links.join(' \u00B7 '));
+  const tail = [Number.isFinite(s.downtimeDays) ? 'Down ' + s.downtimeDays + ' d' : '', _s(s.domicile).trim() ? 'domicile ' + _esc(_s(s.domicile).trim()) : ''].filter(Boolean).join(', ');
+  if (tail) lines.push(tail.charAt(0).toUpperCase() + tail.slice(1) + '.');
+  const body = lines.join('\n');
+  return body.length > DM_TEXT_MAX ? body.slice(0, DM_TEXT_MAX - 1) + '\u2026' : body;
+}
+
+/** mcsBuddiesOf(contacts) -> the Contact Book MCS Buddies: identityType 'mcs', enabled !== false, with a Slack id. */
+function mcsBuddiesOf(list) {
+  return (Array.isArray(list) ? list : []).filter((c) => _isObj(c) && c.identityType === 'mcs' && c.enabled !== false
+    && typeof c.slackId === 'string' && c.slackId.trim() !== '');
+}
+
+/**
+ * sendMcsBuddy(ap, followupId, deps) -> { ok:true, status:'sent_dm', channel:'slack_mcs' } | { ok:false, code }.
+ * Production only, on the user's "Send to MCS Buddy" click (src/ipc/followup-mcs.js). Skipped when not the
+ * production leader (NOT_LEADER) or in shadow (SHADOW). The recipient is a hard rule: exactly one Contact Book
+ * contact with identityType 'mcs', enabled and a Slack id. Zero -> NO_MCS_BUDDY and more than one ->
+ * MULTIPLE_MCS_BUDDIES, both before any Slack call and with no fallback of any kind (no sender-profile inference,
+ * no Slack search, no Just Me channel). Delivery is recorded with markFollowUpDelivered(id, { channel:'slack_mcs' }).
+ */
+// At most one MCS Buddy DM per follow-up id in this process: _mcsInFlight refuses a second call while one runs
+// (IN_FLIGHT), and _mcsSent remembers a DM that went out but was not recorded, so a retry only re-records it.
+const _mcsInFlight = new Set();
+const _mcsSent = new Set();
+
+async function sendMcsBuddy(ap, followupId, deps) {
+  if (typeof followupId !== 'string' || !MCS_FU_ID_RE.test(followupId)) return { ok: false, code: 'INVALID_INPUT' };
+  if (_mcsInFlight.has(followupId)) return { ok: false, code: 'IN_FLIGHT' };
+  _mcsInFlight.add(followupId);
+  try { return await _sendMcsOnce(ap, followupId, deps); } finally { _mcsInFlight.delete(followupId); }
+}
+
+function _markMcsDelivered(ap, followupId, d, log) {
+  const clock = _dep(d, 'clock', () => Date.now);
+  const m = ap.markFollowUpDelivered(followupId, { at: clock(), channel: 'slack_mcs' });
+  if (!m || !m.ok) { log.warn('[followup-assist] MCS Buddy DM sent but not recorded: ' + ((m && m.code) || 'UNKNOWN')); return { ok: false, code: 'NOT_RECORDED', sent: true }; }
+  _mcsSent.delete(followupId);
+  return { ok: true, status: 'sent_dm', channel: 'slack_mcs' };
+}
+
+async function _sendMcsOnce(ap, followupId, deps) {
+  const d = deps || {};
+  const log = _logger(d);
+  try {
+    if (_mcsSent.has(followupId)) return _markMcsDelivered(ap, followupId, d, log);   // never a second DM
+    let leader = true;
+    try {
+      const c = _dep(d, 'cluster', () => require('../cluster'));
+      leader = !c || typeof c.mayRunProduction !== 'function' || c.mayRunProduction() !== false;
+    } catch (_) { leader = true; }   // fail-open, like runOnce
+    if (!leader) { log.info('[followup-assist] not production leader — MCS Buddy DM skipped'); return { ok: false, code: 'NOT_LEADER' }; }
+    const fc = ap.followUpConfig();
+    if (!fc || !fc.ok) return { ok: false, code: (fc && fc.code) || 'UNAVAILABLE' };
+    if (_isObj(fc.config) && fc.config.shadow === true) { log.info('[followup-assist] shadow mode — MCS Buddy DM skipped'); return { ok: false, code: 'SHADOW' }; }
+    const it = ap.mcsFollowUp(followupId);
+    if (!it || !it.ok || !_isObj(it.item)) return { ok: false, code: (it && it.code) || 'NOT_FOUND' };
+    const store = _dep(d, 'store', () => require('../store'));
+    let contacts = [];
+    try { contacts = store.load(MCS_CONTACTS_KEY, []) || []; } catch (_) { contacts = []; }
+    const buddies = mcsBuddiesOf(contacts);
+    if (buddies.length === 0) { log.info('[followup-assist] no MCS Buddy assigned in Contact Book — not sent'); return { ok: false, code: 'NO_MCS_BUDDY' }; }
+    if (buddies.length > 1) { log.info('[followup-assist] multiple MCS Buddies assigned — not sent'); return { ok: false, code: 'MULTIPLE_MCS_BUDDIES' }; }
+    const slack = _dep(d, 'slack', () => require('./slack_send'));
+    let auth;
+    try { auth = await slack.checkLiveAuth(); } catch (_) { auth = null; }
+    if (!auth || !auth.authenticated) { log.info('[followup-assist] Slack not authenticated — MCS Buddy DM skipped'); return { ok: false, code: 'SLACK_NOT_AUTHENTICATED' }; }
+    const f = _isObj(it.item.facts) ? it.item.facts : {};
+    const text = _mcsText(Object.assign({}, f, {
+      unit: _s(f.unit || it.item.unit_id), quote: _s(f.quote).trim() ? _clean(f.quote, MCS_QUOTE_MAX, d) : null,
+    }));
+    try {
+      const channelId = await slack.openConversation({ id: buddies[0].slackId.trim(), type: 'user' });
+      await slack.sendToChannel(channelId, text);
+    } catch (_) {
+      log.warn('[followup-assist] MCS Buddy DM failed');
+      return { ok: false, code: 'SEND_FAILED' };
+    }
+    _mcsSent.add(followupId);
+    return _markMcsDelivered(ap, followupId, d, log);
+  } catch (e) {
+    log.warn('[followup-assist] MCS Buddy send failed: ' + ((e && e.code) || 'INTERNAL'));
+    return { ok: false, code: (e && typeof e.code === 'string' && e.code) || 'INTERNAL' };
   }
 }
 
@@ -492,9 +619,9 @@ function start(ctx, deps) {
   return true;
 }
 
-function _resetForTests() { _started = false; _busy = false; }
+function _resetForTests() { _started = false; _busy = false; _mcsInFlight.clear(); _mcsSent.clear(); }
 
 module.exports = {
-  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText,
-  FIRST_RUN_MS, INTERVAL_MS, STATE_MAP, _resetForTests,
+  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText, _mcsText, mcsBuddiesOf, sendMcsBuddy,
+  FIRST_RUN_MS, INTERVAL_MS, STATE_MAP, MCS_CONTACTS_KEY, _resetForTests,
 };

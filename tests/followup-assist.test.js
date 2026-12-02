@@ -127,7 +127,7 @@ describe('MF-7: every facade function the assist calls exists on module.exports 
     const names = [...new Set([...src.matchAll(/\bap\.(\w+)\(/g)].map((m) => m[1]))].sort();
     expect(names).toEqual([
       'applyFollowUpJudgment', 'commitmentsNeedingAi', 'followUpConfig', 'followUpDmDue', 'followUpJudgeable', 'markFollowUpDelivered',
-      'recordAiCommitment', 'recordDmAttempt', 'recordJudgeFailure', 'recordJustMeChannel', 'recordWriteLedger', 'reserveFollowUpAi',
+      'mcsFollowUp', 'recordAiCommitment', 'recordDmAttempt', 'recordJudgeFailure', 'recordJustMeChannel', 'recordWriteLedger', 'reserveFollowUpAi',
       'reserveFollowUpDm', 'unitRow',
     ]);
     const mod = require('../src/autopilot');
@@ -537,13 +537,179 @@ describe('§B11 dealer question -> Just Me DM', () => {
     expect(sqlRow(q.followup_id)).toMatchObject({ status: 'pending', dm_attempts: 0 });
   });
 
+  it('FEAT-2 _dmText wording: "<dealer> asked" only for dealer / oem / vendor; otherwise "Decision needed (internal)"', () => {
+    const head = (side) => A._dmText('U123', { unit: 'U1', dealer: 'Example Truck Center', side, askedAt: at(27, 10), question: 'q?' }).split('\n')[0];
+    for (const side of ['dealer', 'oem', 'vendor']) expect(head(side), side).toBe('<@U123> \u2753 *U1* \u00B7 Example Truck Center asked (11/27 10:00): "q?"');
+    for (const side of ['internal', 'amazon', 'system', '', undefined]) {
+      expect(head(side), String(side)).toBe('<@U123> \u2753 *U1* \u00B7 Decision needed (internal) (11/27 10:00): "q?"');
+    }
+  });
+
+  it('FEAT-2: a canonical-only trigger stages decisionNeeded (approval) and is never DMd', async () => {
+    setup({ rows: [mkRow('U300')] });
+    env.world.docs.canonicalState = { units: { U300: { decisionRequired: true, decisionQuestion: 'Approve the supplement?' } } };
+    pass();
+    const rows = fus('U300');
+    expect(rows.map((r) => [r.action, r.status])).toEqual([['decisionNeeded', 'pending']]);
+    const deps = mkDeps();
+    const r = await run(deps);
+    expect(r.dms || 0).toBe(0);
+    expect(deps.slack.sendToChannel).not.toHaveBeenCalled();
+    expect(sqlRow(rows[0].followup_id)).toMatchObject({ status: 'pending', dm_attempts: 0 });
+    // Even if a decisionNeeded row reached the DM queue, _dmStep skips it.
+    const ap = Object.assign({}, env.ap, { followUpDmDue: () => ({ ok: true, items: [Object.assign({}, rows[0], { action: 'decisionNeeded' })] }) });
+    const d2 = mkDeps();
+    await A.runOnce(ap, d2);
+    expect(d2.slack.sendToChannel).not.toHaveBeenCalled();
+  });
+
+  it('FEAT-2: a vendor-visible Relay vendor question is DMd as "<vendor> asked" with the Relay text', async () => {
+    const t = at(27, 9);
+    const d = new Date(t);
+    setup({ rows: [mkRow('U300', {
+      fullConversation: (d.getMonth() + 1) + '/' + d.getDate() + ' - COX: Please approve the estimate so we can proceed',
+      relayFacts: { facts: [], events: [{ at: iso(t), author: 'COX', side: 'vendor', role: null, internal: false, via: 'comment' }] },
+    })] });
+    pass();
+    expect(question().facts.askedSide).toBe('vendor');
+    setFu({ aiJudgment: false });
+    const deps = mkDeps();
+    await run(deps);
+    expect(deps.slack.sendToChannel).toHaveBeenCalledTimes(1);
+    expect(question().facts.askedBy).toBe('COX');
+    expect(deps.slack.sendToChannel.mock.calls[0][1]).toContain('*U300* \u00B7 COX asked (11/27 09:00): "Please approve the estimate so we can proceed');
+    expect(deps.slack.sendToChannel.mock.calls[0][1]).not.toContain('Example Truck Center asked');
+  });
+
   it('_dmText escapes Slack control sequences in dealer text', () => {
-    const t = A._dmText('U123', { unit: 'U1', dealer: 'Dealer <!channel>', askedAt: at(27, 10), question: 'hi <@U999> & <!here>', etr: '2026-12-01' });
+    const t = A._dmText('U123', { unit: 'U1', dealer: 'Dealer <!channel>', side: 'dealer', askedAt: at(27, 10), question: 'hi <@U999> & <!here>', etr: '2026-12-01' });
     expect(t.startsWith('<@U123> ')).toBe(true);
     expect(t).not.toContain('<@U999>');
     expect(t).not.toContain('<!here>');
     expect(t).not.toContain('<!channel>');
     expect(t).toContain('ETR 12/01');
+  });
+});
+
+describe('FEAT-6 item 9: sendMcsBuddy — one MCS Buddy or nobody', () => {
+  const FU_ID = 'fu_abc0000000000001';
+  const mcsContact = (over) => Object.assign({ id: 'c1', identityType: 'mcs', enabled: true, slackId: 'U0MCSBUD1', name: 'MCS Buddy' }, over || {});
+  const item = () => ({ followup_id: FU_ID, unit_id: '324040', action: 'mcsBuddyEscalation', status: 'pending',
+    facts: { unit: '324040', vendor: 'COX', wrId: '3175f2e7', signals: ['vendor_out_of_scope', 'afp_dealer_referral'], quote: 'can not proceed', downtimeDays: 3, domicile: 'MIMY01' } });
+  function mkAp(over) {
+    return Object.assign({
+      followUpConfig: () => ({ ok: true, config: { shadow: false, actions: {} } }),
+      mcsFollowUp: () => ({ ok: true, item: item() }),
+      markFollowUpDelivered: (id, info) => ({ ok: true, status: 'sent_dm', id, info }),
+    }, over || {});
+  }
+  function deps(over) {
+    const o = over || {};
+    return {
+      store: memStore(Object.assign({ contacts: o.contacts === undefined ? [mcsContact()] : o.contacts }, o.data)),
+      slack: o.slack || fakeSlack(),
+      cluster: o.cluster || { mayRunProduction: () => true },
+      logger: silent, clock: () => NOW,
+    };
+  }
+
+  it('exactly one MCS contact -> openConversation + sendToChannel to that slackId, recorded with channel slack_mcs', async () => {
+    const ap = mkAp();
+    let recorded = null;
+    ap.markFollowUpDelivered = (id, info) => { recorded = { id, info }; return { ok: true }; };
+    const d = deps();
+    const slack = d.slack;
+    slack.openConversation = vi.fn(async (e) => { slack.openedWith = e; return 'D0MCS'; });
+    const r = await A.sendMcsBuddy(ap, FU_ID, d);
+    expect(r).toEqual({ ok: true, status: 'sent_dm', channel: 'slack_mcs' });
+    expect(slack.openedWith).toEqual({ id: 'U0MCSBUD1', type: 'user' });
+    expect(slack.sendToChannel).toHaveBeenCalledTimes(1);
+    expect(slack.sendToChannel.mock.calls[0][0]).toBe('D0MCS');
+    expect(slack.sendToChannel.mock.calls[0][1]).toContain('*324040*');
+    expect(recorded).toEqual({ id: FU_ID, info: { at: NOW, channel: 'slack_mcs' } });
+  });
+
+  it('zero MCS contacts -> NO_MCS_BUDDY, no Slack call, no sender-profiles / Slack search / Just Me fallback', async () => {
+    const d = deps({ contacts: [{ id: 'x', identityType: 'internal', enabled: true, slackId: 'U1' }] });
+    const r = await A.sendMcsBuddy(mkAp(), FU_ID, d);
+    expect(r).toEqual({ ok: false, code: 'NO_MCS_BUDDY' });
+    expect(d.slack.checkLiveAuth).not.toHaveBeenCalled();
+    expect(d.slack.sendToChannel).not.toHaveBeenCalled();
+    // The sendMcsBuddy body never reaches sender-profiles, a Slack search or the Just Me channel.
+    const src = fs.readFileSync(path.join(ROOT, 'src', 'scrapers', 'followup_assist.js'), 'utf8');
+    const body = src.slice(src.indexOf('async function sendMcsBuddy'), src.indexOf('async function runOnce'));
+    expect(body).not.toMatch(/sender-profiles|sender_profiles|slack_search|slack_justme_channel|findJustMeChannel|JustMe/);
+  });
+
+  it('a disabled or slackId-less MCS contact is ignored -> NO_MCS_BUDDY', async () => {
+    for (const c of [mcsContact({ enabled: false }), mcsContact({ slackId: '' }), mcsContact({ slackId: '  ' })]) {
+      const r = await A.sendMcsBuddy(mkAp(), FU_ID, deps({ contacts: [c] }));
+      expect(r).toEqual({ ok: false, code: 'NO_MCS_BUDDY' });
+    }
+  });
+
+  it('more than one MCS contact -> MULTIPLE_MCS_BUDDIES, no Slack call', async () => {
+    const d = deps({ contacts: [mcsContact(), mcsContact({ id: 'c2', slackId: 'U0MCSBUD2' })] });
+    const r = await A.sendMcsBuddy(mkAp(), FU_ID, d);
+    expect(r).toEqual({ ok: false, code: 'MULTIPLE_MCS_BUDDIES' });
+    expect(d.slack.sendToChannel).not.toHaveBeenCalled();
+  });
+
+  it('shadow mode and a non-leader skip before any Slack call; a non-mcs row is NOT_FOUND', async () => {
+    const shadowAp = mkAp({ followUpConfig: () => ({ ok: true, config: { shadow: true, actions: {} } }) });
+    const d1 = deps();
+    expect(await A.sendMcsBuddy(shadowAp, FU_ID, d1)).toEqual({ ok: false, code: 'SHADOW' });
+    expect(d1.slack.sendToChannel).not.toHaveBeenCalled();
+    const d2 = deps({ cluster: { mayRunProduction: () => false } });
+    expect(await A.sendMcsBuddy(mkAp(), FU_ID, d2)).toEqual({ ok: false, code: 'NOT_LEADER' });
+    const notMcs = mkAp({ mcsFollowUp: () => ({ ok: false, code: 'NOT_FOUND' }) });
+    expect(await A.sendMcsBuddy(notMcs, FU_ID, deps())).toEqual({ ok: false, code: 'NOT_FOUND' });
+  });
+
+  it('a bad followup id is INVALID_INPUT; Slack not authenticated skips the send', async () => {
+    expect(await A.sendMcsBuddy(mkAp(), 'nope', deps())).toEqual({ ok: false, code: 'INVALID_INPUT' });
+    const d = deps({ slack: fakeSlack({ auth: { authenticated: false } }) });
+    expect(await A.sendMcsBuddy(mkAp(), FU_ID, d)).toEqual({ ok: false, code: 'SLACK_NOT_AUTHENTICATED' });
+    expect(d.slack.sendToChannel).not.toHaveBeenCalled();
+  });
+
+  it('two concurrent sends for one follow-up -> exactly one DM; the second call is IN_FLIGHT', async () => {
+    A._resetForTests();
+    let releaseAuth;
+    const slack = fakeSlack();
+    slack.checkLiveAuth = vi.fn(() => new Promise((res) => { releaseAuth = () => res({ authenticated: true }); }));
+    slack.openConversation = vi.fn(async () => 'D0MCS');
+    const d = deps({ slack });
+    const ap = mkAp();
+    const p1 = A.sendMcsBuddy(ap, FU_ID, d);
+    const p2 = A.sendMcsBuddy(ap, FU_ID, d);
+    await new Promise((r) => setTimeout(r, 0));
+    releaseAuth();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1).toEqual({ ok: true, status: 'sent_dm', channel: 'slack_mcs' });
+    expect(r2).toEqual({ ok: false, code: 'IN_FLIGHT' });
+    expect(slack.sendToChannel).toHaveBeenCalledTimes(1);
+    A._resetForTests();
+  });
+
+  it('a retry after NOT_RECORDED re-records only and never sends a second DM', async () => {
+    A._resetForTests();
+    let marks = 0;
+    const ap = mkAp({ markFollowUpDelivered: () => (++marks === 1 ? { ok: false, code: 'INTERNAL' } : { ok: true }) });
+    const d = deps();
+    d.slack.openConversation = vi.fn(async () => 'D0MCS');
+    expect(await A.sendMcsBuddy(ap, FU_ID, d)).toEqual({ ok: false, code: 'NOT_RECORDED', sent: true });
+    expect(await A.sendMcsBuddy(ap, FU_ID, d)).toEqual({ ok: true, status: 'sent_dm', channel: 'slack_mcs' });
+    expect(d.slack.sendToChannel).toHaveBeenCalledTimes(1);
+    expect(marks).toBe(2);
+    A._resetForTests();
+  });
+
+  it('mcsBuddiesOf keeps only identityType mcs, enabled !== false and a non-empty slackId', () => {
+    const list = [mcsContact(), mcsContact({ id: 'c2', enabled: false }), mcsContact({ id: 'c3', slackId: '' }),
+      { id: 'c4', identityType: 'internal', enabled: true, slackId: 'U9' }, mcsContact({ id: 'c5', slackId: 'U0MCSBUD5' })];
+    expect(A.mcsBuddiesOf(list).map((c) => c.id)).toEqual(['c1', 'c5']);
+    expect(A.MCS_CONTACTS_KEY).toBe('contacts');
   });
 });
 

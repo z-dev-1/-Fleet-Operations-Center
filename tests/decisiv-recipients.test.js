@@ -78,6 +78,29 @@ describe('engagementFromNotes', () => {
   });
 });
 
+// FEAT-5 item 8b (option b): scope a directory-sized roster to the dealer-side people on the feed.
+describe('engagedDealerIds / scopeRosterByEngagement', () => {
+  it('every non-draft note counts, system-generated included; only groupId -1 with a UUID id', () => {
+    const json = { notes: [
+      note(1, '11/30/26 6:01 pm EST', { groupId: -3, id: cid(91), name: 'Uptime User' }, [person(SA1), { groupId: -2, id: cid(90), name: 'Amazon User' }]),
+      note(2, '11/16/26 2:35 pm EST', person(SM[0]), [{ groupId: -2, id: cid(92) }], { system_generated: true }),
+      note(3, '11/14/26 9:00 am EST', person(SD[0]), [], { draft: true }),
+      note(4, '11/13/26 9:00 am EST', person(SA2, { id: SA2.id.toUpperCase() }), [{ groupId: -1, id: 'not-a-uuid', name: 'Fake' }, { groupId: '-1', id: cid(40) }]),
+    ] };
+    expect([...R.engagedDealerIds(json)].sort()).toEqual([SA1.id, SA2.id, SM[0].id, cid(40)].sort());
+    expect(R.engagedDealerIds(null).size).toBe(0);
+    expect(R.engagedDealerIds({ notes: [note(1, 'x', { groupId: -3, id: cid(91) })] }).size).toBe(0);
+  });
+
+  it('keeps engaged roster entries in roster order and drops Amazon-side ones', () => {
+    const ids = new Set([SA2.id, SM[1].id, AMAZON_SA.id, cid(99)]);
+    expect(R.scopeRosterByEngagement(FULL, ids).map((c) => c.id)).toEqual([SA2.id, SM[1].id]);
+    expect(R.scopeRosterByEngagement(FULL, [SA1.id])).toEqual([SA1]);
+    expect(R.scopeRosterByEngagement(FULL, new Set())).toEqual([]);
+    expect(R.scopeRosterByEngagement(null, ids)).toEqual([]);
+  });
+});
+
 describe('suggestRecipients ladder', () => {
   it('two SAs, nobody engaged -> both SAs', () => {
     const s = R.suggestRecipients(FULL, []);

@@ -1699,6 +1699,7 @@ function _buildOffsiteDraft(unit) {
 // to the existing drafts. Exported for tests.
 export const SPLIT_RELAY_CURRENT_PREFIX = 'AUTOPILOT: RELAY ALREADY HAS THE LATEST OFF-SITE FACTS';
 export const SPLIT_DEALER_QUESTION_TEXT = 'DEALER QUESTION PENDING - ANSWER IT YOURSELF (SEE JUST ME)';
+export const SPLIT_DECISION_NEEDED_TEXT = 'DECISION NEEDED (INTERNAL) - NO DM SENT, SEE AUTOPILOT NEEDS YOU';
 export async function splitFollowUpText(unit, side) {
   var ap = window.autopilot;
   if (!unit || !ap || typeof ap.status !== 'function' || typeof ap.units !== 'function') return null;
@@ -1740,7 +1741,10 @@ export async function splitFollowUpText(unit, side) {
     return renderFollowUpText(fu.template, facts, slots || {}, { refMode: 'dealer', asks: fu.asks, confirmAsks: fu.confirmAsks,
       repeat: fu.repeat, commitment: fu.commitment, escalate: fu.escalate }) || null;
   }
-  if (pending('dealerQuestion') || (gate && (gate.gate === 'WE_OWE_REPLY' || gate.gate === 'WE_OWE_DECISION'))) return SPLIT_DEALER_QUESTION_TEXT;
+  if (pending('dealerQuestion')) return SPLIT_DEALER_QUESTION_TEXT;
+  // A canonical-only decision has no dealer message behind it and is never DM'd.
+  if (pending('decisionNeeded') || (gate && gate.gateDetail === 'decision_needed')) return SPLIT_DECISION_NEEDED_TEXT;
+  if (gate && (gate.gate === 'WE_OWE_REPLY' || gate.gate === 'WE_OWE_DECISION')) return SPLIT_DEALER_QUESTION_TEXT;
   if (gate && gate.gate && GATE_SENTENCES[gate.gate]) {
     return 'AUTOPILOT: ' + GATE_SENTENCES[gate.gate].toUpperCase() + ' - NO DEALER REQUEST NEEDED NOW';
   }

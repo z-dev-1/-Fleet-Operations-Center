@@ -444,7 +444,7 @@ describe('supervisor disabled and master OFF: zero ap_* SQL', () => {
 describe('off-site follow-up IPC validation (off-site follow-up design §B13, §B15, §B19)', () => {
   // Repair timeline MF-3: the two arrival actions are dismissable too.
   const DISMISS = ['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
-    'arrivalOffsiteUpdate', 'arrivalDealerNote'].map((a) => 'dismiss-followup:' + a);
+    'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation'].map((a) => 'dismiss-followup:' + a);
   const { validateReviewInput, validateUnitsFilter } = require('../src/ipc/autopilot');
 
   it('src/ipc/autopilot.js keeps exactly its 5138e3a require list', () => {
@@ -531,7 +531,7 @@ describe('Part C: autopilot:followups (read-only board) and the Auto lock in mai
 describe('shared-file edits (B13)', () => {
   const pre = fs.readFileSync(path.join(ROOT, 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
 
-  it('preload exposes autopilot directly after the zoomMeet block with the twelve pinned keys', () => {
+  it('preload exposes autopilot directly after the zoomMeet block with the thirteen pinned keys', () => {
     const zm = pre.indexOf("expose('zoomMeet'");
     const zmEnd = pre.indexOf('\n});\n', zm) + 5;
     const ap = pre.indexOf("expose('autopilot'");
@@ -541,7 +541,9 @@ describe('shared-file edits (B13)', () => {
     expect(between.replace(/\/\/[^\n]*\n/g, '').trim()).toBe('');
     const block = pre.slice(ap, pre.indexOf('\n});\n', ap));
     const keys = [...block.matchAll(/^\s{2}(\w+):/gm)].map((m) => m[1]);
-    expect(keys).toEqual(['status', 'cases', 'getCase', 'setConfig', 'control', 'review', 'harnessRun', 'coverage', 'units', 'deepInvestigate', 'followups', 'onChanged']);
+    expect(keys).toEqual(['status', 'cases', 'getCase', 'setConfig', 'control', 'review', 'harnessRun', 'coverage', 'units', 'deepInvestigate', 'followups', 'sendMcs', 'onChanged']);
+    // FEAT-6 item 9: the MCS Buddy send (src/ipc/followup-mcs.js), the block's only sending channel.
+    expect(block).toContain("  sendMcs:         (followupId) => ipcRenderer.invoke('autopilot:fu-send-mcs', { followupId }),\n");
     // Part C: the read-only follow-up board.
     expect(block).toContain("  followups:       ()        => ipcRenderer.invoke('autopilot:followups'),\n");
     // V2 §10.2: the three added lines, exactly.
@@ -569,6 +571,14 @@ describe('shared-file edits (B13)', () => {
     expect(src.split(line).length - 1).toBe(1);
     expect(src.split(fu).length - 1).toBe(1);
     expect(src).toContain('  registerRepairIntelIPC(ctx);\n' + line + '\n' + fu + '\n');
+  });
+
+  it('FEAT-6 item 9: the follow-up MCS IPC registers once, right after the follow-up assist start line', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'src', 'ipc', 'index.js'), 'utf8').replace(/\r\n/g, '\n');
+    const fu = "  try { require('../scrapers/followup_assist').start(ctx); } catch (e) { logger.warn('Follow-up assist start failed: ' + e.message); }";
+    const mcs = "  try { require('./followup-mcs').registerFollowUpMcsIPC(ctx); } catch (e) { logger.warn('Follow-up MCS IPC registration failed: ' + e.message); }";
+    expect(src.split(mcs).length - 1).toBe(1);
+    expect(src).toContain(fu + '\n' + mcs + '\n');
   });
 
   it('R12: no aperia:<letter> in the Autopilot IPC, renderer and preload block', () => {

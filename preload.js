@@ -566,6 +566,8 @@ expose('autopilot', {
   units:           (filter)  => ipcRenderer.invoke('autopilot:units', filter || {}),
   deepInvestigate: (caseId)  => ipcRenderer.invoke('autopilot:deep-investigate', { caseId }),
   followups:       ()        => ipcRenderer.invoke('autopilot:followups'),
+  // Autopilot defects item 9: the one user-initiated Slack DM to the Contact Book MCS Buddy.
+  sendMcs:         (followupId) => ipcRenderer.invoke('autopilot:fu-send-mcs', { followupId }),
   onChanged:  (cb)                      => on('autopilot:changed', cb),
 });
 

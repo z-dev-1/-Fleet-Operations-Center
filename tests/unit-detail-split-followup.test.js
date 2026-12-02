@@ -76,6 +76,13 @@ describe('Offsite pane', () => {
     }
   });
 
+  it('FEAT-2: a pending decisionNeeded, or gateDetail decision_needed -> the DECISION NEEDED (INTERNAL) line, not the dealer question line', async () => {
+    setup({ item: unitItem({ followUps: [ITEM({ action: 'decisionNeeded', template: 'JUSTME_QUESTION' })], followUpGate: { gate: 'WE_OWE_DECISION' } }) });
+    expect(await m.splitFollowUpText(UNIT, 'offsite')).toBe('DECISION NEEDED (INTERNAL) - NO DM SENT, SEE AUTOPILOT NEEDS YOU');
+    setup({ item: unitItem({ followUpGate: { gate: 'WE_OWE_REPLY', gateDetail: 'decision_needed' } }) });
+    expect(await m.splitFollowUpText(UNIT, 'offsite')).toBe(m.SPLIT_DECISION_NEEDED_TEXT);
+  });
+
   it('falls through (null or throw) when: units fails, no exact unit match, no gate, follow-up off, no WR, no autopilot bridge', async () => {
     setup({ unitsImpl: async () => { throw new Error('ipc'); } });
     await expect(m.splitFollowUpText(UNIT, 'offsite')).rejects.toThrow('ipc');

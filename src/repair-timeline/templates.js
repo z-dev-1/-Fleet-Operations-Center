@@ -17,8 +17,10 @@ const KINDS = Object.freeze([
   'parts_ordered', 'parts_eta', 'parts_backorder', 'parts_shipped', 'parts_arrived', 'parts_eta_missed',
   'etr_provided', 'etr_revised', 'etr_missed', 'etr_conflict', 'dealer_replied', 'dealer_commitment', 'commitment_missed',
   'our_note', 'question_answered', 'followup_sent', 'call_attempt', 'relay_update_posted',
-  'repair_complete', 'completion_conflict', 'manual', 'email',
+  'repair_complete', 'completion_conflict', 'manual', 'email', 'wr_context', 'wr_handoff',
 ]);
+// Journey handoff link basis (autopilot wr-kind linkOf) -> reader wording.
+const HANDOFF_BASIS = Object.freeze({ copied_from: 'copied from', fault_overlap: 'same fault area', none: 'no link' });
 
 // fu-ledger.parseOurText ask keys -> what the follow-up asked for (§28.2).
 const ASK_LABELS = Object.freeze({
@@ -152,6 +154,15 @@ function render(kind, slots) {
     case 'lifecycle_oos': h = 'Out of service' + _opt(' \u00b7 ', _one(x.reason)); break;
     case 'lifecycle_active': h = 'Returned to service'; c = Number.isFinite(x.days) ? 'Down ' + x.days + ' days.' : ''; break;
     case 'lifecycle_blip': h = 'Briefly marked Active'; break;
+    // Repair journey context (autopilot defects item 10): a retired WR of this downtime and a tracking handoff.
+    case 'wr_context':
+      h = (_one(x.vendor) || 'Vendor') + ' WR' + _opt(' ', clampHeadline(x.title, 40)) + ' ' + (x.outcome === 'cancelled' ? 'cancelled' : 'completed') + _opt(' ', md(x.doneAt));
+      c = _one(x.highlight);
+      break;
+    case 'wr_handoff':
+      h = 'Tracking moved ' + (_one(x.fromVendor) || 'prior WR') + ' \u2192 ' + (_one(x.toVendor) || 'new WR')
+        + ' (' + (HANDOFF_BASIS[_s(x.basis)] || HANDOFF_BASIS.none) + ')';
+      break;
     case 'manual':
     case 'email':
       return { headline: clampHeadline(x.text, 300), context: '' };
@@ -161,6 +172,6 @@ function render(kind, slots) {
 }
 
 module.exports = {
-  TEMPLATE_V, HEADLINE_MAX, CONTEXT_WORDS, KINDS, ASK_LABELS, render, md, askLabels, joinList, stageLabel,
+  TEMPLATE_V, HEADLINE_MAX, CONTEXT_WORDS, KINDS, ASK_LABELS, HANDOFF_BASIS, render, md, askLabels, joinList, stageLabel,
   clampHeadline, clampWords, callOutcome,
 };

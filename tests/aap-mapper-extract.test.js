@@ -84,6 +84,9 @@ describe('utils/salesforce-url', () => {
   });
 });
 
+// FEAT-1 (autopilot defects item 1) adds these WR-kind keys to every row; the byte identity holds for the rest.
+const WR_KIND_KEYS = ['vendorIntegrationType', 'wrCreatedAt', 'copiedFromWorkRequestId', 'isRepairComplete', 'wrTitle', 'vendorCode'];
+const sansWrKind = (o) => { const c = Object.assign({}, o); for (const k of WR_KIND_KEYS) delete c[k]; return c; };
 describe('toFleetRow flag off (AC24)', () => {
   it('the 1eabe04 mapper is available for the byte-identity checks', () => {
     expect(BASE && typeof BASE.toFleetRow).toBe('function');
@@ -93,15 +96,15 @@ describe('toFleetRow flag off (AC24)', () => {
     for (const [id, vendor, sd] of FIX) {
       const wo = woOf(id, vendor);
       const want = JSON.stringify(BASE.toFleetRow(wo, null, sd));
-      expect(JSON.stringify(mapper.toFleetRow(wo, null, sd))).toBe(want);
-      expect(JSON.stringify(mapper.toFleetRow(wo, null, sd, {}))).toBe(want);
-      expect(JSON.stringify(mapper.toFleetRow(wo, null, sd, { extract: { enabled: false }, history: [], now: NOW }))).toBe(want);
+      expect(JSON.stringify(sansWrKind(mapper.toFleetRow(wo, null, sd)))).toBe(want);
+      expect(JSON.stringify(sansWrKind(mapper.toFleetRow(wo, null, sd, {})))).toBe(want);
+      expect(JSON.stringify(sansWrKind(mapper.toFleetRow(wo, null, sd, { extract: { enabled: false }, history: [], now: NOW })))).toBe(want);
     }
   });
   it('no service detail: extract on adds nothing', () => {
     vi.useFakeTimers(); vi.setSystemTime(NOW);
     const wo = woOf('X1', 'TA');
-    expect(JSON.stringify(mapper.toFleetRow(wo, null, null, ON))).toBe(JSON.stringify(BASE.toFleetRow(wo, null, null)));
+    expect(JSON.stringify(sansWrKind(mapper.toFleetRow(wo, null, null, ON)))).toBe(JSON.stringify(BASE.toFleetRow(wo, null, null)));
   });
   it('pmDueFields legacy (no opts / {} / all:false) is byte-identical to 1eabe04', () => {
     for (const a of [PM.asset39582, PM.assetSynthetic, { maintenanceScheduleStatuses: PM.statuses39582 }, {}, null]) {

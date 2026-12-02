@@ -345,6 +345,16 @@ export function codeMessage(code) {
     NOT_FOUND: 'The case was not found.',
     SETTINGS_WRITE_FAILED: 'The settings could not be saved.',
     STORAGE_UNAVAILABLE: 'Local storage is unavailable.',
+    // Item 9: Send to MCS Buddy.
+    NO_MCS_BUDDY: 'No MCS Buddy assigned in Contact Book. Nothing was sent.',
+    MULTIPLE_MCS_BUDDIES: 'Multiple MCS Buddies assigned in Contact Book. Nothing was sent.',
+    SLACK_NOT_AUTHENTICATED: 'Slack is not signed in. Nothing was sent.',
+    NOT_LEADER: 'This app is not the production instance. Nothing was sent.',
+    SHADOW: 'Follow-ups are in shadow mode. Nothing was sent.',
+    NOT_PENDING: 'The item is no longer pending.',
+    SEND_FAILED: 'The Slack DM could not be sent.',
+    NOT_RECORDED: 'The DM was sent, but it could not be recorded.',
+    IN_FLIGHT: 'The MCS Buddy DM is already being sent.',
   };
   return M[code] || ('Error: ' + String(code || 'unknown'));
 }
@@ -657,7 +667,7 @@ export function scopeFilterPatch(texts) {
 
 export const FOLLOW_UP_BLOCK_TITLE = 'Vendor follow-up (requires approval — not executed by Autopilot)';
 export const FOLLOW_UP_SHADOW_LABEL = 'Shadow — would stage';
-export const FOLLOW_UP_PROPOSAL_LABEL = 'Proposal — no send path; copy it into the vendor\'s portal or call';
+export const FOLLOW_UP_PROPOSAL_LABEL = 'Proposal — no Relay Garage work order; copy it into the vendor\'s portal or call';
 export const FOLLOW_UP_NOT_EVALUATED = 'Not evaluated since restart';
 
 // Follow-up gate codes (src/autopilot/offsite-followup.js GATES) -> plain sentences. STAGED: no gate, an item is staged.
@@ -681,6 +691,8 @@ export const GATE_SENTENCES = Object.freeze({
   NO_NEW_OFFSITE_FACTS: 'there are no new off-site facts for Relay',
   RELAY_CURRENT: 'Relay already has the latest off-site facts',
   AWAITING_TOW: 'the unit is waiting on the tow to the dealer',
+  TOW_WO: 'only a tow work order is open; Autopilot watches the tow',
+  OUT_OF_SCOPE_1P: 'the 1P vendor reported the repair out of scope, so no ETR or status ask goes to it',
   STAGED: 'a Vendor follow-up item is staged below',
 });
 
@@ -699,9 +711,20 @@ export const FU_ACTION_LABELS = Object.freeze({
   dtnaUpdateRequest: 'Dealer request (Post to DTNA)',
   arrivalOffsiteUpdate: 'Arrival update (Relay comment)',
   arrivalDealerNote: 'Arrival note (Decisiv reply)',
+  decisionNeeded: 'Decision needed (internal)',
+  towCheck: 'Tow check',
+  arrivalRequest: 'Arrival request (diagnosis ETA)',
+  mcsBuddyEscalation: 'Out of scope (MCS Buddy DM)',
 });
 const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+// towCheck: an internal card at the nudge; a vendor-visible Relay comment on the tow WR once it escalates (breach).
+function _towBreach(r) { return !!r && r.action === 'towCheck' && _obj(r.ref) && r.ref.refMode === 'relay'; }
+// arrivalRequest (item 7): the channel routeOf picked ('dealer' Decisiv, 'dtna', 'relay', 'proposal'), else null.
+function _arrMode(r) {
+  const m = !!r && r.action === 'arrivalRequest' && _obj(r.ref) ? _str(r.ref.refMode) : '';
+  return ['dealer', 'dtna', 'relay', 'proposal'].includes(m) ? m : null;
+}
 const FU_STATUS_ORDER = Object.freeze({ pending: 0, shadow: 1, watching: 2 });
 
 function _md(v) {
@@ -734,18 +757,20 @@ export function followUpItems(list) {
     const ai = r.judge_decision ? 'AI: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') : '';
     return {
       id: _str(r.followup_id), unit: _str(r.unit_id), caseId: _str(r.case_id), action, template: _str(r.template), status,
-      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG)$/.test(r.template)
+      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK|ARRIVAL_DIAG_ETA|MCS_OUT_OF_SCOPE)$/.test(r.template)
         ? ' — ' + _str(r.template).replace(/_/g, ' ') : ''),
       why, ai,
       shadow: status === 'shadow',
-      label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
-      preview: action === 'updateRequest' || action === 'arrivalDealerNote' ? 'dealer' : (action === 'updateRequestRelay' ? 'relay'
-        : (action === 'proposalText' ? 'proposal' : (action === 'dtnaUpdateRequest' ? 'dtna' : null))),
+      label: status === 'shadow' ? FOLLOW_UP_SHADOW_LABEL : (action === 'proposalText' || _arrMode(r) === 'proposal' ? FOLLOW_UP_PROPOSAL_LABEL : ''),
+      preview: _arrMode(r) || (action === 'updateRequest' || action === 'arrivalDealerNote' ? 'dealer' : (action === 'updateRequestRelay' || _towBreach(r) ? 'relay'
+        : (action === 'proposalText' ? 'proposal' : (action === 'dtnaUpdateRequest' ? 'dtna' : null)))),
       buttons: {
-        decisiv: pending && (action === 'updateRequest' || action === 'arrivalDealerNote'),
-        dtna: pending && action === 'dtnaUpdateRequest',
-        relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay'),
+        decisiv: pending && (action === 'updateRequest' || action === 'arrivalDealerNote' || _arrMode(r) === 'dealer'),
+        dtna: pending && (action === 'dtnaUpdateRequest' || _arrMode(r) === 'dtna'),
+        relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay' || _towBreach(r) || _arrMode(r) === 'relay'),
         dismiss: pending && FU_DISMISSABLE.includes(action),
+        // Item 9: the one Slack DM to the Contact Book MCS Buddy, sent only on this button.
+        mcs: pending && action === 'mcsBuddyEscalation',
       },
       item: r,
     };
@@ -797,7 +822,7 @@ export function followUpModesText(status) {
 
 export const TABS = Object.freeze([['needs', 'Needs You'], ['staged', 'Staged'], ['watching', 'Watching'], ['activity', 'Activity']]);
 export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
 export const CARD_KINDS = Object.freeze({
   dealerQuestion: { key: 'question', tag: '❓ Dealer asked us' },
   updateRequest: { key: 'update', tag: '📨 Update request' },
@@ -808,6 +833,10 @@ export const CARD_KINDS = Object.freeze({
   proposalText: { key: 'proposal', tag: '📋 Proposal' },
   arrivalOffsiteUpdate: { key: 'relay', tag: '📍 Arrival update' },
   arrivalDealerNote: { key: 'update', tag: '📍 Arrival note' },
+  decisionNeeded: { key: 'question', tag: '🧭 Decision needed (internal)' },
+  towCheck: { key: 'relay', tag: '🚚 Tow check' },
+  arrivalRequest: { key: 'update', tag: '📍 Arrival request' },
+  mcsBuddyEscalation: { key: 'question', tag: '🔧 Out of scope → MCS Buddy' },
 });
 export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
 export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
@@ -816,6 +845,10 @@ export const SUB_FILTERS = Object.freeze({
   dealer: 'Waiting on dealer', parts: 'Waiting on parts', ready: 'Ready / Release', sent: 'Sent today',
 });
 const WE_OWE = new Set(['WE_OWE_REPLY', 'WE_OWE_DECISION', 'WE_OWE_APPROVAL']);
+// Needs You question cards: a real dealer question, or a canonical-only decision (internal, never DM'd).
+const QUESTION_ACTIONS = new Set(['dealerQuestion', 'decisionNeeded']);
+// dmPreviewText: "<dealer> asked" only when an off-site party wrote the question (twin of followup_assist).
+const DM_ASKED_SIDES = new Set(['dealer', 'oem', 'vendor']);
 const OPEN_CARD = new Set(['pending', 'shadow']);
 const HOUR_MS = 3600000;
 const PARTS_TEXT = Object.freeze({ ordered: 'Parts ordered', backorder: 'Parts on backorder', arrived: 'Parts arrived', unconfirmed: 'Parts status unconfirmed' });
@@ -888,7 +921,7 @@ export function needsYouEntries(board) {
   const gateBy = new Map(_arr(board.gates).filter(_obj).map((g) => [_str(g.unit), g]));
   const out = [];
   const seen = new Set();
-  const latestQ = (u) => all.filter((r) => r.unit_id === u && r.action === 'dealerQuestion').sort(_byStagedDesc)[0] || null;
+  const latestQ = (u) => all.filter((r) => r.unit_id === u && QUESTION_ACTIONS.has(r.action)).sort(_byStagedDesc)[0] || null;
   for (const g of _arr(board.gates)) {
     if (!_obj(g) || !WE_OWE.has(g.gate)) continue;
     const u = _str(g.unit);
@@ -896,7 +929,7 @@ export function needsYouEntries(board) {
     out.push({ row: latestQ(u), gate: g });
   }
   for (const r of items) {
-    if (r.action !== 'dealerQuestion' || !OPEN_CARD.has(r.status) || seen.has(r.unit_id)) continue;
+    if (!QUESTION_ACTIONS.has(r.action) || !OPEN_CARD.has(r.status) || seen.has(r.unit_id)) continue;
     seen.add(r.unit_id);
     out.push({ row: r, gate: gateBy.get(r.unit_id) || null });
   }
@@ -1059,6 +1092,12 @@ const RULE_WHY = Object.freeze({
   '5b': () => 'The repair looks at risk (parts, ETR slips or a stalled stage).',
   7: (c) => 'No dealer update in ' + (c.staleHours || 24) + ' h and no ETR on file.',
 });
+// src/autopilot/out-of-scope.js SIGNALS -> plain words.
+const OOS_SIGNAL_TEXT = Object.freeze({
+  vendor_out_of_scope: 'the vendor said it cannot finish the repair', afp_dealer_referral: 'AFP Dealer Referral executed',
+  repair_complete_no: 'Repair Complete: No', reactivation_not_eligible: 'Reactivation Not Eligible',
+  is_repair_complete_false: 'the work request closed with the repair not complete',
+});
 /** whySentence(why, cfg) -> one plain "Why this" sentence for a stored why_json entry. */
 export function whySentence(w, cfg) {
   const s = _str(w).trim();
@@ -1072,7 +1111,17 @@ export function whySentence(w, cfg) {
   if (s === 'canonical decision_required') return 'The dealer needs a decision from us.';
   if (s === 'canonical awaiting_reply') return 'A reply from us is still pending.';
   if (s === 'dealer note asks us') return 'The dealer\'s latest note asks us a question.';
+  if (s === 'vendor comment asks us') return 'The vendor\'s latest Relay comment asks us a question.';
+  if ((m = /^canonical (decision_required|reply_to_vendor|awaiting_reply) \(no vendor message\)$/.exec(s))) {
+    return 'The case summary flags ' + ({ decision_required: 'a decision', reply_to_vendor: 'a reply', awaiting_reply: 'a pending reply' })[m[1]]
+      + ' for us, but no vendor-visible message asks for it.';
+  }
   if (s === 'repair complete') return 'The dealer or AAP reports the repair complete, but AAP still shows the unit Unavailable.';
+  if ((m = /^1P out of scope: (.+)$/.exec(s))) {
+    const said = m[1].split(/,\s*/).map((k) => OOS_SIGNAL_TEXT[k] || k.replace(/_/g, ' '));
+    return 'The 1P vendor\'s work request shows it is out of scope (' + said.join('; ') + ').';
+  }
+  if (s === '1P WR closed; no dealer work request in the journey yet') return 'The 1P work request is closed and no dealer work request exists yet.';
   if ((m = /^new off-site (.+)$/.exec(s))) return 'New off-site ' + m[1].replace(/\betr\b/gi, 'ETR') + ' to record in Relay.';
   return _cap(s);
 }
@@ -1086,10 +1135,22 @@ export function recipientLabel(action, r, cfg) {
       : (r.escalate_reason === 'no_update_3d' ? 'no update in ' + (c.escalateNoUpdateDays || 3) + ' days' : _str(r.escalate_reason).replace(/_/g, ' '));
     return 'Dealer (Decisiv thread) + escalation: ' + why;
   }
+  const arr = _arrMode(r);
+  if (arr === 'dealer') return 'Dealer (Decisiv thread)';
+  if (arr === 'dtna') return 'Dealer (DTNA case)';
+  if (arr === 'proposal') return 'Dealer portal or phone (no Relay Garage work order)';
+  if (action === 'updateRequestRelay' || _towBreach(r) || arr === 'relay') {
+    const ref = r && _obj(r.ref) ? r.ref : {};
+    const vendor = _str(ref.vendor).trim();
+    return (vendor ? vendor + ' · ' : '') + 'Relay Garage comment' + (action === 'towCheck' ? ' on the tow WR' : '') + ' (vendor-visible) · '
+      + (ref.vendorSync === 'vendor_system' ? 'also synced to vendor system' : 'Relay Garage only');
+  }
+  if (action === 'towCheck') return 'You (internal tow check, nothing is sent)';
+  if (action === 'mcsBuddyEscalation') return 'MCS Buddy (Slack DM to the one MCS contact in Contact Book)';
   return ({
-    dtnaUpdateRequest: 'Dealer (DTNA case)', updateRequestRelay: 'Relay WR comment', offsiteUpdate: 'Relay WR comment',
+    dtnaUpdateRequest: 'Dealer (DTNA case)', offsiteUpdate: 'Relay WR comment',
     arrivalOffsiteUpdate: 'Relay WR comment', arrivalDealerNote: 'Dealer (Decisiv thread)',
-    dealerQuestion: 'You (Just Me DM)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no send path)',
+    dealerQuestion: 'You (Just Me DM)', decisionNeeded: 'You (internal, not sent or DM\'d)', completeFlag: 'You (flip the unit to Active in AAP)', proposalText: 'Dealer portal or phone (no Relay Garage work order)',
   })[action] || '';
 }
 
@@ -1112,14 +1173,21 @@ export function sourceLinks(f, ref, fleetRow) {
 /**
  * dmPreviewText(row) -> the Just Me DM a dealerQuestion row becomes (twin of followup_assist _dmText without the
  * self-mention; the question itself is read from the dealer thread when the DM is sent, so a placeholder stands in).
+ * A decisionNeeded row (never DM'd) renders the same lines with "Decision needed (internal)".
  */
 export function dmPreviewText(row) {
   const r = _obj(row) ? row : {};
   const f = _obj(r.facts) ? r.facts : {};
   const at = Number(r.note_at);
   const asked = Number.isFinite(at) && at > 0 ? ' (' + _md(at) + ' ' + _pad2(new Date(at).getHours()) + ':' + _pad2(new Date(at).getMinutes()) + ')' : '';
+  // Rows without askedSide (staged before it existed, or gate-only cards) keep the dealerQuestion wording.
+  const side = _str(f.askedSide || r.side);
+  const asker = side ? DM_ASKED_SIDES.has(side) : r.action !== 'decisionNeeded';
+  // A vendor question is named after the vendor (askedBy), never the dealer.
+  const name = side === 'vendor' ? (_str(f.askedBy) || 'Vendor') : (_str(f.dealerName) || 'Dealer');
+  const who = asker ? name + ' asked' : 'Decision needed (internal)';
   const lines = [
-    '❓ *' + (_str(f.unit) || _str(r.unit_id)) + '* · ' + (_str(f.dealerName) || 'Dealer') + ' asked' + asked + ': "‹question from the dealer thread›"',
+    '❓ *' + (_str(f.unit) || _str(r.unit_id)) + '* · ' + who + asked + ': "' + (asker ? '‹question from the dealer thread›' : '‹question from the case summary›') + '"',
     'CONTEXT: ' + (_str(f.stageLabel) || 'STAGE UNKNOWN') + ' · ETR ' + (_md(f.etr) || 'NONE') + ' · PARTS ' + (_str(f.partsStatus) || '—')
       + (Number.isFinite(f.downtimeDays) ? ' · DOWN ' + f.downtimeDays + ' DAYS' : ''),
   ];
@@ -1137,6 +1205,55 @@ export function offsiteSummaryText(f) {
   if (p) lines.push('PARTS: ' + p.toUpperCase());
   if (_str(x.dealerName)) lines.push('DEALER: ' + _dealerText(x).toUpperCase());
   return lines.join('\n');
+}
+
+/** towCheckText(facts) -> '🚚 TOW <unit> <from> → <to> (<direction>): WR created <m/d h:mm AM>, <n> h ago, no pickup/completion seen'. */
+export function towCheckText(f) {
+  const x = _obj(f) ? f : {};
+  const created = Number.isFinite(x.towCreatedAt) ? x.towCreatedAt : null;
+  let when = '';
+  if (created != null) {
+    const d = new Date(created);
+    const h = d.getHours();
+    when = 'WR created ' + _md(created) + ' ' + (h % 12 || 12) + ':' + _pad2(d.getMinutes()) + (h < 12 ? ' AM' : ' PM');
+  }
+  const head = '🚚 TOW ' + [_str(x.unit), (_str(x.towFrom) || '?') + ' → ' + (_str(x.towTo) || '?')].filter(Boolean).join(' ')
+    + (_str(x.towDirection) ? ' (' + _str(x.towDirection) + ')' : '');
+  const tail = [when, Number.isFinite(x.towHours) ? x.towHours + ' h ago' : '', 'no pickup/completion seen'].filter(Boolean);
+  return head + ': ' + tail.join(', ');
+}
+
+// Slack mrkdwn escaping and the https rule of followup_assist (_esc, _https), for the MCS twin.
+const _slackEsc = (s) => _str(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const _slackHttps = (u) => { const s = _str(u).trim(); return /^https:\/\/[^\s"'<>|]+$/i.test(s) ? s : ''; };
+/**
+ * mcsPreviewText(facts) -> the MCS_OUT_OF_SCOPE Slack DM an mcsBuddyEscalation row becomes. Twin of followup_assist
+ * _mcsText (pinned by tests/followup-mcs-template.test.js); the sender also runs the vendor quote through the
+ * sharing redaction before it builds the text.
+ */
+export function mcsPreviewText(f) {
+  const s = _obj(f) ? f : {};
+  const sig = _arr(s.signals);
+  const lines = ['🔧 *' + _slackEsc(s.unit) + '* · ' + _slackEsc(s.vendor || '1P vendor') + (_str(s.ro).trim() ? ' RO ' + _slackEsc(_str(s.ro).trim()) : '')
+    + ': out of scope for 1P vendor.' + (_str(s.quote).trim() ? ' "' + _slackEsc(_str(s.quote).trim()) + '"' : '')];
+  const internal = [];
+  if (sig.includes('afp_dealer_referral')) internal.push('AFP Dealer Referral executed');
+  const rc = sig.includes('repair_complete_no') || sig.includes('is_repair_complete_false');
+  const ne = sig.includes('reactivation_not_eligible');
+  if (rc || ne) internal.push([rc ? 'Repair Complete: No' : '', ne ? 'Reactivation Not Eligible' : ''].filter(Boolean).join(', '));
+  if (internal.length) lines.push('Internal: ' + internal.join(' / ') + '.');
+  lines.push('Needs dealer referral + tow.');
+  const links = [];
+  const su = _slackHttps(s.serviceUrl);
+  const du = _slackHttps(s.refUrl);
+  if (su) links.push('<' + su + '|AAP WR ↗>');
+  if (du) links.push('<' + du + '|Decisiv ↗>');
+  if (/^\d{1,12}$/.test(_str(s.dtnaCaseNo))) links.push('DTNA case ' + _str(s.dtnaCaseNo));
+  if (links.length) lines.push('Links: ' + links.join(' · '));
+  const tail = [Number.isFinite(s.downtimeDays) ? 'Down ' + s.downtimeDays + ' d' : '', _str(s.domicile).trim() ? 'domicile ' + _slackEsc(_str(s.domicile).trim()) : ''].filter(Boolean).join(', ');
+  if (tail) lines.push(tail.charAt(0).toUpperCase() + tail.slice(1) + '.');
+  const body = lines.join('\n');
+  return body.length > 1800 ? body.slice(0, 1799) + '…' : body;
 }
 
 /** arrivalFactLine(ms) -> 'UNIT ARRIVED 11/29 2:10 PM PER GPS' or '' (same text as relay-actions.js arrivalLine). */
@@ -1174,7 +1291,8 @@ export function cardModel(row, gate, opts) {
   const r = _obj(row) ? row : null;
   const g = _obj(gate) ? gate : null;
   const m = r ? followUpItems([r])[0] : null;
-  const action = r ? _str(r.action) : 'dealerQuestion';
+  // A gate-only card is a dealer question unless the pass said no dealer message backs the gate.
+  const action = r ? _str(r.action) : (g && g.gateDetail === 'decision_needed' ? 'decisionNeeded' : 'dealerQuestion');
   const f = r && _obj(r.facts) ? r.facts : (_sum(g) || {});
   const unit = _str((r && r.unit_id) || (g && g.unit) || f.unit);
   const status = r ? _str(r.status) : 'open';
@@ -1192,9 +1310,12 @@ export function cardModel(row, gate, opts) {
   let text = '';
   let textLabel = 'Message, as it will be posted';
   const preview = m ? m.preview : null;
-  if (action === 'proposalText') textLabel = 'Proposal text (copy it into the portal or a call)';
+  if (action === 'proposalText' || _arrMode(r) === 'proposal') textLabel = 'Proposal text (copy it into the portal or a call)';
   else if (action === 'completeFlag') { text = completeFlagText(r); textLabel = 'Flag'; }
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
+  else if (action === 'decisionNeeded') { text = dmPreviewText(r || { unit_id: unit, facts: f, action }); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }
+  else if (action === 'towCheck' && !_towBreach(r)) { text = towCheckText(f); textLabel = 'Internal tow check (nothing is sent and no DM goes out)'; }
+  else if (action === 'mcsBuddyEscalation') { text = mcsPreviewText(f); textLabel = 'Slack DM to the MCS Buddy, sent only when you click Send to MCS Buddy'; }
   else if (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate') {
     const arrived = action === 'arrivalOffsiteUpdate' ? arrivalFactLine(f.arrivedAt) : '';
     text = offsiteSummaryText(f) + (arrived ? '\n' + arrived : '');
@@ -1209,14 +1330,15 @@ export function cardModel(row, gate, opts) {
   for (const w of rawWhy) if (!(etrPassed && w === 'template rule 3')) add(whySentence(w, cfg));
   if (n >= 2) add('Asked ' + n + ' times; last asked ' + (_md(r.last_asked_at) || 'earlier') + '.');
   if (r && r.judge_decision) add('AI review: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') + '.');
-  if (g && WE_OWE.has(g.gate)) add(_cap(gateSentence(g.gate)));
+  // The WE_OWE sentences say "the dealer is waiting"; a decisionNeeded card has no dealer message behind it.
+  if (g && WE_OWE.has(g.gate) && action !== 'decisionNeeded') add(_cap(gateSentence(g.gate)));
   if (!why.length) add(_cap(gateSentence((g && g.gate) || 'NOTHING_DUE')));
 
   const ref = r && _obj(r.ref) ? r.ref : {};
   const sum = _sum(g) || {};
-  const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false };
+  const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false };
   const caseId = _str((r && r.case_id) || (g && g.caseId));
-  buttons.answer = action === 'dealerQuestion';
+  buttons.answer = QUESTION_ACTIONS.has(action);
   buttons.openCase = !!caseId;
   return {
     id: m ? m.id : 'gate:' + unit, unit, action, kind: CARD_KINDS[action] || { key: 'update', tag: _str(action) }, tags, status, shadow,

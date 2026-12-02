@@ -622,6 +622,7 @@ export function init(mount, deps = {}) {
       if (b.decisiv) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Decisiv reply', () => openFollowUp(m, ctx)));
       if (b.dtna) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Post to DTNA', () => openFollowUp(m, ctx)));
       if (b.relay) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Relay comment', () => openFollowUp(m, ctx)));
+      if (b.mcs) { const mb = btnc('ap-btn--primary ap-act', 'Send to MCS Buddy', () => sendMcs(m, mb)); act.appendChild(mb); }
     }
     if (b.answer) act.appendChild(btnc('ap-btn--primary ap-act', 'Answer', () => answer(c)));
     if (b.openCase) act.appendChild(btnc('ap-act', 'Open case', () => openCase(c.caseId, 0)));
@@ -1005,6 +1006,14 @@ export function init(mount, deps = {}) {
     return o;
   }
 
+  // FEAT-5 item 8b: the row's Decisiv case id (else the item's ref / facts caseNo), digits only, for the roster read.
+  function caseIdHintOf(row, item) {
+    const ref = item && item.ref && typeof item.ref === 'object' ? item.ref : {};
+    const facts = item && item.facts && typeof item.facts === 'object' ? item.facts : {};
+    const v = [row && row.decisivCaseId, ref.caseNo, facts.caseNo].map((x) => String(x == null ? '' : x).trim()).find((x) => /^\d{1,15}$/.test(x));
+    return v || '';
+  }
+
   async function openFollowUp(m, ctx) {
     const row = fleetRowOf(m.unit || ctx.unit);
     if (!row) { toast.show('warn', 'Unit ' + (m.unit || ctx.unit) + ' is not in the loaded fleet data. Try again after the next sync.'); return; }
@@ -1014,7 +1023,7 @@ export function init(mount, deps = {}) {
         const o = sendOpts(m);
         const followUp = Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine });
         if (m.action === 'arrivalDealerNote') followUp.arrival = true;
-        await openDecisivReply(row, null, od, { followUp });
+        await openDecisivReply(row, null, od, { followUp, caseIdHint: caseIdHintOf(row, m.item) });
       } else if (m.action === 'offsiteUpdate') {
         await openComment(row, row.workRequestId, od, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: m.id } });
       } else if (m.action === 'arrivalOffsiteUpdate') {
@@ -1023,6 +1032,24 @@ export function init(mount, deps = {}) {
       } else if (m.action === 'updateRequestRelay') {
         const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
         await openComment(row, row.workRequestId, od, { initialText });
+      } else if (m.action === 'arrivalRequest') {
+        // Item 7: one arrival request on the channel routeOf picked (m.preview is the item's ref.refMode).
+        const o = sendOpts(m);
+        if (m.preview === 'dealer') {
+          await openDecisivReply(row, null, od, { followUp: Object.assign({}, m.item, { maxAsks: o.maxAsks, linksBlock: o.linksBlock, repeatRequestLine: o.repeatRequestLine }), caseIdHint: caseIdHintOf(row, m.item) });
+        } else if (m.preview === 'relay') {
+          await openComment(row, row.workRequestId, od, { initialText: renderFollowUpText(m.template, m.item.facts, {}, o) });
+        } else if (m.preview === 'dtna') {
+          const caseId = String((m.item.ref && m.item.ref.dtnaCaseId) || '');
+          if (!DTNA_CASE_ID_RE.test(caseId)) { toast.show('warn', 'DTNA case id missing; pull DTNA for this unit'); return; }
+          await openDtnaComment(row, { caseId }, od, { initialText: renderFollowUpText(m.template, m.item.facts, {}, o) });
+        }
+      } else if (m.action === 'towCheck') {
+        // Tow overdue: a vendor-visible comment on the TOW WR (openCommentModal takes the WR id), not the primary.
+        const wrId = String((m.item.ref && m.item.ref.wrId) || '');
+        if (!wrId) { toast.show('warn', 'Tow work request id missing'); return; }
+        const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
+        await openComment(row, wrId, od, { initialText });
       } else if (m.action === 'dtnaUpdateRequest') {
         const caseId = String((m.item.ref && m.item.ref.dtnaCaseId) || '');
         if (!DTNA_CASE_ID_RE.test(caseId)) { toast.show('warn', 'DTNA case id missing; pull DTNA for this unit'); return; }
@@ -1030,6 +1057,19 @@ export function init(mount, deps = {}) {
         await openDtnaComment(row, { caseId }, od, { initialText });
       }
     } catch (e) { toast.show('error', 'Could not open: ' + ((e && e.message) || 'unknown')); }
+  }
+
+  // Item 9: the one Slack DM to the Contact Book MCS Buddy (main refuses with NO_MCS_BUDDY / MULTIPLE_MCS_BUDDIES).
+  // The button stays disabled while the call runs, and after a DM that went out (main also refuses a second send).
+  async function sendMcs(m, b) {
+    if (typeof api.sendMcs !== 'function') { toast.show('warn', L.codeMessage('UNAVAILABLE')); return; }
+    if (b) b.disabled = true;
+    let r;
+    try { r = await api.sendMcs(m.id); } catch (_) { r = { ok: false, code: 'INTERNAL' }; }
+    if (b && !(r && (r.ok || r.sent))) b.disabled = false;
+    if (!r || r.ok === false) { toast.show('warn', L.codeMessage(r && r.code)); return; }
+    toast.show('success', 'Sent to MCS Buddy');
+    refreshBoard();
   }
 
   async function dismissFollowUp(m, ctx, noteText) {

@@ -263,9 +263,9 @@ describe('Vendor follow-up logic (§B13)', () => {
     const by = Object.fromEntries(items.map((m) => [m.id, m]));
     expect(by.b).toMatchObject({ title: 'Proposal text — STATUS CHECK', label: L.FOLLOW_UP_PROPOSAL_LABEL, preview: 'proposal',
       buttons: { decisiv: false, relay: false, dismiss: true } });
-    expect(L.FOLLOW_UP_PROPOSAL_LABEL).toBe('Proposal — no send path; copy it into the vendor\'s portal or call');
+    expect(L.FOLLOW_UP_PROPOSAL_LABEL).toBe('Proposal — no Relay Garage work order; copy it into the vendor\'s portal or call');
     expect(by.d).toMatchObject({ title: 'Offsite Update (Relay comment)', preview: null, ai: 'AI: send — ' + XSS, buttons: { decisiv: false, relay: true, dismiss: true } });
-    expect(by.e.buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false });
+    expect(by.e.buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false });
     expect(by.f).toMatchObject({ preview: 'relay', buttons: { relay: true, dismiss: true } });
     expect(by.a).toMatchObject({ shadow: true, label: 'Shadow — would stage', buttons: { decisiv: false, relay: false, dismiss: false } });
     expect(by.c.buttons.decisiv).toBe(false);
@@ -283,7 +283,7 @@ describe('Vendor follow-up logic (§B13)', () => {
     ]);
     expect(ro).toMatchObject({ title: 'Arrival update (Relay comment)', preview: null, buttons: { decisiv: false, dtna: false, relay: true, dismiss: true } });
     expect(dn).toMatchObject({ title: 'Arrival note (Decisiv reply)', preview: 'dealer', buttons: { decisiv: true, dtna: false, relay: false, dismiss: true } });
-    expect(L.followUpItems([FU({ action: 'arrivalOffsiteUpdate', status: 'shadow' })])[0].buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false });
+    expect(L.followUpItems([FU({ action: 'arrivalOffsiteUpdate', status: 'shadow' })])[0].buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false });
     expect(L.STAGED_ACTIONS).toEqual(expect.arrayContaining(['arrivalOffsiteUpdate', 'arrivalDealerNote']));
     expect(L.CARD_KINDS.arrivalOffsiteUpdate.key).toBe('relay');
     expect(L.CARD_KINDS.arrivalDealerNote.key).toBe('update');
@@ -297,6 +297,107 @@ describe('Vendor follow-up logic (§B13)', () => {
     expect(card.text.startsWith(L.offsiteSummaryText(ro.item.facts))).toBe(true);
     expect(L.cardModel(dn.item, null, {})).toMatchObject({ preview: 'dealer', text: '', recipient: 'Dealer (Decisiv thread)' });
     expect(L.FU_ACTION_LABELS.arrivalOffsiteUpdate).toBe('Arrival update (Relay comment)');
+  });
+
+  it('FEAT-4 item 7: arrivalRequest previews, buttons and recipient follow its routed refMode', () => {
+    const mk = (ref) => L.followUpItems([FU({ followup_id: 'q', action: 'arrivalRequest', template: 'ARRIVAL_DIAG_ETA', ref })])[0];
+    expect(mk({ refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' })).toMatchObject({ title: 'Arrival request (diagnosis ETA)', preview: 'relay',
+      buttons: { decisiv: false, dtna: false, relay: true, dismiss: true } });
+    expect(mk({ refMode: 'dealer' })).toMatchObject({ preview: 'dealer', buttons: { decisiv: true, dtna: false, relay: false } });
+    expect(mk({ refMode: 'dtna', dtnaCaseId: '500AbCdEfGhIjKlMnO' })).toMatchObject({ preview: 'dtna', buttons: { decisiv: false, dtna: true, relay: false } });
+    expect(mk({ refMode: 'proposal' })).toMatchObject({ preview: 'proposal', label: L.FOLLOW_UP_PROPOSAL_LABEL, buttons: { decisiv: false, dtna: false, relay: false, dismiss: true } });
+    expect(L.recipientLabel('arrivalRequest', { action: 'arrivalRequest', ref: { refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' } }))
+      .toBe('Amerit · Relay Garage comment (vendor-visible) · also synced to vendor system');
+    expect(L.recipientLabel('arrivalRequest', { action: 'arrivalRequest', ref: { refMode: 'dealer' } })).toBe('Dealer (Decisiv thread)');
+    expect(L.recipientLabel('arrivalRequest', { action: 'arrivalRequest', ref: { refMode: 'proposal' } })).toBe('Dealer portal or phone (no Relay Garage work order)');
+    expect(L.CARD_KINDS.arrivalRequest).toEqual({ key: 'update', tag: '📍 Arrival request' });
+    expect(L.STAGED_ACTIONS).toEqual(expect.arrayContaining(['arrivalRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote']));
+  });
+
+  it('FEAT-3 item 6: towCheck is an internal card at the nudge and a vendor-visible Relay comment on the tow WR at the breach', () => {
+    expect(L.CARD_KINDS.towCheck).toEqual({ key: 'relay', tag: '🚚 Tow check' });
+    expect(L.FU_ACTION_LABELS.towCheck).toBe('Tow check');
+    expect(L.STAGED_ACTIONS).toContain('towCheck');
+    expect(L.GATE_SENTENCES.TOW_WO).toBeTruthy();
+    const created = new Date(2026, 10, 27, 14, 5).getTime();
+    const facts = { unit: 'U321908', towWrId: 'tow-1', towFrom: 'ABE40', towTo: 'MIMY01', towDirection: 'yard-to-yard', towCreatedAt: created, towHours: 21 };
+    const nudge = FU({ action: 'towCheck', template: 'TOW_CHECK', asks: [], why: ['tow WR created 11/27 2:05 PM, 21 h ago, no pickup/completion seen'],
+      facts, ref: { refMode: 'internal', wrId: 'tow-1', vendor: 'FLEETNET' } });
+    const [ni] = L.followUpItems([nudge]);
+    expect(ni).toMatchObject({ title: 'Tow check', preview: null, buttons: { decisiv: false, dtna: false, relay: false, dismiss: true } });
+    const nc = L.cardModel(nudge, null, {});
+    expect(nc.kind.tag).toBe('🚚 Tow check');
+    expect(nc.recipient).toBe('You (internal tow check, nothing is sent)');
+    expect(nc.text).toBe('🚚 TOW U321908 ABE40 → MIMY01 (yard-to-yard): WR created 11/27 2:05 PM, 21 h ago, no pickup/completion seen');
+    expect(nc.textLabel).toMatch(/nothing is sent/);
+    const breach = FU({ action: 'towCheck', template: 'TOW_CHECK', escalate: true, escalate_reason: 'tow_overdue',
+      asks: [{ key: 'CURRENT_STATUS', text: 'PLEASE CONFIRM TOW ETA / PICKUP STATUS' }], facts: Object.assign({}, facts, { towHours: 25 }),
+      ref: { refMode: 'relay', wrId: 'tow-1', vendorSync: 'vendor_system', vendor: 'FLEETNET' } });
+    const [bi] = L.followUpItems([breach]);
+    expect(bi).toMatchObject({ preview: 'relay', buttons: { relay: true, dismiss: true, decisiv: false } });
+    const bc = L.cardModel(breach, null, {});
+    expect(bc.recipient).toBe('FLEETNET · Relay Garage comment on the tow WR (vendor-visible) · also synced to vendor system');
+    expect(bc.text).toBe('');
+    expect(L.recipientLabel('towCheck', Object.assign({}, breach, { ref: { refMode: 'relay', wrId: 'tow-1', vendorSync: 'rg_only', vendor: 'FLEETNET' } })))
+      .toBe('FLEETNET · Relay Garage comment on the tow WR (vendor-visible) · Relay Garage only');
+    expect(L.stagedEntries({ ok: true, enabled: true, items: [nudge], recent: [], gates: [] })).toHaveLength(1);
+  });
+
+  it('FEAT-2: decisionNeeded card is "🧭 Decision needed (internal)", never "Dealer asked"; dealerQuestion keeps its label', () => {
+    expect(L.CARD_KINDS.decisionNeeded).toEqual({ key: 'question', tag: '🧭 Decision needed (internal)' });
+    expect(L.CARD_KINDS.dealerQuestion.tag).toBe('❓ Dealer asked us');
+    expect(L.FU_ACTION_LABELS.decisionNeeded).toBe('Decision needed (internal)');
+    const dn = FU({ followup_id: 'fu_' + '1'.repeat(16), unit_id: 'U321908', action: 'decisionNeeded', template: 'JUSTME_QUESTION', asks: [],
+      why: ['canonical decision_required (no vendor message)'], note_at: 0,
+      facts: { unit: 'U321908', dealerName: 'Example Truck Center', askedSide: 'internal', stageLabel: 'IN REPAIR' } });
+    const [item] = L.followUpItems([dn]);
+    expect(item).toMatchObject({ title: 'Decision needed (internal)', preview: null, buttons: { decisiv: false, dtna: false, relay: false, dismiss: true } });
+    const gate = { unit: 'U321908', gate: 'WE_OWE_DECISION' };
+    const card = L.cardModel(dn, gate, {});
+    expect(card.kind.tag).toBe('🧭 Decision needed (internal)');
+    expect(card.recipient).toBe('You (internal, not sent or DM\'d)');
+    expect(card.text.split('\n')[0]).toBe('❓ *U321908* · Decision needed (internal): "‹question from the case summary›"');
+    expect(card.text).not.toMatch(/asked/);
+    expect(card.why).toEqual(['The case summary flags a decision for us, but no vendor-visible message asks for it.']);
+    expect(card.buttons.answer).toBe(true);
+    // Needs You: the unit's WE_OWE gate picks up the decisionNeeded row instead of a gate-only "Dealer asked us" card.
+    const entries = L.needsYouEntries({ ok: true, enabled: true, items: [Object.assign({}, dn, { staged_at: 1 })], recent: [], gates: [gate] });
+    expect(entries).toHaveLength(1);
+    expect(entries[0].row.action).toBe('decisionNeeded');
+    // dmPreviewText by side: vendor / dealer / oem -> "<dealer> asked"; internal -> "Decision needed (internal)".
+    for (const side of ['dealer', 'oem']) {
+      expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', dealerName: 'Example Dealer', askedSide: side } }).split('\n')[0])
+        .toBe('❓ *B1* · Example Dealer asked: "‹question from the dealer thread›"');
+    }
+    // A vendor question names the vendor (askedBy), never the dealer.
+    expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', dealerName: 'Example Dealer', askedSide: 'vendor', askedBy: 'COX' } }).split('\n')[0])
+      .toBe('❓ *B1* · COX asked: "‹question from the dealer thread›"');
+    expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', dealerName: 'Example Dealer', askedSide: 'vendor' } }).split('\n')[0])
+      .toBe('❓ *B1* · Vendor asked: "‹question from the dealer thread›"');
+    // Gate-only card (decisionNeeded mode off): gateDetail decision_needed renders the internal decision, not "Dealer asked us".
+    const gOnly = L.cardModel(null, { unit: 'U321908', gate: 'WE_OWE_DECISION', gateDetail: 'decision_needed' }, {});
+    expect(gOnly).toMatchObject({ action: 'decisionNeeded', kind: { tag: '🧭 Decision needed (internal)' } });
+    expect(gOnly.text.split('\n')[0]).toBe('❓ *U321908* · Decision needed (internal): "‹question from the case summary›"');
+    expect(L.cardModel(null, { unit: 'U1', gate: 'WE_OWE_REPLY' }, {}).kind.tag).toBe('❓ Dealer asked us');
+    expect(L.dmPreviewText({ unit_id: 'B1', action: 'dealerQuestion', facts: { unit: 'B1', askedSide: 'internal' } }).split('\n')[0])
+      .toBe('❓ *B1* · Decision needed (internal): "‹question from the case summary›"');
+    expect(L.whySentence('vendor comment asks us')).toBe('The vendor\'s latest Relay comment asks us a question.');
+    expect(L.whySentence('canonical reply_to_vendor (no vendor message)')).toBe('The case summary flags a reply for us, but no vendor-visible message asks for it.');
+  });
+
+  it('FEAT-1: updateRequestRelay recipient names the vendor and whether the comment also reaches the vendor system; proposal label', () => {
+    expect(L.recipientLabel('updateRequestRelay', { ref: { refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' } }))
+      .toBe('Amerit · Relay Garage comment (vendor-visible) · also synced to vendor system');
+    expect(L.recipientLabel('updateRequestRelay', { ref: { refMode: 'relay', vendor: 'CEI (CEI)', vendorSync: 'rg_only' } }))
+      .toBe('CEI (CEI) · Relay Garage comment (vendor-visible) · Relay Garage only');
+    expect(L.recipientLabel('updateRequestRelay', { ref: { refMode: 'relay' } })).toBe('Relay Garage comment (vendor-visible) · Relay Garage only');
+    expect(L.recipientLabel('updateRequestRelay', {})).toBe('Relay Garage comment (vendor-visible) · Relay Garage only');
+    expect(L.recipientLabel('proposalText', {})).toBe('Dealer portal or phone (no Relay Garage work order)');
+    expect(L.recipientLabel('offsiteUpdate', {})).toBe('Relay WR comment');
+    const [m] = L.followUpItems([{ followup_id: 'fu_00000000000000r1', unit_id: '521008', action: 'updateRequestRelay', template: 'STATUS_CHECK',
+      status: 'pending', facts: { unit: '521008' }, ref: { refMode: 'relay', vendor: 'Amerit', vendorSync: 'vendor_system' } }]);
+    expect(m).toMatchObject({ preview: 'relay', buttons: { relay: true, decisiv: false, dtna: false } });
+    expect(L.cardModel(m.item, null, {}).recipient).toBe('Amerit · Relay Garage comment (vendor-visible) · also synced to vendor system');
   });
 
   it('watchLine: commitment wait with weekday, watching with ETR and next check, none without a watch', () => {
@@ -462,6 +563,11 @@ describe('the view in a fake DOM', () => {
         facts: { unit: 'B13014', dealerName: 'Example Truck Center', stageLabel: 'Repair', arrivedAt: new Date(2026, 10, 27, 14, 5).getTime() } }),
       FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa6', action: 'arrivalDealerNote', template: 'STATUS_CHECK',
         asks: [{ key: 'CURRENT_STATUS', text: 'CONFIRM CHECK-IN' }, { key: 'DIAGNOSIS', text: 'DIAGNOSIS ETA' }] }),
+      // FEAT-3 item 6: an overdue tow (breach) opens the Relay comment on the TOW WR, not the primary WR.
+      FUP({ followup_id: 'fu_aaaaaaaaaaaaaaa7', action: 'towCheck', template: 'TOW_CHECK', escalate: true, escalate_reason: 'tow_overdue',
+        asks: [{ key: 'CURRENT_STATUS', text: 'PLEASE CONFIRM TOW ETA / PICKUP STATUS' }],
+        facts: { unit: 'B13014', towWrId: 'tow-wr-0001', towFrom: 'ABE40', towTo: 'MIMY01', towDirection: 'yard-to-yard', towCreatedAt: new Date(2026, 10, 27, 14, 5).getTime(), towHours: 25 },
+        ref: { refMode: 'relay', wrId: 'tow-wr-0001', vendorSync: 'vendor_system', vendor: 'FLEETNET' } }),
     ];
     const kase = { case_id: 'ap_0123456789abcdef', unit_id: 'B13014', state: 'MONITORING', reasons: [],
       recommendation: { actionsRequiringApproval: [{ action: 'Ask the dealer for an update', actionClass: 'vendor_follow_up' }] } };
@@ -514,6 +620,7 @@ describe('the view in a fake DOM', () => {
     expect(ref).toBe(null);
     expect(od).toEqual({ modal, toast });
     expect(opts.followUp).toMatchObject({ template: 'STATUS_CHECK', asks: followUps[0].asks, maxAsks: 3, linksBlock: true, repeatRequestLine: true });
+    expect(opts.caseIdHint).toBe('1000002');   // FEAT-5 item 8b: the item's case number goes to the roster read as a hint
     walk(box('fu_aaaaaaaaaaaaaaa2')).find((n) => n.textContent === 'Open Relay comment').click();
     await flush();
     expect(openCommentModal).toHaveBeenCalledWith(ROW, WRID, { modal, toast }, { initialTemplate: 'offsite-update', autoDraft: true, followUp: { followupId: 'fu_aaaaaaaaaaaaaaa2' } });
@@ -534,6 +641,13 @@ describe('the view in a fake DOM', () => {
     walk(box('fu_aaaaaaaaaaaaaaa6')).find((n) => n.textContent === 'Dismiss').click();
     await flush();
     expect(api.review).toHaveBeenLastCalledWith('ap_0123456789abcdef', 'dismiss-followup:arrivalDealerNote', undefined);
+    expect(btns(box('fu_aaaaaaaaaaaaaaa7'))).toEqual(['Open Relay comment', 'Dismiss']);
+    walk(box('fu_aaaaaaaaaaaaaaa7')).find((n) => n.textContent === 'Open Relay comment').click();
+    await flush();
+    const towCall = openCommentModal.mock.calls[openCommentModal.mock.calls.length - 1];
+    expect(towCall.slice(0, 3)).toEqual([ROW, 'tow-wr-0001', { modal, toast }]);
+    expect(towCall[3].initialText.split('\n').slice(0, 2)).toEqual(['TOW CHECK - B13014',
+      'TOW B13014 ABE40 \u2192 MIMY01 (YARD-TO-YARD): WR CREATED 11/27 2:05 PM, 25 H AGO, NO PICKUP/COMPLETION SEEN']);
 
     // Units: the filter checkbox sends followUp: true; the Follow-up button opens the same block with a unit: target.
     const label = walk(h.root).find((n) => n.tagName === 'LABEL' && (n.children || []).some((c) => c.textContent === 'Vendor follow-up pending'));

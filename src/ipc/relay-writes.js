@@ -27,12 +27,12 @@
  *                                    setLifecycle kind; CONFIRM_REQUIRED unless confirmed===true
  *   relay:lifecycle-options ({ fleetId })
  *                                 -> { ok, states, reasons } read-only, END_OF_LIFE never listed
- *   decisiv:reply-roster ({ estimateId, srUrl })
+ *   decisiv:reply-roster ({ estimateId, srUrl, caseIdHint? })
  *                                 -> { ok, caseId, estimateId, contacts:[{ id, name, jobRole, subGroup, filterName }],
  *                                      suggested:{ ids, tier, basis, label } }
  *                                    read-only PACCAR case roster (writes/decisiv-reply) plus the
  *                                    pre-tick suggestion (writes/decisiv-recipients); ids only
- *   decisiv:reply ({ unit, estimateId, srUrl, caseId, text, recipients:[ids] })
+ *   decisiv:reply ({ unit, estimateId, srUrl, caseId, caseIdHint?, text, recipients:[ids] })
  *                                 -> { ok, outcome, id, code? } reply to the newest case note via
  *                                    the gate's decisivReply kind (interactive, always approved)
  *
@@ -180,11 +180,17 @@ function registerRelayWritesIPC(ctx) {
     if (!ref || String((p && p.estimateId) || '') !== ref.estimateId) return null;
     return ref;
   };
+  // The row's Decisiv case id (digits only, else omitted). loadCaseRoster logs
+  // whether it matches the feed's case id; it never picks the roster id.
+  const withHint = (ref, p) => {
+    const hint = String(p && p.caseIdHint != null ? p.caseIdHint : '').trim();
+    return /^\d{1,15}$/.test(hint) ? Object.assign({}, ref, { caseIdHint: hint }) : ref;
+  };
   handle('decisiv:reply-roster', async (_e, payload) => {
     requireObject(payload, 'payload');
     const ref = decisivRef(payload);
     if (!ref) return { ok: false, code: 'DECISIV_BAD_REF' };
-    const r = await decisivReply.loadCaseRoster(ref, { withEngagement: true });
+    const r = await decisivReply.loadCaseRoster(withHint(ref, payload), { withEngagement: true });
     if (!r || !r.ok) return { ok: false, code: String((r && r.code) || 'DECISIV_API_ERROR').slice(0, 40) };
     // Pre-tick suggestion (roster ids only; engagement names never leave main).
     let suggested = { ids: [], tier: null, basis: 'none', label: '' };
@@ -211,7 +217,7 @@ function registerRelayWritesIPC(ctx) {
     if (!ids.length || ids.length > decisivReply.MAX_RECIPIENTS || ids.some((id) => !decisivReply.UUID_RE.test(id))) {
       return { ok: false, code: 'DECISIV_NO_RECIPIENTS' };
     }
-    const roster = await decisivReply.loadCaseRoster(ref);
+    const roster = await decisivReply.loadCaseRoster(withHint(ref, payload));
     if (!roster || !roster.ok) return { ok: false, code: String((roster && roster.code) || 'DECISIV_API_ERROR').slice(0, 40) };
     if (String(payload.caseId || '') !== roster.caseId) return { ok: false, code: 'DECISIV_CASE_CHANGED' };
     const byId = new Map(roster.contacts.map((c) => [c.id, c]));

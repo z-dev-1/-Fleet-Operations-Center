@@ -19,16 +19,57 @@ describe('defaults (§B15)', () => {
         offsiteUpdate: { mode: 'approval' }, updateRequest: { mode: 'approval' }, updateRequestRelay: { mode: 'off' },
         dealerQuestion: { mode: 'auto' }, completeFlag: { mode: 'approval' }, proposalText: { mode: 'approval' },
         dtnaUpdateRequest: { mode: 'approval' }, arrivalOffsiteUpdate: { mode: 'shadow' }, arrivalDealerNote: { mode: 'shadow' },
+        decisionNeeded: { mode: 'approval' }, towCheck: { mode: 'approval' }, arrivalRequest: { mode: 'approval' },
+        mcsBuddyEscalation: { mode: 'approval' },
       },
       scope: 'offsite', staleHours: 24, farEtrCheckInDays: 2, stageStallBusinessDays: 5, aiDailyMax: 60, preEtrBusinessDays: 1,
       businessDays: true, commitmentGraceHours: 3, aiCommitmentFallback: true, aiCommitmentMinConfidence: 0.7, aiJudgment: true,
       escalateNoUpdateDays: 3, escalateOnCallAttempts: true, ourAskCooldownHours: 48, restageGapHours: 24, pendingExpiryHours: 72,
       closeThresholdHours: 4, maxAsks: 3, linksBlock: true, repeatRequestLine: true, dmHourlyMax: 6,
       businessHours: { enabled: false, start: 7, end: 18, days: [1, 2, 3, 4, 5] }, pruneDays: 30,
+      towNudgeHours: 20, towBreachHours: 24,
     });
     expect(cfg.warnings).toEqual([]);
     expect(C.AUTO_LOCKED).toEqual(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest',
-      'arrivalOffsiteUpdate', 'arrivalDealerNote']);
+      'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+  });
+
+  it('FEAT-6 item 9: mcsBuddyEscalation defaults to approval and auto is locked (stored -> approval + warning; patch -> LOCKED_V2)', () => {
+    expect(C.FU_ACTIONS).toContain('mcsBuddyEscalation');
+    const cfg = resolve({ actions: { mcsBuddyEscalation: { mode: 'auto' } } });
+    expect(cfg.followUp.actions.mcsBuddyEscalation.mode).toBe('approval');
+    expect(cfg.warnings).toEqual(['followup-auto-locked:mcsBuddyEscalation']);
+    expect(C.saveAutopilotPatch({ followUp: { actions: { mcsBuddyEscalation: { mode: 'auto' } } } }, { store: F.settingsStore({}), env: {} }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', key: 'followUp.actions.mcsBuddyEscalation.mode' });
+  });
+
+  it('FEAT-4 item 7: arrivalRequest defaults to approval and auto is locked; the old arrival keys stay valid', () => {
+    expect(C.FU_ACTIONS).toEqual(expect.arrayContaining(['arrivalRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote']));
+    const cfg = resolve({ actions: { arrivalRequest: { mode: 'auto' } } });
+    expect(cfg.followUp.actions.arrivalRequest.mode).toBe('approval');
+    expect(cfg.warnings).toEqual(['followup-auto-locked:arrivalRequest']);
+    expect(C.saveAutopilotPatch({ followUp: { actions: { arrivalRequest: { mode: 'auto' } } } }, { store: F.settingsStore({}), env: {} }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', key: 'followUp.actions.arrivalRequest.mode' });
+  });
+
+  it('FEAT-3 item 6: towCheck defaults to approval, auto is locked; towNudgeHours / towBreachHours are 1-72 wall-clock hours', () => {
+    expect(C.FU_ACTIONS).toContain('towCheck');
+    const cfg = resolve({ actions: { towCheck: { mode: 'auto' } }, towNudgeHours: 0, towBreachHours: 73 });
+    expect(cfg.followUp.actions.towCheck.mode).toBe('approval');
+    expect(cfg.warnings).toContain('followup-auto-locked:towCheck');
+    expect(cfg.followUp).toMatchObject({ towNudgeHours: 20, towBreachHours: 24 });
+    expect(resolve({ towNudgeHours: 6, towBreachHours: 12 }).followUp).toMatchObject({ towNudgeHours: 6, towBreachHours: 12 });
+    expect(C.saveAutopilotPatch({ followUp: { actions: { towCheck: { mode: 'auto' } } } }, { store: F.settingsStore({}), env: {} }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', key: 'followUp.actions.towCheck.mode' });
+  });
+
+  it('FEAT-2: decisionNeeded defaults to approval and auto is locked (stored -> approval + warning; patch -> LOCKED_V2)', () => {
+    expect(C.FU_ACTIONS).toContain('decisionNeeded');
+    const cfg = resolve({ actions: { decisionNeeded: { mode: 'auto' } } });
+    expect(cfg.followUp.actions.decisionNeeded.mode).toBe('approval');
+    expect(cfg.warnings).toEqual(['followup-auto-locked:decisionNeeded']);
+    expect(C.saveAutopilotPatch({ followUp: { actions: { decisionNeeded: { mode: 'auto' } } } }, { store: F.settingsStore({}), env: {} }))
+      .toEqual({ ok: false, code: 'LOCKED_V2', key: 'followUp.actions.decisionNeeded.mode' });
   });
 
   it('repair timeline §16 (D11): the arrival actions default to shadow and auto is locked (stored -> approval + warning)', () => {

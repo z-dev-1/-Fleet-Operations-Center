@@ -190,6 +190,7 @@ function getUnitState(unitId) {
   return {
     unitId: r.unit_id, rev: r.rev, inputsFp: r.inputs_fp, status: _json(r.status_json, null), statusJson: r.status_json,
     situation: _json(r.situation_json, null), location: _json(r.location_json, null), notewatch: _json(r.notewatch_json, null),
+    journey: _json(r.journey_json, null),
     builtAt: r.built_at, updatedAt: r.updated_at,
   };
 }
@@ -222,6 +223,11 @@ function setNotewatchState(unitId, obj, now) {
 function setSituationState(unitId, obj, now) {
   _ensureUnitRow(unitId, now);
   engine.prepare('UPDATE rt_unit_state SET situation_json = ?, updated_at = ? WHERE unit_id = ?').run(_str(obj), now, unitId);
+}
+/** setJourneyState(unitId, journey, now): the unit repair journey (journey.js; FIX-PLAN item 4). */
+function setJourneyState(unitId, obj, now) {
+  _ensureUnitRow(unitId, now);
+  engine.prepare('UPDATE rt_unit_state SET journey_json = ?, updated_at = ? WHERE unit_id = ?').run(_str(obj), now, unitId);
 }
 /** setEventAiContext(eventId, text, now) -> true when the context changed (AI note condensation, §12). */
 function setEventAiContext(eventId, text, now) {
@@ -338,7 +344,7 @@ module.exports = {
   episodesOf, getEpisode, upsertEpisode,
   getEvent, getEventByRef, eventsOfEpisode, listEvents, countEvents, upsertEvent, setHidden, setUserHeadline,
   getUnitState, putUnitState, bumpRev,
-  setLocationState, setNotewatchState, setSituationState, setEventAiContext, openEpisodeUnits, getGeocode, putGeocode,
+  setLocationState, setNotewatchState, setSituationState, setJourneyState, setEventAiContext, openEpisodeUnits, getGeocode, putGeocode,
   noteManualMeta, manualMetaOf, maxManualMetaCreated,
   ledgerRows, commitmentRows, currentApCase,
   retention, _resetForTests,

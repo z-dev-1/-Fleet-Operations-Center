@@ -80,7 +80,10 @@ CREATE TABLE IF NOT EXISTS rt_geocode (
 `;
 
 // Columns added after v1 go here: { table: [[name, type], ...] }. Additive only.
-const MIGRATED_COLUMNS_BY_TABLE = {};
+const MIGRATED_COLUMNS_BY_TABLE = {
+  // Unit repair journey (autopilot defects FIX-PLAN item 4): one journey per rt_episode.
+  rt_unit_state: [['journey_json', 'TEXT']],
+};
 
 let _ensuredPath = null;
 

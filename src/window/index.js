@@ -1238,6 +1238,9 @@ function _getAuthSupervisor() { try { return require('../auth/midway-health-supe
           rows, count: rows.length, unavailableCount: ds.unavailableCount,
           scrapedAt: now, syncedAt: now, stale: false, source: 'aap-api',
         };
+        // Unit repair journey (autopilot defects item 4): row.journey (follow-up key + WR context) before the save.
+        try { require('../repair-timeline/journey').stampRows(rows, { prevRows: (store.load('fleetData', null) || {}).rows }); }
+        catch (e) { logger.warn('[repair-timeline] journey stamp skipped (non-fatal): ' + e.message); }
         // Repair timeline location (design §16): copy the stored class onto each down row as
         // row.rtLocation before the save (synchronous, one indexed read per down row; no extra save).
         try { require('../repair-timeline/location').stampRows(rows); }

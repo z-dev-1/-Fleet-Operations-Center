@@ -212,6 +212,41 @@ describe('close helpers', () => {
     expect(row(u4.followupId).status).toBe('pending');
   });
 
+  it('item 5: an open row under one of the unit\'s legacy WR keys is re-keyed to the journey key, not closed; others still close', () => {
+    const J = 'J:U1:202611200000';
+    const legacy = up(spec(), { unitId: 'U1' });                                                  // wr-1:900100
+    const stranger = up(spec({ episodeKey: 'wr-7:none' }), { unitId: 'U2' });
+    const n = cs.closeFollowUpsNotIn({
+      downEpisodes: new Map([['U1', J], ['U2', 'J:U2:202611200000']]), upUnits: new Set(),
+      legacyKeys: new Map([['U1', ['wr-1:*', 'wr-tow:*']], ['U2', ['wr-8:*']]]),
+    }, { now: T + H });
+    expect(n).toBe(2);
+    expect(row(legacy.followupId)).toMatchObject({ status: 'pending', episode_key: J, staged_at: T, closed_at: null });
+    expect(row(stranger.followupId)).toMatchObject({ status: 'closed', close_reason: 'episode_changed' });
+    // Already on the journey key: untouched on the next pass.
+    expect(cs.closeFollowUpsNotIn({ downEpisodes: new Map([['U1', J]]), upUnits: new Set(), legacyKeys: new Map([['U1', ['wr-1:*']]]) }, { now: T + 2 * H })).toBe(0);
+  });
+
+  it('item 5: a legacy row is closed (episode_changed) when the journey key already has an open row of that action', () => {
+    const J = 'J:U1:202611200000';
+    const cur = up(spec({ episodeKey: J, fingerprint: 'fp-journey' }), { unitId: 'U1' });
+    const old = up(spec({ episodeKey: 'wr-1:900100', fingerprint: 'fp-legacy' }), { unitId: 'U1' });
+    cs.closeFollowUpsNotIn({ downEpisodes: new Map([['U1', J]]), upUnits: new Set(), legacyKeys: new Map([['U1', ['wr-1:*']]]) }, { now: T + H });
+    expect(row(cur.followupId)).toMatchObject({ status: 'pending', episode_key: J });
+    expect(row(old.followupId)).toMatchObject({ status: 'closed', close_reason: 'episode_changed' });
+  });
+
+  it('item 5: followUpByNote finds the same question (note_at + note_sha) under any of the keys, else null', () => {
+    const q = spec({ action: 'dealerQuestion', template: 'JUSTME_QUESTION', asks: [], noteAt: T - H, noteSha: 'abc', fingerprint: 'fp-old' });
+    const a = up(q, { unitId: 'U1' });
+    cs.markDelivered(a.followupId, { at: T + 1, channel: 'slack' });
+    expect(cs.followUpByNote('U1', 'dealerQuestion', T - H, 'abc', ['J:U1:x', 'wr-1:*'])).toMatchObject({ followup_id: a.followupId, status: 'sent_dm', fingerprint: 'fp-old' });
+    expect(cs.followUpByNote('U1', 'dealerQuestion', T - H, 'abc', ['J:U1:x', 'wr-2:*'])).toBe(null);
+    expect(cs.followUpByNote('U1', 'dealerQuestion', T, 'abc', ['wr-1:*'])).toBe(null);
+    expect(cs.followUpByNote('U1', 'decisionNeeded', T - H, 'abc', ['wr-1:*'])).toBe(null);
+    expect(cs.followUpByNote('U1', 'dealerQuestion', null, 'abc', ['wr-1:*'])).toBe(null);
+  });
+
   it("closeAllOpenFollowUps('disabled') closes every open row and sets the mark key in the same transaction", () => {
     const a = up(spec(), { unitId: 'U1' });
     const b = up(spec(), { unitId: 'U2', mode: 'shadow' });
@@ -260,6 +295,23 @@ describe('ledger and commitments (§B6.3, §B7.3)', () => {
     const rows = cs.ledgerFor('U1', EP);
     expect(rows.map((r) => [r.source, r.status])).toEqual([['write_gate', 'sent'], ['thread', 'sent']]);
     expect(cs.ledgerFor('U1', 'other')).toEqual([]);
+  });
+
+  it('item 5: ledgerFor / commitmentsFor take a key list: exact keys and <wrId>:* for every legacy key of that WR', () => {
+    const J = 'J:U1:202611200000';
+    cs.upsertLedger([lrow({ source_ref: 'a', episode_key: J, at: T + 3 }), lrow({ source_ref: 'b', episode_key: 'wr-1:900100', at: T + 1 }),
+      lrow({ source_ref: 'c', episode_key: 'wr-1:none', at: T + 2 }), lrow({ source_ref: 'd', episode_key: 'wr-10:none', at: T + 4 }),
+      lrow({ source_ref: 'e', episode_key: 'wr_1:none', at: T + 5 })], { now: T });
+    expect(cs.ledgerFor('U1', [J, 'wr-1:*']).map((r) => r.source_ref)).toEqual(['b', 'c', 'a']);
+    expect(cs.ledgerFor('U1', [J]).map((r) => r.source_ref)).toEqual(['a']);
+    expect(cs.ledgerFor('U1', J).map((r) => r.source_ref)).toEqual(['a']);
+    expect(cs.ledgerFor('U1', []).map((r) => r.source_ref)).toEqual([]);
+    const c = (k, key) => ({ msgKey: k, unitId: 'U1', episodeKey: key, side: 'dealer', source: 'decisiv', at: T, dueAt: T + DAY, via: 'parser', text: 'by fri' });
+    cs.upsertCommitment([c('m1', J), c('m2', 'wr-1:900100'), c('m3', 'wr-9:none')], { now: T });
+    expect(cs.commitmentsFor('U1', [J, 'wr-1:*']).map((r) => r.msg_key).sort()).toEqual(['m1', 'm2']);
+    expect(cs.commitmentsFor('U1', 'wr-9:none').map((r) => r.msg_key)).toEqual(['m3']);
+    expect(L.episodeKeyMatches([J, 'wr-1:*'], 'wr-1:900100')).toBe(true);
+    expect(L.episodeKeyMatches([J, 'wr-1:*'], 'wr-10:none')).toBe(false);
   });
 
   it('upsertCommitment inserts once per msg_key, fills a missing due date, never overwrites one; AI watermark', () => {
