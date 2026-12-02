@@ -43,6 +43,43 @@ function _onTabClick(btn) {
   bus.emit('ui:view-change', { from: 'fleet', to: view, tab: btn.dataset.view });
 }
 
+// ── Narrow-window fit ─────────────────────────────────────────────────────
+// Each tab's text is wrapped in .tb-tab-label so compact mode can restyle it
+// (the tab also keeps its name as a hover tooltip). _fitTopbar re-measures from
+// the full-width layout and adds compact levels only while the topbar overflows:
+//   tb-compact   -> small name stacked under the icon
+//   tb-compact-2 -> also hide the "Fleet Ops" brand text
+//   tb-compact-3 -> last resort, the tab row scrolls sideways
+function _labelize(btn) {
+  if (!btn || btn.querySelector('.tb-tab-label')) return;
+  const parts = Array.from(btn.childNodes).filter((n) => n.nodeType === 3 && n.textContent.trim());
+  if (!parts.length) return;
+  const text = parts.map((n) => n.textContent.trim()).join(' ');
+  const span = document.createElement('span');
+  span.className = 'tb-tab-label';
+  span.textContent = ' ' + text;
+  parts[0].replaceWith(span);
+  parts.slice(1).forEach((n) => n.remove());
+  if (!btn.title) btn.title = text;
+}
+
+const FIT_LEVELS = ['tb-compact', 'tb-compact-2', 'tb-compact-3'];
+let _fitRaf = 0;
+function _fitTopbar() {
+  _fitRaf = 0;
+  const bar = _topbarEl && _topbarEl.querySelector('#topbar');
+  if (!bar) return;
+  bar.classList.remove(...FIT_LEVELS);
+  for (const cls of FIT_LEVELS) {
+    if (bar.scrollWidth <= bar.clientWidth + 1) return;
+    bar.classList.add(cls);
+  }
+}
+function _scheduleFit() {
+  if (_fitRaf || typeof requestAnimationFrame !== 'function') return;
+  _fitRaf = requestAnimationFrame(_fitTopbar);
+}
+
 /**
  * addTab({key, view, label, icon}) -- append a nav tab at runtime (used by
  * flag-gated views such as the Zoom hub). Idempotent by key.
@@ -65,6 +102,8 @@ export function addTab({ key, view, label, icon } = {}) {
   TAB_VIEW[key] = view || key;
   btn.addEventListener('click', () => _onTabClick(btn));
   nav.appendChild(btn);
+  _labelize(btn);
+  _scheduleFit();
   return btn;
 }
 
@@ -115,10 +154,6 @@ export function init(container) {
         </button>
         <button class="tb-tab" data-view="dbr">
           <span class="tb-tab-icon">📊</span> DBR
-        </button>
-        <!-- Meetings (zoom.enabled): hidden until views/meetings.js confirms the flag is on -->
-        <button class="tb-tab" data-view="meetings" id="tb-tab-meetings" style="display:none">
-          <span class="tb-tab-icon">🎥</span> Meetings
         </button>
       </div>
 
@@ -205,7 +240,18 @@ export function init(container) {
   // ── Nav tabs ────────────────────────────────────────────────────────────
   el.querySelectorAll('.tb-tab').forEach((btn) => {
     btn.addEventListener('click', () => _onTabClick(btn));
+    _labelize(btn);
   });
+  // Re-fit the topbar whenever the window or the tab row changes size.
+  window.addEventListener('resize', _scheduleFit);
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(_scheduleFit);
+    const bar = el.querySelector('#topbar');
+    const nav = el.querySelector('.tb-nav');
+    if (bar) ro.observe(bar);
+    if (nav) ro.observe(nav);
+  }
+  _scheduleFit();
   // Programmatic tab navigation (e.g. Daily Call "DBR DATA" -> DBR tab) that also
   // moves the active-tab highlight.
   bus.on('ui:select-tab', ({ key } = {}) => {

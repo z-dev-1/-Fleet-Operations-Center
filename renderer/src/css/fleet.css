@@ -171,6 +171,18 @@ body {
 .tb-tab.active { color:var(--acc2); }
 .tb-tab.active::after { content:''; position:absolute; bottom:-13px; left:8px; right:8px; height:2px; background:var(--acc); border-radius:2px; }
 
+/* Narrow windows (toolbar.js _fitTopbar adds these only while the topbar overflows) */
+#topbar.tb-compact { gap:6px; }
+#topbar.tb-compact .tb-tab { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; padding:3px 6px; line-height:1; }
+#topbar.tb-compact .tb-tab-icon { font-size:14px; margin-right:0; opacity:.85; line-height:1; }
+#topbar.tb-compact .tb-tab.active .tb-tab-icon { opacity:1; }
+#topbar.tb-compact .tb-tab-label { font-size:9px; font-weight:600; letter-spacing:.1px; line-height:1.1; }
+#topbar.tb-compact .tb-tab.active::after { left:4px; right:4px; bottom:-6px; }
+#topbar.tb-compact-2 .tb-brand-text { display:none; }
+#topbar.tb-compact-2 .tb-brand { margin-right:0; }
+#topbar.tb-compact-3 .tb-nav { flex:1 1 auto; min-width:0; overflow-x:auto; overflow-y:hidden; scrollbar-width:thin; }
+#topbar.tb-compact-3 .tb-tab.active::after { bottom:0; }
+
 /* KPI pills */
 .tb-kpi-strip { display:flex; align-items:center; gap:5px; margin-left:10px; }
 .tb-kpi { display:flex; align-items:center; gap:4px; padding:3px 9px; border-radius:20px; font-size:10px; font-weight:700; cursor:pointer; transition:opacity .15s; border:1px solid transparent; }

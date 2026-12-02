@@ -144,6 +144,7 @@ export function quickSettingsHtml() {
             <label for="ai-quick-private" style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11px;cursor:pointer">
               <input type="checkbox" id="ai-quick-private"> Private mode when supported
             </label>
+            <div style="margin-top:3px;font-size:10px;color:#6e7681;font-style:italic">Only changes how the Quick chat session runs. It does NOT affect internal Q&amp;A: your own typed questions (FAB / Just Me) always go to Quick when the Quick lane is enabled, whether this is on or off.</div>
             <div id="ai-quick-status" style="margin-top:6px;font-size:11px;min-height:14px;color:#8b949e"></div>
             <div class="sd-btn-row">
               <button class="sd-btn secondary" id="ai-quick-connect" style="font-size:11px">Connect Quick</button>
