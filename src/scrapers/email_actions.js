@@ -32,6 +32,7 @@
 
 const store = require('../store');
 const relay = require('../orcha/relay');
+const { verifyOptsFor } = require('../orcha/verify');
 let logger; try { logger = require('../utils/logger')('email-actions'); } catch (_) { logger = { info() {}, warn() {}, error() {} }; }
 
 // Reuse the REAL timeline cleaner exported by ipc/notes.js so an email-derived
@@ -88,10 +89,14 @@ async function _ask(prompt, opts) {
   opts = opts || {};
   const timeoutMs = opts.timeoutMs || 45000;
   try {
+    // Quick verify: unknown send mode = fail-closed; unresolved returns '' (the editable starter draft path).
+    const verifyOut = {};
     const raw = await relay.askWithTimeout(prompt, {
       signal: opts.signal, requestId: opts.requestId, source: 'email_actions',
       timeoutMs, timeoutMessage: 'ai-timeout',
+      ...verifyOptsFor(relay, 'email-reply', verifyOut, { failClosed: true }),
     });
+    if (verifyOut.verify && verifyOut.verify.hold === true) return '';
     const text = (typeof raw === 'string') ? raw.trim() : (raw && raw.text ? String(raw.text).trim() : '');
     return text;
   } catch (e) {
