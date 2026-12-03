@@ -154,17 +154,7 @@ export function quickSettingsHtml() {
             </div>
             <div style="margin-top:3px;font-size:10px;color:#6e7681;font-style:italic">When Quick answers, extra Quick passes double-check the answer and fix it automatically. Adds 7-30 s per check. Off = nothing changes.</div>
             <div id="ai-verify-counts" style="margin-top:4px;font-size:11px;color:#8b949e"></div>
-            <div id="ai-verify-log" style="margin-top:4px;font-size:10px;color:#6e7681;max-height:120px;overflow:auto"></div>
-            <div class="sd-row" style="margin-top:6px">
-              <div class="sd-field">
-                <label class="sd-label" for="ai-quick-verify">Verify answers</label>
-                <select class="sd-input" id="ai-quick-verify" style="width:130px"><option value="off">Off</option><option value="important">Important</option><option value="everything">Everything</option></select>
-                <span id="ai-verify-mode-note" style="margin-left:8px;font-size:10px;color:#d29922"></span>
-              </div>
-            </div>
-            <div style="margin-top:3px;font-size:10px;color:#6e7681;font-style:italic">When Quick answers, extra Quick passes double-check the answer and fix it automatically. Adds 7-30 s per check. Off = nothing changes.</div>
-            <div id="ai-verify-counts" style="margin-top:4px;font-size:11px;color:#8b949e"></div>
-            <div id="ai-verify-log" style="margin-top:4px;font-size:10px;color:#6e7681;max-height:120px;overflow:auto"></div>
+            <div id="ai-verify-log" style="margin-top:4px;font-size:10px;color:#6e7681;max-height:120px;overflow:auto;white-space:pre-wrap"></div>
             <div id="ai-quick-status" style="margin-top:6px;font-size:11px;min-height:14px;color:#8b949e"></div>
             <div class="sd-btn-row">
               <button class="sd-btn secondary" id="ai-quick-connect" style="font-size:11px">Connect Quick</button>

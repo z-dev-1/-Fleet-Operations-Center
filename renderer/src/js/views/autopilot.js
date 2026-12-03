@@ -19,6 +19,7 @@ import defaultBus from '../bus.js';
 import { addTab as defaultAddTab } from '../components/toolbar.js';
 import defaultApi from './autopilot-api.js';
 import * as L from './autopilot-logic.js';
+import { badgeForRef } from './verify-badge.js';
 import defaultState from '../state.js';
 import defaultToast from '../components/toast.js';
 import defaultModal from '../components/modal.js';
@@ -238,7 +239,7 @@ export function init(mount, deps = {}) {
     units: { items: [], total: 0, offset: 0, filter: { coverage: '', eligibility: '', followUp: false } },
     drawer: null, restartPending: false, visible: false, timer: null, unsub: null, message: '',
     // Part C board: the follow-up board, the active tab, search, the tile sub-filter, the ⚙ drawer.
-    board: null, boardSeq: 0, tab: 'needs', q: '', sub: '', settings: false, fieldErr: {}, details: new Set(),
+    board: null, boardSeq: 0, verifyEntries: [], tab: 'needs', q: '', sub: '', settings: false, fieldErr: {}, details: new Set(),
     open: { cases: false, units: false, advanced: false },
   };
 
@@ -585,6 +586,9 @@ export function init(mount, deps = {}) {
     top.appendChild(el('span', 'ap-kind', c.kind.tag));
     for (const t of c.tags) top.appendChild(el('span', 'ap-tag ap-tag--' + t.tone, t.label));
     if (c.staged) top.appendChild(el('span', 'ap-card-time', c.staged));
+    // Quick verify badge (matched by follow-up id; no entry = no badge).
+    const vb = badgeForRef(st.verifyEntries, c.id);
+    if (vb) top.appendChild(el('span', vb.cls, vb.text));
     const head = card.appendChild(el('div', 'ap-card-head'));
     head.appendChild(el('span', 'ap-card-unit', c.unit));
     const facts = head.appendChild(el('div', 'ap-card-facts'));
@@ -676,6 +680,12 @@ export function init(mount, deps = {}) {
     else { try { r = await api.followups(); } catch (_) { r = { ok: false, code: 'INTERNAL' }; } }
     if (seq !== st.boardSeq) return;   // a newer refresh already answered
     st.board = r || { ok: false, code: 'UNAVAILABLE' };
+    try {
+      const vl = (typeof deps.verifyLog === 'function') ? deps.verifyLog : (typeof window !== 'undefined' && window.ai && typeof window.ai.verifyLog === 'function' ? window.ai.verifyLog : null);
+      const vr = vl ? await vl({ source: 'autopilot-followup', limit: 100 }) : null;
+      st.verifyEntries = (vr && vr.ok && Array.isArray(vr.entries)) ? vr.entries : [];
+    } catch (_) { st.verifyEntries = []; }
+    if (seq !== st.boardSeq) return;
     renderHeader();
     renderKpis();
     renderLists();

@@ -530,6 +530,7 @@ function createController(deps) {
     row.unboundDates = arr(res.unboundDates);
     row.reviewSkipped = typeof res.reviewSkipped === 'string' ? res.reviewSkipped : null;
     row.draft = { state: 'ok', draftedAt: res.draftedAt || null };
+    if (res.verify && typeof res.verify === 'object') row.draft.verify = { badge: res.verify.badge };
     if (typeof res.dataAsOf === 'string' && res.dataAsOf) row.draft.dataAsOf = res.dataAsOf;
     if (typeof res.dataStatus === 'string' && res.dataStatus) row.draft.dataStatus = res.dataStatus;
   }

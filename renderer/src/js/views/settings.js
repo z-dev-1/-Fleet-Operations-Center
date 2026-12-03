@@ -26,7 +26,8 @@ import { setPreset, setTheme, getThemeConfig, resetTheme, PRESETS } from '../nex
 import { initFasSettings } from './fas-settings.js';
 import { activeAiChipsHtml, akiUntrustedHtml, akiSettingsHtml, applyChipStyles, prefHint,
          readAkiForm, mergeAiSettings, allowUntrustedAfterPick,
-         quickUntrustedHtml, quickSettingsHtml, readQuickForm, mergeQuickSettings } from './ai-pref-logic.js';
+         quickUntrustedHtml, quickSettingsHtml, readQuickForm, mergeQuickSettings,
+         verifyEnvLabel, verifyCountsText, verifyLogLines } from './ai-pref-logic.js';
 
 // ── Module state ────────────────────────────────────────────────────────────
 let _drawer   = null;   // the drawer DOM element
@@ -1004,6 +1005,7 @@ function _wireAIConfig() {
       _fillQuickForm(readQuickForm(all));
     } catch (_) {}
     _refreshQuickStatus();
+    _refreshVerifyLog();
     // Orcha fields
     const modeEl = document.getElementById('orcha-mode');
     const hostEl = document.getElementById('orcha-host');
@@ -1171,6 +1173,21 @@ function _wireAIConfig() {
     }
     if (st.reconnectSuggested === true) line += ' · Settings changed since Connect: reconnect to re-check';
     return line;
+  }
+
+  // Quick verify: today's counts, the env-override note and the last log entries (read-only; never throws).
+  async function _refreshVerifyLog() {
+    if (!window.ai || typeof window.ai.verifyLog !== 'function') return;
+    let r = null;
+    try { r = await window.ai.verifyLog({ limit: 20 }); } catch (_) { r = null; }
+    if (!r || r.ok === false) return;
+    const counts = document.getElementById('ai-verify-counts');
+    const logEl = document.getElementById('ai-verify-log');
+    const note = document.getElementById('ai-verify-mode-note');
+    const sel = document.getElementById('ai-quick-verify');
+    if (counts) counts.textContent = verifyCountsText(r, r.heldTicks);
+    if (logEl) logEl.textContent = verifyLogLines(r, 20).join('\n');
+    if (note) note.textContent = verifyEnvLabel(sel && sel.value, r.mode);
   }
 
   async function _refreshQuickStatus() {

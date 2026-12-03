@@ -372,6 +372,7 @@ expose('ai', {
   connectQuick:     ()             => ipcRenderer.invoke('ai:quick-connect'),
   forgetQuick:      ()             => ipcRenderer.invoke('ai:quick-forget'),
   quickStatus:      ()             => ipcRenderer.invoke('ai:quick-status'),
+  verifyLog:        (q)            => ipcRenderer.invoke('ai:verify-log', q || {}),
   onAIStatusChanged:(cb)           => on('ai:status-changed', cb),
   // S28-Sprint1: dismiss anomaly alert
   dismissAlert:     (alertId)      => ipcRenderer.invoke('orcha:dismiss-alert', alertId),

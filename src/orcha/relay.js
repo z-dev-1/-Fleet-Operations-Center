@@ -662,7 +662,13 @@ function verifyTimer(baseMs, source) {
 function verifyLog(q) {
   try {
     const r = _verifier().readLog(q || {});
-    return { ok: true, mode: _verifyMode(), counts: r.counts, total: r.total, entries: r.entries };
+    // Carrier-briefing ticks held today (a hold is not a scheduler failure; this is the only place it is counted).
+    let heldTicks = 0;
+    try {
+      const d = new Date(); d.setHours(0, 0, 0, 0);
+      heldTicks = _verifier().readLog({ kind: 'carrier-briefing', limit: 100, sinceMs: d.getTime() }).entries.filter((e) => e.hold === true).length;
+    } catch (_) { heldTicks = 0; }
+    return { ok: true, mode: _verifyMode(), counts: r.counts, total: r.total, entries: r.entries, heldTicks };
   } catch (e) {
     return { ok: false, error: (e && e.message) || 'verify log unavailable' };
   }

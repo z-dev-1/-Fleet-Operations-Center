@@ -540,6 +540,8 @@ export function unitsDrillHtml(row) {
     + '</details>';
 }
 
+// Same wording as views/verify-badge.js (this file keeps no imports).
+const _VERIFY_TEXT = Object.freeze({ checked: '\u2713 checked', corrected: '\u26A0 corrected', unverified: '\u26A0 unverified' });
 // Row status badge: renderer-side draft progress first, then the model's draft state.
 export function badgeHtml(row, status) {
   const s = status || {};
@@ -555,7 +557,10 @@ export function badgeHtml(row, status) {
       const t = _hhmm(row.draft.dataAsOf);
       return '<span class="fdbr-badge fdbr-badge--warn">' + esc('\u26a0 AI draft \u2014 drafted on stale data' + (t ? ' (as of ' + t + ')' : '')) + '</span>';
     }
-    return '<span class="fdbr-badge fdbr-badge--ok">\u2713 AI draft</span>';
+    // Quick verify badge (carried from the draft call; absent when verify is off).
+    const vTxt = row.draft.verify ? _VERIFY_TEXT[row.draft.verify.badge] : '';
+    const vHtml = vTxt ? ' <span class="fdbr-badge' + (row.draft.verify.badge === 'checked' ? ' fdbr-badge--ok' : ' fdbr-badge--warn') + '">' + esc(vTxt) + '</span>' : '';
+    return '<span class="fdbr-badge fdbr-badge--ok">\u2713 AI draft</span>' + vHtml;
   }
   return '';
 }

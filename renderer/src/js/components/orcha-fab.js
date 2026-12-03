@@ -13,6 +13,7 @@ import bus from '../bus.js';
 import { ai, slack, aap, assistant } from '../bridge.js';
 import state from '../state.js';
 import toast from '../components/toast.js';
+import { verifyBadge } from '../views/verify-badge.js';
 import {
   shouldArm, reducePollResult, applySteps, createPollModeLoader, planModeChange, createDmNotifyStarter,
 } from './orcha-fab-poll-logic.js';
@@ -1821,6 +1822,9 @@ async function _send() {
 
     // Show the AI's reply text if there is one
     if (text) { _appendMsg('oc-msg--orcha', text); _addHistory('assistant', text); }
+    // Quick verify badge (only when the answer was verified; nothing is added when verify is off).
+    const _vb = verifyBadge(result && result.verify);
+    if (text && _vb) _appendMsg('oc-msg--orcha', _vb.text);
 
     // If the AI identified a SLACK or EMAIL send, show a confirm prompt.
     // Nothing is ever sent automatically — regardless of phrasing, every

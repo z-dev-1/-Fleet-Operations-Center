@@ -26,9 +26,9 @@ function setup(isApp) {
 }
 
 describe('registerQuickIPC', () => {
-  it('registers exactly the four channels', () => {
+  it('registers exactly the four Quick channels plus the read-only verify log', () => {
     const { handlers } = setup(() => true);
-    expect(Object.keys(handlers).sort()).toEqual(Object.keys(CHANNELS).sort());
+    expect(Object.keys(handlers).sort()).toEqual([...Object.keys(CHANNELS), 'ai:verify-log'].sort());
   });
 
   for (const [ch, method] of Object.entries(CHANNELS)) {

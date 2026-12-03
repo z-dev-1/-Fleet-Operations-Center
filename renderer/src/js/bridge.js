@@ -452,6 +452,7 @@ export const ai = {
   ask:              (prompt, opts) => window.ai.ask(prompt, opts),
   getKnowledge:     ()           => window.ai.getKnowledge(),
   chat:             (prompt)     => window.ai.chat(prompt),
+  verifyLog:        (q)          => window.ai.verifyLog(q),
   deepProcess:      (unitIds)    => window.ai.deepProcess(unitIds),
   recordCorrection: (data)       => window.ai.recordCorrection(data),
   suggestVendor:    (unit)       => window.ai.suggestVendor(unit),
