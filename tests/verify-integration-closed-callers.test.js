@@ -32,34 +32,7 @@ describe('RCA autofill (closed: fills form values)', () => {
   });
 });
 
-describe('email-intel lane (finding 5: email_intel is shared, only an explicit tag is verified)', () => {
-  const lane = require('../src/email-intel/understand/lane');
-  const mk = (mode) => {
-    const seen = [];
-    const r = { isolatedLaneAvailable: () => true, verifyMode: () => mode, askWithTimeout: vi.fn(async (p, o) => { seen.push(o); return 'text'; }) };
-    lane._setRelayForTests(r);
-    return { r, seen };
-  };
-  afterEach(() => { lane._setRelayForTests(null); });
-
-  it('untagged calls (analysis, probe) pass verify:false when verify is on', async () => {
-    const { seen } = mk('important');
-    await lane.askIsolated('p', { trigger: 'scheduled' });
-    expect(seen[0].verify).toBe(false);
-  });
-  it('an explicit tag from draft.js is forwarded with its verifyOut', async () => {
-    const { seen } = mk('important');
-    const out = {};
-    await lane.askIsolated('p', { trigger: 'manual', verify: { kind: 'email-reply', failClosed: false }, verifyOut: out });
-    expect(seen[0].verify).toEqual({ kind: 'email-reply', failClosed: false });
-    expect(seen[0].verifyOut).toBe(out);
-  });
-  it('off: the options carry no verify keys at all', async () => {
-    const { seen } = mk('off');
-    await lane.askIsolated('p', { trigger: 'scheduled' });
-    expect('verify' in seen[0]).toBe(false);
-    expect('verifyOut' in seen[0]).toBe(false);
-  });
+describe('email_intel source (email-reply verification is deferred; the hooks are reverted to base)', () => {
   it('email_intel is not in the verify source table; an untagged call is not verified even in everything mode', () => {
     const V = require('../src/orcha/verify');
     expect(V.resolveVerifyTarget({ source: 'email_intel', verify: false }, 'everything', { sourceTable: true })).toBe(null);

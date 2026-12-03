@@ -70,14 +70,10 @@ async function askIsolated(prompt, opts) {
   } catch (_) { return { ok: false, kind: 'lane', error: 'lane-unavailable' }; }
   let text;
   try {
-    // Quick verify: the 'email_intel' source is shared by reply drafts, analysis and the lane probe, so it is NOT in the verify
-    // source table. Only an explicit o.verify (reply/draft.js) is forwarded; every other call here is excluded with verify:false
-    // when verify is on. With verify off the options are exactly the original ones.
-    const _vOn = typeof r.verifyMode === 'function' && r.verifyMode() !== 'off';
-    text = await r.askWithTimeout(prompt, Object.assign({
+    text = await r.askWithTimeout(prompt, {
       isolated: true, source: 'email_intel', priority: priorityFor(o.trigger),
       timeoutMs: Number.isFinite(o.timeoutMs) ? o.timeoutMs : C.AI_CALL_TIMEOUT_MS, signal: o.signal,
-    }, o.verify !== undefined ? { verify: o.verify, verifyOut: o.verifyOut } : (_vOn ? { verify: false } : {})));
+    });
   } catch (e) {
     const timeout = !!(e && (e.code === 'AI_TIMEOUT' || /timed? ?out/i.test(String(e.message || ''))));
     return { ok: false, kind: 'lane', error: timeout ? 'timeout' : (o.signal && o.signal.aborted ? 'aborted' : 'threw') };

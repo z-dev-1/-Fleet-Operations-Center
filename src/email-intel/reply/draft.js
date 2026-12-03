@@ -219,12 +219,7 @@ async function draftThreadReply(input, opts) {
   const prompt = clarify ? buildClarifyPrompt(ctx.text, guidance, answers, mode) : buildDraftPrompt(ctx.text, guidance, mode, answers);
   const ask = o._ask || ((p, a) => require('../understand/lane').askIsolated(p, a));
   let r;
-  // Quick verify: this module has no auto-send (drafts wait for the user), so failClosed is false. {} when verify is off.
-  const verifyOut = {};
-  let vOpts = {};
-  try { vOpts = require('../../orcha/verify').verifyOptsFor(require('../../orcha/relay'), 'email-reply', verifyOut, { failClosed: false }); } catch (_) { vOpts = {}; }
-  try { r = await ask(prompt, Object.assign({ trigger: 'manual', timeoutMs: DRAFT_TIMEOUT_MS }, vOpts)); } catch (_) { r = { ok: false, error: 'threw' }; }
-  if (verifyOut.verify && verifyOut.verify.hold === true) r = { ok: false, error: 'verify-hold' };
+  try { r = await ask(prompt, { trigger: 'manual', timeoutMs: DRAFT_TIMEOUT_MS }); } catch (_) { r = { ok: false, error: 'threw' }; }
 
   let draft = ''; let aiUnavailable = false;
   if (clarify && r && r.ok) {

@@ -73,9 +73,9 @@ const KINDS = Object.freeze({
   'generic': _k(false, false, false, false),
 });
 
-// relay source -> kind. email_intel is NOT here (shared by draft, analysis and
-// probe): reply/draft.js tags itself. email_actions and autopilot-followup are
-// tagged explicitly for the same reason.
+// relay source -> kind. email_intel and email_actions are NOT here: email-reply
+// verification is deferred until ai.quick.allowUntrusted is deliberately enabled
+// (those calls never reach Quick today). autopilot-followup is tagged explicitly.
 const SOURCE_KINDS = Object.freeze({
   autopilot: 'autopilot-planner',
   repair_timeline: 'repair-timeline',
