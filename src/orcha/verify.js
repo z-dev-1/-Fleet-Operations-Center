@@ -361,7 +361,8 @@ function resolveVerifyTarget(opts, mode, flags) {
     const t = normalizeVerifyOpts(tagged ? o.verify : null, source, { sourceTable });
     if (!t) return null;
     const hasSourceKind = sourceTable && Object.prototype.hasOwnProperty.call(SOURCE_KINDS, source);
-    const hasKind = hasSourceKind || (tagged && o.verify !== true);
+    const taggedKind = typeof o.verify === 'string' || !!(o.verify && typeof o.verify === 'object' && typeof o.verify.kind === 'string');
+    const hasKind = hasSourceKind || (tagged && taggedKind);
     if (!hasKind && t.kind === 'generic') {
       // untagged: implicit only in 'everything'
       return mode === 'everything' ? t : null;

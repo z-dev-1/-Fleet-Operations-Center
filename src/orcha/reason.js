@@ -31,6 +31,11 @@ let logger; try { logger = require('../utils/logger')('reason'); } catch (_) { l
 // should already clip their own fields; this is the final backstop.
 const PROMPT_CAP = 58000;
 const DEFAULT_TIMEOUT_MS = 90000;
+// Quick verify: extra time for reason() calls whose answer Quick can verify (keep equal to verify.js VERIFY_EXTRA_MS).
+const VERIFY_EXTRA_MS = 60000;
+function _verifyModeOf(relay) {
+  try { return (relay && typeof relay.verifyMode === 'function') ? relay.verifyMode() : 'off'; } catch (_) { return 'off'; }
+}
 
 // Robust JSON extraction — matches the pattern both engines used verbatim:
 // grab the first {...} block, JSON.parse, retry once after stripping trailing
@@ -89,6 +94,7 @@ async function reason(opts) {
   const timeoutMs = Number.isFinite(opts.timeoutMs) ? opts.timeoutMs : DEFAULT_TIMEOUT_MS;
 
   let raw = '';
+  let verifyOut = null;
   try {
     // relay.runWithTimeout: Promise.race parity with the gateway flag off;
     // cancels the call (and frees its slot) with ai.gateway.abortOnTimeout.
@@ -96,13 +102,40 @@ async function reason(opts) {
     const rwt = (typeof relay.runWithTimeout === 'function') ? relay.runWithTimeout : require('../orcha/relay').runWithTimeout;
     // opts.isolated === true routes to the isolated tool-less lane (fleet-autopilot); unset keeps today's path.
     const askOpts = { requestId: opts.requestId, priority: opts.priority, source: opts.source || ('reason:' + label), isolated: opts.isolated === true };
+    // Quick verify (src/orcha/verify.js). Everything below is skipped when the mode is off, so askOpts and
+    // the timer stay exactly as they were. The timer is extended only when Quick can actually answer.
+    let callTimeout = timeoutMs;
+    if (_verifyModeOf(relay) !== 'off') {
+      if (opts.verify !== undefined) askOpts.verify = opts.verify;
+      let wanted = false;
+      let winnable = false;
+      try {
+        wanted = typeof relay.verifyWanted === 'function' && relay.verifyWanted(askOpts.source, { verify: opts.verify, priority: opts.priority }) === true;
+        winnable = typeof relay.quickWinnable === 'function' && relay.quickWinnable({ source: askOpts.source, isolated: askOpts.isolated }) === true;
+      } catch (_) { wanted = false; winnable = false; }
+      if (wanted) {
+        verifyOut = {};
+        askOpts.verifyOut = verifyOut;
+        if (winnable) {
+          callTimeout = timeoutMs + VERIFY_EXTRA_MS;
+          const base = typeof opts.verify === 'string' ? { kind: opts.verify }
+            : (opts.verify && typeof opts.verify === 'object') ? Object.assign({}, opts.verify) : {};
+          askOpts.verify = Object.assign(base, { budgetMs: callTimeout - 2000 });
+        }
+      }
+    }
     raw = await rwt((sig) => relay.ask(prompt, Object.assign({ signal: sig }, askOpts)),
-      { timeoutMs, signal: opts.signal, timeoutMessage: 'reason-timeout', source: askOpts.source, stagger: opts.stagger });
+      { timeoutMs: callTimeout, signal: opts.signal, timeoutMessage: 'reason-timeout', source: askOpts.source, stagger: opts.stagger });
   } catch (e) {
     logger.warn('[' + label + '] AI call failed: ' + (e && e.message));
     return { ok: false, data: null, raw: '', aiUsed: false, error: (e && e.message) || 'ai-failed' };
   }
 
+  const verifyMeta = (verifyOut && verifyOut.verify) || null;
+  if (verifyMeta && verifyMeta.hold === true) {
+    logger.warn('[' + label + '] verification unresolved on a fail-closed call: held');
+    return { ok: false, data: null, raw: '', aiUsed: false, error: 'verify-hold', verify: verifyMeta };
+  }
   const data = parseJson(raw);
   if (!data) {
     logger.warn('[' + label + '] AI returned no parseable JSON');
@@ -112,7 +145,9 @@ async function reason(opts) {
     logger.warn('[' + label + '] AI JSON missing expected array "' + opts.expectArray + '"');
     return { ok: false, data, raw: (typeof raw === 'string' ? raw : ''), aiUsed: false, error: 'missing-array' };
   }
-  return { ok: true, data, raw: (typeof raw === 'string' ? raw : ''), aiUsed: true, error: null };
+  const okRes = { ok: true, data, raw: (typeof raw === 'string' ? raw : ''), aiUsed: true, error: null };
+  if (verifyMeta) okRes.verify = verifyMeta;
+  return okRes;
 }
 
 /**

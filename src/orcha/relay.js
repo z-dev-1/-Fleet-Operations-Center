@@ -495,7 +495,7 @@ function _akiLaneStats() {
 //   routeMessage (router input, ai.gateway.routerDecides), trace (AiCore handle).
 const _inflight = new Map(); // dedupeKey -> { prompt, promise, controller, refs, record }
 
-async function ask(prompt, opts = {}) {
+async function _askBase(prompt, opts = {}) {
   opts = opts || {};
   const gw = _gw();
   // Isolated lane (Just Me context turns): never joins a dedupe entry, so the
@@ -506,6 +506,167 @@ async function ask(prompt, opts = {}) {
     : _askCore(prompt, opts, gw);
 }
 
+// ── QUICK VERIFY (src/orcha/verify.js) ────────────────────────────────────────
+// ask() is a thin wrapper around _askBase. With verify off (or an untagged,
+// skipped, internal or non-Quick call) it returns exactly what _askBase does.
+// Only when Quick produced the answer (rec.via quick | quick/isolated) does the
+// verifier run extra Quick critique passes on the answer.
+const _verify = require('./verify');
+const _redactSharing = require('./redact_sharing');
+let _verifyOverride = null;     // test seam: setVerifyFlags
+let _verifyCache = null;
+let _verifyCacheAt = 0;
+let _verifyCacheGen = -1;
+let _verifierOverride = null;   // test seam: setVerifier
+let _verifierInst = null;
+let _unitIdsCache = null;
+let _unitIdsGen = -1;
+
+function _verifyFlags() {
+  if (_verifyOverride) return _verifyOverride;
+  const now = Date.now();
+  const gen = _settingsGen();
+  if (_verifyCache && gen === _verifyCacheGen && (now - _verifyCacheAt) < GW_FLAG_TTL_MS && now >= _verifyCacheAt) return _verifyCache;
+  let f = null;
+  let failed = false;
+  try { f = perfFlags.loadAiVerify(); } catch (_) { f = null; failed = true; }
+  if (failed && _verifyCache) return _verifyCache; // keep the last good value on a read error
+  _verifyCache = Object.freeze(Object.assign({}, perfFlags.VERIFY_DEFAULTS, (f && typeof f === 'object') ? f : { mode: 'off' }));
+  _verifyCacheAt = now;
+  _verifyCacheGen = gen;
+  return _verifyCache;
+}
+function _verifyMode() {
+  try {
+    const m = _verifyFlags().mode;
+    return _verify.VERIFY_MODES.includes(m) ? m : 'off';
+  } catch (_) { return 'off'; }
+}
+function _verifySourceTable() {
+  return (_verifyOverride && typeof _verifyOverride.sourceTable === 'boolean') ? _verifyOverride.sourceTable : _verify.SOURCE_TABLE_ENABLED;
+}
+
+function _verifyTarget(prompt, opts) {
+  try {
+    const o = (opts && typeof opts === 'object') ? opts : {};
+    if (o.__verifyInternal === true || o.verify === false) return null;
+    if (typeof prompt === 'string' && prompt.startsWith(_verify.CRITIQUE_MARKER)) return null;
+    const mode = _verifyMode();
+    if (mode === 'off') return null;
+    return _verify.resolveVerifyTarget(o, mode, { sourceTable: _verifySourceTable() });
+  } catch (e) {
+    logger.warn('[verify] target resolution failed: ' + (e && e.message));
+    return null;
+  }
+}
+
+function _knownUnitIds() {
+  try {
+    const store = require('../store');
+    const gen = store.generation('fleetData');
+    if (_unitIdsCache && gen === _unitIdsGen) return _unitIdsCache;
+    const fd = store.load('fleetData', {}) || {};
+    const set = new Set();
+    for (const r of (Array.isArray(fd.rows) ? fd.rows : [])) { if (r && r.equipmentId != null) set.add(String(r.equipmentId)); }
+    _unitIdsCache = set;
+    _unitIdsGen = gen;
+    return set;
+  } catch (_) { return new Set(); }
+}
+
+function _verifier() {
+  if (_verifierOverride) return _verifierOverride;
+  if (_verifierInst) return _verifierInst;
+  _verifierInst = _verify.createVerifier({
+    ask: (p, o) => module.exports.ask(p, o),
+    quickWinnable,
+    now: Date.now,
+    logger: require('../utils/logger')('ai-verify'),
+    store: { load: (k, d) => require('../store').load(k, d), save: (k, v) => require('../store').save(k, v) },
+    knownUnitIds: _knownUnitIds,
+    redact: _redactSharing.redactForSharing,
+  });
+  return _verifierInst;
+}
+
+// Time the whole call may take, measured from the start of the ask.
+function _verifyBudgetOf(opts, target, gw) {
+  if (target && target.budgetMs) return target.budgetMs;
+  if (gw && gw.abortOnTimeout && _validTimeout(opts.timeoutMs)) return opts.timeoutMs - _verify.BUDGET_MARGIN_MS;
+  const m = opts.__gwMeta;
+  if (m && _validTimeout(m.timeoutMs)) return m.timeoutMs - _verify.BUDGET_MARGIN_MS;
+  return null;
+}
+
+async function ask(prompt, opts = {}) {
+  const target = _verifyTarget(prompt, opts);
+  if (!target) return _askBase.apply(null, arguments); // original arguments: null opts behave exactly as before
+  return _askVerified(prompt, opts || {}, target);
+}
+
+async function _askVerified(prompt, opts, target) {
+  const lane = {};
+  const out = (opts.verifyOut && typeof opts.verifyOut === 'object') ? opts.verifyOut : null;
+  const requestId = opts.requestId || ('rl' + (++_reqSeq));
+  const t0 = Date.now();
+  const text = await _askBase(prompt, Object.assign({}, opts, { __laneOut: lane, requestId }));
+  // Gate: Quick must be the lane that produced the answer.
+  if ((lane.via !== 'quick' && lane.via !== 'quick/isolated') || typeof text !== 'string' || !text.trim()) {
+    if (out) out.verify = null;
+    return text;
+  }
+  try {
+    const r = await _verifier().run({ prompt, draft: text, target, parent: {
+      signal: _isSignal(opts.signal) ? opts.signal : undefined, requestId, priority: opts.priority, source: opts.source,
+      isolated: opts.isolated === true || lane.via === 'quick/isolated', preferQuick: opts.preferQuick === true,
+      via: lane.via, t0, timeoutMs: _verifyBudgetOf(opts, target, _gw()) } });
+    if (out) out.verify = r.meta;
+    return typeof r.text === 'string' ? r.text : text;
+  } catch (e) {
+    // Verification never loses a draft that already exists.
+    logger.warn('[verify] failed, returning the draft: ' + (e && e.message));
+    if (out) out.verify = null;
+    return text;
+  }
+}
+
+// True iff Quick could be asked to answer a call with these options. Sync, no side effects, never throws.
+function quickWinnable(o) {
+  try {
+    o = o || {};
+    const f = _quick();
+    if (!f.enabled) return false;
+    if (!_quickLane.available() || !_laneHealthy('quick')) return false;
+    if (o.isolated === true) return _quickIsolatedAllowed() || (o.preferQuick === true && _quickPreferAllowed());
+    return (QUICK_MODES.has(_aiPreference) || o.preferQuick === true) && _quickSourceAllowed({ source: _normSource(o.source) });
+  } catch (_) { return false; }
+}
+
+function verifyMode() { return _verifyMode(); }
+function verifyWanted(source, opts) {
+  try {
+    const o = Object.assign({}, (opts && typeof opts === 'object') ? opts : {}, { source });
+    return !!_verifyTarget('', o);
+  } catch (_) { return false; }
+}
+function verifyOpts(kind, verifyOut, extra) {
+  if (_verifyMode() === 'off') return {};
+  return { verify: Object.assign({ kind }, (extra && typeof extra === 'object') ? extra : {}), verifyOut };
+}
+function verifyTimer(baseMs, source) {
+  try {
+    if (_verifyMode() === 'off' || !quickWinnable({ source })) return baseMs;
+    return baseMs + _verify.VERIFY_EXTRA_MS;
+  } catch (_) { return baseMs; }
+}
+function verifyLog(q) {
+  try {
+    const r = _verifier().readLog(q || {});
+    return { ok: true, mode: _verifyMode(), counts: r.counts, total: r.total, entries: r.entries };
+  } catch (e) {
+    return { ok: false, error: (e && e.message) || 'verify log unavailable' };
+  }
+}
 function _isSignal(s) { return !!(s && typeof s === 'object' && 'aborted' in s && typeof s.addEventListener === 'function'); }
 function _validTimeout(t) { return typeof t === 'number' && Number.isFinite(t) && t > 0; }
 
@@ -632,6 +793,7 @@ async function _askCore(prompt, opts = {}, gwIn) {
       logger.info('[' + requestId + '] relay.ask cleanup completed -- slot released');
     }
     if (linked) linked.cleanup();
+    if (opts.__laneOut && typeof opts.__laneOut === 'object') opts.__laneOut.via = rec.via;
     try {
       const now = Date.now();
       const c = _classify(ok, err, linked, meta, callerSignal);
@@ -1166,6 +1328,11 @@ async function _runIsolatedQuickSet(prompt, ctx, mode) {
   }
   order = order.filter((l) => (l === 'quick' ? quickOk : l === 'aki' ? akiOk : claudeOk));
   if (!order.length) order = ['claude-iso']; // nothing available: same error as today's isolated lane
+  // Private __quickOnly (set only by the verifier on isolated critiques): Quick or nothing. Never widens eligibility.
+  if (ctx.opts && ctx.opts.__quickOnly === true) {
+    order = order.filter((l) => l === 'quick');
+    if (!order.length) throw Object.assign(new Error('quick unavailable'), { code: 'QUICK_UNAVAILABLE' });
+  }
   let lastErr = null;
   for (const lane of order) {
     try {
@@ -1908,7 +2075,7 @@ function _claudePoolStats() {
 // ── HEALTH ───────────────────────────────────────────────────────────────────
 async function healthCheck() {
   try {
-    const text = await ask('Reply with exactly one word: CONNECTED', { maxTokens: 20 });
+    const text = await _askBase('Reply with exactly one word: CONNECTED', { maxTokens: 20 });
     return { ok: true, status: 'connected', response: text.trim(), lastHealthy: _lastHealthy, lastError: null, requestCount: _requestCount, errorCount: _errorCount, model: MODEL_ID };
   } catch (e) {
     return { ok: false, status: _status, response: null, lastHealthy: _lastHealthy, lastError: e.message, requestCount: _requestCount, errorCount: _errorCount, model: MODEL_ID };
@@ -2369,6 +2536,11 @@ const __test__ = {
     _quickOverride = obj ? Object.freeze(Object.assign({}, perfFlags.QUICK_DEFAULTS, obj)) : null;
     _quickCache = null; _quickCacheAt = 0; _quickCacheGen = -1;
   },
+  setVerifyFlags(obj) {
+    _verifyOverride = obj ? Object.freeze(Object.assign({}, perfFlags.VERIFY_DEFAULTS, obj)) : null;
+    _verifyCache = null; _verifyCacheAt = 0; _verifyCacheGen = -1;
+  },
+  setVerifier(v) { _verifierOverride = v || null; _verifierInst = null; },
   setQuickLaneDeps(deps) { _quickLane = createQuickLane(Object.assign({ keepWarm: _quickKeepWarm }, deps || {})); },
   quickLane: () => _quickLane,
   QUICK_UNTRUSTED_SOURCES,
@@ -2401,4 +2573,4 @@ function isolatedLaneAvailable() {
   return (_akiIsolatedAllowed() && _akiLane.available()) || (_quickIsolatedAllowed() && _quickLane.available());
 }
 
-module.exports = { ask, askWithTimeout, isolatedLaneAvailable, runWithTimeout, runInSlot, queueStats, healthCheck, getStatus, runMwinit, refreshCredentials, setPreference, getPreference, setAgent, getAgent, setClaudePoolSize, getClaudePoolSize, setClaudeTimeout, setClaudeModel, getClaudeModel, detectClaudeModel, testClaude, testAki, testQuick, connectQuick, forgetQuick, quickStatus, quickRoutable, warmQuick, shutdownQuick, isQuickMode, listAgents, VALID_PREFERENCES, __test__ };
+module.exports = { ask, verifyMode, verifyWanted, verifyOpts, quickWinnable, verifyTimer, verifyLog, askWithTimeout, isolatedLaneAvailable, runWithTimeout, runInSlot, queueStats, healthCheck, getStatus, runMwinit, refreshCredentials, setPreference, getPreference, setAgent, getAgent, setClaudePoolSize, getClaudePoolSize, setClaudeTimeout, setClaudeModel, getClaudeModel, detectClaudeModel, testClaude, testAki, testQuick, connectQuick, forgetQuick, quickStatus, quickRoutable, warmQuick, shutdownQuick, isQuickMode, listAgents, VALID_PREFERENCES, __test__ };
