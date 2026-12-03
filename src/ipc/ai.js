@@ -22,6 +22,7 @@ const fs     = require('fs');
 const { handle, requireString, requireStringMax, requireArrayMax } = require('./_safe');
 const { ConfigError } = require('../utils/errors');
 const { fleetChatAsk } = require('../ai/fleet-chat-route');
+const { verifyOptsFor, rendererVerifyKind } = require('../orcha/verify');
 
 // Module-scope handle to the app ctx (set in registerAIHandlers). Lets the
 // standalone processOrchaAction() — which has no ctx of its own — reach the
@@ -336,7 +337,25 @@ function _parseUntrustedContext(uc) {
 // instead of falling back to any other lane.
 const _JM_LANE_UNAVAILABLE = "I can't read the shared content right now: the isolated AI reader (Claude Code) isn't available on this machine, so I didn't send it to any other AI lane.";
 
+// Quick verify: the model envelope {reply, actions} is verified with only `reply` editable. The result gets the
+// verify metadata for the badge; with verify off nothing is attached and the result object is returned as is.
+// Quick verify: the model envelope {reply, actions} is verified with only `reply` editable. The result gets the
+// verify metadata for the badge; with verify off nothing is attached and the result object is returned as is.
 async function processOrchaAction(userMsg, opts = {}) {
+  const vOut = {};
+  const res = await _processOrchaActionInner(userMsg, opts, vOut);
+  if (vOut.verify && res && typeof res === 'object' && !Array.isArray(res)) res.verify = vOut.verify;
+  return res;
+}
+
+async function _processOrchaActionInner(userMsg, opts = {}, _vOut) {
+  const vOut = {};
+  const res = await _processOrchaActionInner(userMsg, opts, vOut);
+  if (vOut.verify && res && typeof res === 'object' && !Array.isArray(res)) res.verify = vOut.verify;
+  return res;
+}
+
+async function _processOrchaActionInner(userMsg, opts = {}, _vOut) {
   requireStringMax(userMsg, 'userMsg', MAX_PROMPT_LEN);
   const _uc = _parseUntrustedContext(opts.untrustedContext);
     const store = require('../store');
@@ -577,14 +596,14 @@ async function processOrchaAction(userMsg, opts = {}) {
         // Round-3 fix 1: shared content only ever reaches the isolated, tool-less
         // Claude worker (no fleet-brain session, no WS, no Bedrock fallback).
         try {
-          aiText = await relay.ask(prompt, { signal: opts.signal, requestId: opts.requestId, source: 'orcha_action:' + (opts.source || 'chat'), isolated: true });
+          aiText = await relay.ask(prompt, { signal: opts.signal, requestId: opts.requestId, source: 'orcha_action:' + (opts.source || 'chat'), isolated: true, ...verifyOptsFor(relay, 'justme-envelope', _vOut, { editableKeys: ['reply'] }) });
         } catch (_laneErr) {
           if (opts.signal && opts.signal.aborted) throw _laneErr;   // abort → today's outer catch (ok:false)
           logger.warn('[ai:orcha-action] context turn: isolated lane failed: ' + require('../justme-context/log-safe').errTag(_laneErr));
           return _laneUnavailable();
         }
       } else {
-        aiText = await relay.ask(prompt, { signal: opts.signal, requestId: opts.requestId, source: 'orcha_action:' + (opts.source || 'chat') });
+        aiText = await relay.ask(prompt, { signal: opts.signal, requestId: opts.requestId, source: 'orcha_action:' + (opts.source || 'chat'), ...verifyOptsFor(relay, 'justme-envelope', _vOut, { editableKeys: ['reply'] }) });
       }
       logger.info('[ai:orcha-action] Got response: ' + (aiText ? aiText.length + ' chars' : 'EMPTY'));
       if (!aiText) return {ok:false,text:'AI empty',action:'chat'};
@@ -1332,6 +1351,11 @@ function registerAIHandlers(ctx) {
     // caller"). 180s lets a genuinely-working call finish while still failing a
     // truly stuck backend fast enough to release the single ai:ask slot.
     const AI_ASK_TIMEOUT_MS = 180000;
+    // Quick verify: only these renderer-selected kinds are accepted (strings only); anything else is ignored.
+    // The budget ends 5 s before the 180 s abort. Verify off: no extra options, same result object as before.
+    const _verifyOut = {};
+    const _vKind = rendererVerifyKind(askOpts);
+    const _verifyAsk = _vKind ? verifyOptsFor(relay, _vKind, _verifyOut, { budgetMs: AI_ASK_TIMEOUT_MS - 5000 }) : {};
     const _run = () => {
       const ac = new AbortController();
       const timer = setTimeout(() => ac.abort(), AI_ASK_TIMEOUT_MS);
@@ -1341,11 +1365,12 @@ function registerAIHandlers(ctx) {
         signal: ac.signal, priority: _priority, source: 'ui_ai_ask', trace: tr,
         timeoutMs: AI_ASK_TIMEOUT_MS + 2000,
         timeoutMessage: 'ai:ask timed out after ' + (AI_ASK_TIMEOUT_MS / 1000) + 's',
+        ..._verifyAsk,
       }).finally(() => clearTimeout(timer));
     };
     const text = await _dispatchAiAsk(_run, _priority);
     // Normalize: relay.ask returns a raw string; callers expect { ok, text }
-    if (typeof text === 'string') return { ok: true, text };
+    if (typeof text === 'string') return (_verifyOut.verify ? { ok: true, text, verify: _verifyOut.verify } : { ok: true, text });
     return text; // in case it's already an object
     });
   });

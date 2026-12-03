@@ -35,6 +35,7 @@
 
 const store = require('../store');
 const logger = require('../utils/logger').createLogger('slack_dm_autoreply');
+const { verifyOptsFor } = require('../orcha/verify');
 const { PERSONA_SYSTEM_PROMPT, COVERING_PREFACE } = require('../orcha/slack-dm-persona');
 
 // Does this Slack sender have the "Covering" permission (full assistant
@@ -872,7 +873,10 @@ async function _classifyAndDraft(messageText, historyMsgs, groupContext, coverin
     // timeout: raised 20s -> 90s. The old 20s cap was shorter than a real Orcha
     // response (50-90s), so every DM timed out and sent the canned fallback even
     // though Orcha would have answered. 90s matches the transport's own ceiling.
-    raw = await relay.askWithTimeout(prompt, { source: 'slack_dm_legacy', timeoutMs: 90000, timeoutMessage: 'AI timeout after 90s' });
+    // Quick verify: this legacy path may auto-reply, so unknown = fail-closed; unresolved takes the canned-fallback branch below.
+    const _vOut = {};
+    raw = await relay.askWithTimeout(prompt, { source: 'slack_dm_legacy', timeoutMs: 90000, timeoutMessage: 'AI timeout after 90s', ...verifyOptsFor(relay, 'slack-draft', _vOut, { failClosed: true }) });
+    if (_vOut.verify && _vOut.verify.hold === true) throw new Error('AI unverified (verify-hold)');
   } catch (e) {
     logger.warn('[SlackDM] AI call threw:', e.message);
     raw = null;

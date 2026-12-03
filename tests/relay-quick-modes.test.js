@@ -123,8 +123,9 @@ async function captureLogs(fn) {
   return writes.join('');
 }
 
-beforeEach(() => { setup(); });
+beforeEach(() => { setup(); T.setVerifyFlags({ mode: 'off' }); });
 afterEach(() => {
+  T.setVerifyFlags(null);
   vi.useRealTimers();
   T.setAkiFlags(null);
   T.setAkiLaneDeps(null);

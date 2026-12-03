@@ -29,6 +29,17 @@
 
 const store = require('../store');
 const logger = require('../utils/logger').createLogger('pm_alert_reply');
+// Quick verify: both AI calls of one handler run share one budget (see verify.pmAlertPlan).
+function _pmPlan(source, elapsedMs, capMs) {
+  try { return require('../orcha/verify').pmAlertPlan(require('../orcha/relay'), source, elapsedMs, capMs); }
+  catch (_) { return { verified: false, timeoutMs: 30000, budgetMs: null, attempts: 2, explicitOff: false }; }
+}
+function _pmAskOpts(plan, source, sig, verifyOut) {
+  const o = { signal: sig, source };
+  if (plan.verified) { o.verify = { kind: 'slack-auto', budgetMs: plan.budgetMs }; o.verifyOut = verifyOut; }
+  else if (plan.explicitOff) o.verify = false;
+  return o;
+}
 
 // ── Alert parsing ────────────────────────────────────────────────────────────
 // The MCS "Predictive Maintenance Alert" messages look like:
@@ -290,13 +301,16 @@ async function fanOutToCarrier(alert, unit, alertFiles, deps, log) {
   let message = '';
   // Bounded so the whole handler stays under the poll's 90s deadline (the
   // handler is awaited inside _pollLock): 2 attempts × 30s + 1.5s pause ≈ 62s.
-  const AI_ATTEMPTS = 2;
-  const AI_ATTEMPT_MS = 30000;
+  const plan = _pmPlan('pm_alert_fanout', Date.now() - ((deps && deps._handlerT0) || Date.now()));
+  const AI_ATTEMPTS = plan.attempts;
+  const AI_ATTEMPT_MS = plan.timeoutMs;
   for (let attempt = 1; attempt <= AI_ATTEMPTS && !message; attempt++) {
     try {
+      const verifyOut = {};
       const ai = await require('../orcha/relay').runWithTimeout(
-        (sig) => askOrcha(prompt, { signal: sig, source: 'pm_alert_fanout' }),
+        (sig) => askOrcha(prompt, _pmAskOpts(plan, 'pm_alert_fanout', sig, verifyOut)),
         { timeoutMs: AI_ATTEMPT_MS, timeoutMessage: 'ai-timeout', source: 'pm_alert_fanout' });
+      if (verifyOut.verify && verifyOut.verify.hold === true) { doLog('[PMAlert] fan-out: AI text held (unverified, entry ' + verifyOut.verify.id + ')'); break; }
       message = (ai && ai.text) ? String(ai.text).trim() : (typeof ai === 'string' ? ai.trim() : '');
       if (message) {
         doLog('[PMAlert] fan-out: AI message generated (attempt ' + attempt + ')');
@@ -431,13 +445,17 @@ async function handleTaggedPmAlert(ch, msg, myUserId, deps, log) {
   // acknowledgment is a LAST RESORT only if every attempt fails.
   const prompt = buildPrompt(alert, unit);
   let reply = '';
-  const REPLY_ATTEMPTS = 2;
-  const REPLY_ATTEMPT_MS = 30000;
+  const handlerT0 = Date.now();
+  const replyPlan = _pmPlan('pm_alert_reply', 0, 45000);
+  const REPLY_ATTEMPTS = replyPlan.attempts;
+  const REPLY_ATTEMPT_MS = replyPlan.timeoutMs;
   for (let attempt = 1; attempt <= REPLY_ATTEMPTS && !reply; attempt++) {
     try {
+      const verifyOut = {};
       const ai = await require('../orcha/relay').runWithTimeout(
-        (sig) => askOrcha(prompt, { signal: sig, source: 'pm_alert_reply' }),
+        (sig) => askOrcha(prompt, _pmAskOpts(replyPlan, 'pm_alert_reply', sig, verifyOut)),
         { timeoutMs: REPLY_ATTEMPT_MS, timeoutMessage: 'ai-timeout', source: 'pm_alert_reply' });
+      if (verifyOut.verify && verifyOut.verify.hold === true) { doLog('[PMAlert] ' + ch.name + ': AI reply held (unverified, entry ' + verifyOut.verify.id + ')'); break; }
       reply = (ai && ai.text) ? String(ai.text).trim() : (typeof ai === 'string' ? ai.trim() : '');
       if (reply) {
         doLog('[PMAlert] ' + ch.name + ': AI reply generated (attempt ' + attempt + ')');
@@ -479,7 +497,7 @@ async function handleTaggedPmAlert(ch, msg, myUserId, deps, log) {
   try {
     fanout = await fanOutToCarrier(
       alert, unit, alertFiles,
-      { sendToChannel, uploadFileToChannel, downloadFileBuffer, askOrcha },
+      { sendToChannel, uploadFileToChannel, downloadFileBuffer, askOrcha, _handlerT0: handlerT0 },
       doLog
     );
   } catch (e) {

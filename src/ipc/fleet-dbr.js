@@ -44,6 +44,7 @@ const { handle } = require('./_safe');
 const { FleetError, ConfigError } = require('../utils/errors');
 const log = require('../utils/logger')('fleet-dbr');
 const dbr = require('../dbr/fleet-dbr');
+const { verifyOptsFor } = require('../orcha/verify');
 const freshness = require('../dbr/fleet-dbr-freshness');
 
 const MAX_KEY = 80;
@@ -75,11 +76,26 @@ function _today() {
 }
 // Isolated lane, Aki first when ai.aki.allowUntrusted consent is on (relay preferAki). The
 // per-call timeoutMs (and signal) come from draftRow; the lane options cannot be overridden.
-function _ask() {
+function _ask(metas) {
   if (_o.ask) return _o.ask;
-  return (p, o) => require('../orcha/relay').askWithTimeout(p, {
-    ...o, source: 'fleet_dbr', priority: 'normal', isolated: true, preferAki: true,
-  });
+  return async (p, o) => {
+    // Quick verify (before the DBR gate, which runs afterwards on the text): {} when verify is off.
+    const relay = require('../orcha/relay');
+    const verifyOut = {};
+    const text = await relay.askWithTimeout(p, {
+      ...o, source: 'fleet_dbr', priority: 'normal', isolated: true, preferAki: true,
+      ...verifyOptsFor(relay, 'dbr-cells', verifyOut),
+    });
+    if (verifyOut.verify && Array.isArray(metas)) metas.push(verifyOut.verify);
+    return text;
+  };
+}
+
+// One badge for a whole draft from its per-call verify metas (worst wins).
+function _verifySummary(metas) {
+  if (!Array.isArray(metas) || !metas.length) return null;
+  const badge = metas.some((m) => m.badge === 'unverified') ? 'unverified' : (metas.some((m) => m.badge === 'corrected') ? 'corrected' : 'checked');
+  return { badge, calls: metas.length, ids: metas.map((m) => m.id).slice(0, 10) };
 }
 
 // ── FAS alias (AAP user alias) ──────────────────────────────────────────────
@@ -493,9 +509,10 @@ const handlers = {
     const t0 = Date.now();
     _inFlight += 1;
     let res;
+    const verifyMetas = [];
     try {
       const { draftRow } = require('../dbr/fleet-dbr-ai');
-      res = await draftRow({ row: freshRow, unitRows, built: fresh, ask: _ask(), enrich, fasNames, fasAlias, fleetIds, today });
+      res = await draftRow({ row: freshRow, unitRows, built: fresh, ask: _ask(verifyMetas), enrich, fasNames, fasAlias, fleetIds, today });
     } finally {
       _inFlight -= 1;
     }
@@ -536,6 +553,8 @@ const handlers = {
       dropped: res.dropped || 0, rounds: res.rounds || 0, reviewSkipped: res.reviewSkipped || null, mode: res.mode,
       draftedAt, dataAsOf, dataStatus, saved: false, fasActions: view.cells.fasActions, support: view.cells.support,
     });
+    const vSum = _verifySummary(verifyMetas);
+    if (vSum) out.verify = vSum;
     const cur = _snapshot(today);
     const i = cur ? cur.rows.findIndex((r) => r && r.key === key) : -1;
     if (i >= 0 && cur.rows[i].unitsHash !== freshRow.unitsHash) {

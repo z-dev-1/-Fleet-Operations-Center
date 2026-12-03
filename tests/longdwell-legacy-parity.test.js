@@ -14,6 +14,8 @@
 // refresh the fullContext setting, backfill a prompt-only copy of the row from
 // the relay cache and build the prompt via buildAIFillPromptWithMeta (budgeted,
 // newest-first source + trim toast); only those two hashes were re-pinned.
+// 2026-12 (feat/quick-verify): longdwell-csv.js _aiFillRow passes verify: 'longdwell-fill' to ai.ask and refuses a held
+// (unverified) answer; only that one hash was re-pinned.
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import { fileURLToPath } from 'url';

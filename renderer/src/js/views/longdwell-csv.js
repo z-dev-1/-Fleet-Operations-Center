@@ -551,8 +551,10 @@ async function _aiFillRow(rowKey, btn, onStatus,
     const { prompt, meta } = buildAIFillPromptWithMeta(pr, dd);
     console.info('[ld-ai] ' + assetId + ' source ' + meta.length + '/' + meta.budget + 'ch trimmed=' + meta.totalTrimmed);
     if (meta.totalTrimmed > 0 && !onStatus) toast.show('warn', assetId + ': older history trimmed to fit the AI budget (' + meta.totalTrimmed + ' older lines left out)', 4000);
-    const result = await aiBridge.ask(prompt, { priority: onStatus ? 'low' : 'normal' }); // batch fill-all = low (AI gateway)
+    const result = await aiBridge.ask(prompt, { priority: onStatus ? 'low' : 'normal', verify: 'longdwell-fill' }); // batch fill-all = low (AI gateway); verify: Quick double-check (ignored when off)
     if (!result || result.ok === false) throw new Error((result && result.error) || 'AI call failed');
+    // Quick verify, fail-closed: an answer that could not be verified is never written; the row stays blank for manual review.
+    if (result.verify && result.verify.hold === true) throw new Error('needs review (the AI answer could not be verified)');
     const textOut = result.text || '';
     // Tolerant first (Aki wraps JSON in prose / ```json fences); the original
     // strict parse stays as the fallback so its error messages are unchanged.

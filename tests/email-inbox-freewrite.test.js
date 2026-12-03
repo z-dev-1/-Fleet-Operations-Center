@@ -77,7 +77,7 @@ describe('draftThreadReply clarify branch (stubbed isolated lane)', () => {
     const r = await draftMod.draftThreadReply({ conversationKey: CK, mode: 'reply', guidance: 'confirm pickup', clarify: true }, { _ask: ask });
     expect(r).toEqual({ ok: true, needsAnswers: true, questions: ['What day?', 'Which unit?', 'Who approves?'], mode: 'reply' });
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(ask.mock.calls[0][1]).toEqual({ trigger: 'manual', timeoutMs: 45000 });
+    expect(ask.mock.calls[0][1]).toMatchObject({ trigger: 'manual', timeoutMs: 45000 }); // + verify/verifyOut when Quick verify is on
     expect(ask.mock.calls[0][0]).toContain('{"done":false,"questions":["q1","q2"]}');
     expect(ask.mock.calls[0][0]).toContain('status=open, addressed to=me, owner=me');       // same grounded context
     expect(w.open('reply')[0].draft).toBeUndefined();

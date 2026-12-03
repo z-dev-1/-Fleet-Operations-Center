@@ -2174,7 +2174,7 @@ async function _runAIAssist() {
     let result;
     try {
       result = await Promise.race([
-        window.ai.ask(safePrompt, { priority: 'high' }),
+        window.ai.ask(safePrompt, { priority: 'high', verify: 'ui-draft' }),
         _cancelled,
         new Promise((_, rej) => setTimeout(() => rej(new Error('AI Fill timed out after ' + Math.round(AI_FILL_SAFETY_MS / 60000) + ' min — the AI service may be unavailable')), AI_FILL_SAFETY_MS)),
       ]);

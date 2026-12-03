@@ -531,13 +531,25 @@ function buildBriefingPrompt(facts, cfg, ownerTag, dateStr) {
 // ── AI call (relay.ask + 2×30s retry; AI-written is required) ─────────────────
 async function _askAI(prompt, log) {
   const relay = require('../orcha/relay');
-  const ATTEMPTS = 2;
-  const ATTEMPT_MS = 30000;
+  // Quick verify: when verify is wanted and Quick can answer, ONE attempt with the extended timer (30 s + 45 s) and a
+  // verifier budget 2 s shorter than that same timer. Otherwise exactly today's 2 x 30 s.
+  const vt = require('../orcha/verify').closedCallerTimer(relay, 30000, 'carrier_briefing');
+  const ATTEMPTS = vt.verified ? 1 : 2;
+  const ATTEMPT_MS = vt.timeoutMs;
   for (let attempt = 1; attempt <= ATTEMPTS; attempt++) {
     try {
-      const raw = await relay.askWithTimeout(prompt, {
+      const verifyOut = {};
+      const raw = await relay.askWithTimeout(prompt, Object.assign({
         source: 'carrier_briefing', timeoutMs: ATTEMPT_MS, timeoutMessage: 'ai-timeout',
-      });
+      }, vt.verified ? { verify: { kind: 'carrier-briefing', budgetMs: vt.budgetMs }, verifyOut } : {}));
+      if (verifyOut.verify && verifyOut.verify.hold === true) {
+        // Fail-closed: unverified text is never used. Treated like an empty reply (the existing seasonal-tip path);
+        // no throw, so a hold does not count toward the scheduler's maxFailures.
+        const msg = '[CarrierBriefing] AI text held (unverified), verify entry ' + verifyOut.verify.id + ', reason ' + verifyOut.verify.reason;
+        try { logger.warn(msg); } catch (_) { /* ignore */ }
+        log(msg);
+        return '';
+      }
       const text = (typeof raw === 'string') ? raw.trim() : (raw && raw.text ? String(raw.text).trim() : '');
       if (text) { log('[CarrierBriefing] AI message generated (attempt ' + attempt + ')'); return text; }
       log('[CarrierBriefing] AI returned empty (attempt ' + attempt + '/' + ATTEMPTS + ')');
@@ -895,5 +907,5 @@ module.exports = {
   runDailyBriefing,
   startScheduler,
   stopScheduler,
-  __test__: { legacyArmed: () => !!_timer, owned: () => _owned },
+  __test__: { legacyArmed: () => !!_timer, owned: () => _owned, askAI: _askAI },
 };

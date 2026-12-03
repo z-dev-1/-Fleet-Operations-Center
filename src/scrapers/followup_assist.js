@@ -327,9 +327,20 @@ function _questionOf(item, row, d, store, dtnaCase, now) {
 // ── the run ────────────────────────────────────────────────────────────────
 let _busy = false;
 
-async function _reason(d, prompt, label) {
+// Quick verify (src/orcha/verify.js). Extra options for the AI call, `{}` when verify is off so the call is unchanged:
+// the suggest call is tagged (fail-closed: a held suggestion is withheld, the deterministic DM still goes out);
+// judge and commitment are enum/validator bounded and are never verified.
+function _verifyExtra(d, kind, ref) {
+  try {
+    // The mode is read from the flag loader (not the relay), so this file keeps no relay dependency.
+    const mode = _dep(d, 'verifyMode', () => () => require('../config/perf-flags').loadAiVerify().mode)();
+    if (mode === 'off') return {};
+    return kind === 'suggest' ? { verify: { kind: 'followup-suggest', ref } } : { verify: false };
+  } catch (_) { return {}; }
+}
+async function _reason(d, prompt, label, extra) {
   const fn = _dep(d, 'reason', () => require('../orcha/reason').reason);
-  return fn(Object.assign({ prompt, label }, AI_OPTS));
+  return fn(Object.assign({ prompt, label }, AI_OPTS, extra || {}));
 }
 
 async function _judgeStep(ap, cfg, d, now, out) {
@@ -343,7 +354,7 @@ async function _judgeStep(ap, cfg, d, now, out) {
     const res = _chk(ap.reserveFollowUpAi());
     if (!res.ok) { _logger(d).info('[followup-assist] AI reservation refused: ' + res.code); out.aiRefused = res.code; return; }
     let r;
-    try { r = await _reason(d, prompt, 'autopilot-followup-judge'); } catch (_) { r = { ok: false, error: 'threw' }; }
+    try { r = await _reason(d, prompt, 'autopilot-followup-judge', _verifyExtra(d, 'judge')); } catch (_) { r = { ok: false, error: 'threw' }; }
     if (!r || (!r.ok && r.error !== 'unparseable')) {
       _logger(d).info('[followup-assist] judge unavailable');
       _chk(ap.recordJudgeFailure(item.followup_id));
@@ -369,7 +380,7 @@ async function _commitmentStep(ap, cfg, d, now, out) {
     _chk(ap.recordAiCommitment(row.msg_key, null));   // ai_tried before the call: one AI look per message
     const text = _clean(msg.text, COMMIT_CLIP, d);
     let r;
-    try { r = await _reason(d, _commitmentPrompt({ text, at: msg.at }), 'autopilot-followup-commitment'); } catch (_) { r = null; }
+    try { r = await _reason(d, _commitmentPrompt({ text, at: msg.at }), 'autopilot-followup-commitment', _verifyExtra(d, 'commitment')); } catch (_) { r = null; }
     out.commitmentsTried++;
     if (!r || !r.ok) { _logger(d).info('[followup-assist] commitment AI unavailable'); continue; }
     const acc = FC.validateAiCommitment(r.data, { at: msg.at, side: msg.side, source: msg.source, text, msgKey: row.msg_key }, cfg);
@@ -418,7 +429,8 @@ async function _dmStep(ap, cfg, d, now, ch, out) {
       const res = _chk(ap.reserveFollowUpAi());
       if (res.ok) {
         try {
-          const r = await _reason(d, _suggestPrompt(spec), 'autopilot-followup-suggest');
+          const r = await _reason(d, _suggestPrompt(spec), 'autopilot-followup-suggest', _verifyExtra(d, 'suggest', item.followup_id));
+          if (r && r.error === 'verify-hold') log.info('[followup-assist] suggestion withheld (unverified)');
           const a = r && r.ok && _isObj(r.data) && typeof r.data.answer === 'string' ? r.data.answer : '';
           const clean = _clean(a.replace(URL_RE, '').replace(MONEY_RE, ''), SUGGEST_CLIP, d);
           if (clean) spec.suggestion = clean;

@@ -16,6 +16,7 @@ const logger = require('../utils/logger')('deep-scan');
 const store  = require('../store');
 const crypto = require('crypto');
 const repairHistory = require('./repair-history');
+const { verifyOptsFor } = require('./verify');
 const TT = require('./timeline-text');
 
 const UNIT_TIMEOUT_MS = 180000;
@@ -191,9 +192,13 @@ async function _runOrchaDeepScanBody(mergedRows, opts, jobRef) {
         const source = opts.aiSource || (opts.force ? 'deep_scan_unit' : 'deep_scan');
         // {timeoutMs} (timeline self-review only): bounded call via relay.runWithTimeout; the
         // draft call passes no options and is unchanged.
+        // Quick verify (fail-closed: these results become stored facts). verifyOptsFor is {} when verify is off.
+        const verifyOut = {};
+        const vo = verifyOptsFor(relay, 'deep-scan', verifyOut);
         const text = (o && o.timeoutMs > 0 && typeof relay.runWithTimeout === 'function')
-          ? await relay.runWithTimeout((sig) => relay.ask(prompt, { signal: sig, source }), { timeoutMs: o.timeoutMs, timeoutResult: null, source })
-          : await relay.ask(prompt, { source });
+          ? await relay.runWithTimeout((sig) => relay.ask(prompt, { signal: sig, source, ...vo }), { timeoutMs: o.timeoutMs, timeoutResult: null, source })
+          : await relay.ask(prompt, { source, ...vo });
+        if (verifyOut.verify && verifyOut.verify.hold === true) return { ok: false, error: 'verify-hold' };
         return text ? { ok: true, text } : { ok: false, error: 'empty response' };
       } catch (e) {
         return { ok: false, error: e.message };

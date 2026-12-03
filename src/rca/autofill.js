@@ -15,6 +15,7 @@
  */
 
 const logger = require('../utils/logger')('rca');
+const { verifyOptsFor } = require('../orcha/verify');
 const client = require('./client');
 const { normalizeResponse } = require('./template');
 const { extractJsonObject } = require('../utils/ai-json');
@@ -262,7 +263,10 @@ async function _aiFill(template, facts, commentsText, ev, opts = {}) {
     }) + '\n\n' +
     'WORK ORDER THREAD (oldest first; a marked gap means older comments were trimmed):\n' + thread + '\n';
   try {
-    const txt = await relay.askWithTimeout(prompt, { source: 'rca_autofill', timeoutMs: AI_TIMEOUT_MS, timeoutResult: '' });
+    // Quick verify (fail-closed: fills form values). Unresolved = the existing 'AI timed out' shape, nothing filled.
+    const verifyOut = {};
+    const txt = await relay.askWithTimeout(prompt, { source: 'rca_autofill', timeoutMs: AI_TIMEOUT_MS, timeoutResult: '', ...verifyOptsFor(relay, 'rca-autofill', verifyOut) });
+    if (verifyOut.verify && verifyOut.verify.hold === true) return { values: {}, error: 'AI unverified' };
     const parsed = _parseJson(txt);
     if (!parsed) return { values: {}, error: txt ? 'AI reply was not JSON' : 'AI timed out' };
     return threadTrimmed > 0 ? { values: parsed, threadTrimmed } : { values: parsed };

@@ -67,8 +67,9 @@ function ask(prompt, o) {
   return out;
 }
 
-beforeEach(() => { setup(); });
+beforeEach(() => { setup(); T.setVerifyFlags({ mode: 'off' }); });
 afterEach(() => {
+  T.setVerifyFlags(null);
   T.setAkiFlags(null);
   T.setAkiLaneDeps(null);
   T.setQuickFlags(null);

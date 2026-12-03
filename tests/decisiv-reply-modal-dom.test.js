@@ -227,7 +227,7 @@ describe('AI auto-draft on open', () => {
     const { draft } = await open(aiDeps(ask));
     await draft;
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(ask.mock.calls[0][1]).toEqual({ priority: 'high' });
+    expect(ask.mock.calls[0][1]).toEqual({ priority: 'high', verify: 'ui-draft' }); // verify tag is inert unless Quick verify is on
     expect(ask.mock.calls[0][0]).toContain('UPDATE REQUEST');
     expect(ask.mock.calls[0][0]).toContain('U100');
   });
@@ -349,7 +349,7 @@ describe('follow-up mode (Autopilot Vendor follow-up item)', () => {
     const { draft } = await openFu(ITEM, ask);
     expect(await draft).toBe(true);
     expect(ask).toHaveBeenCalledTimes(1);
-    expect(ask.mock.calls[0][1]).toEqual({ priority: 'high' });
+    expect(ask.mock.calls[0][1]).toEqual({ priority: 'high', verify: 'ui-draft' }); // verify tag is inert unless Quick verify is on
     const prompt = ask.mock.calls[0][0];
     expect(prompt).toContain('- CURRENT_STATUS: CURRENT REPAIR STATUS');
     expect(prompt).toContain('- ETR: ETR');

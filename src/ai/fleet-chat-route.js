@@ -6,10 +6,14 @@
 // as the fallback. Returns { ok, text, path } where path is 'relay', 'chat' or
 // 'fallback'.
 
+const { verifyOptsFor } = require('../orcha/verify');
 async function fleetChatAsk(prompt, { relay, sendOrchaChat, askOrcha, logger }) {
   if (relay.quickRoutable()) {        // Quick mode && Quick enabled && template stored
-    const result = await askOrcha(prompt, { source: 'fleet_chat', retries: 1 });
-    return typeof result === 'string' ? { ok: true, text: result, path: 'relay' } : { ...result, path: 'relay' };
+    // Quick verify: the helper returns {} when verify is off or the relay has no verifyOpts, so the options stay as before.
+    const verifyOut = {};
+    const result = await askOrcha(prompt, { source: 'fleet_chat', retries: 1, ...verifyOptsFor(relay, 'fleet-chat', verifyOut) });
+    const meta = verifyOut.verify ? { verify: verifyOut.verify } : {};
+    return typeof result === 'string' ? { ok: true, text: result, path: 'relay', ...meta } : { ...result, path: 'relay', ...meta };
   }
   try {
     const text = await sendOrchaChat(prompt);

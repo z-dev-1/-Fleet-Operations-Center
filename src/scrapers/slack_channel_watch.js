@@ -29,6 +29,7 @@
 
 const store = require('../store');
 const logger = require('../utils/logger').createLogger('slack_channel_watch');
+const { verifyOptsFor } = require('../orcha/verify');
 const { PERSONA_SYSTEM_PROMPT } = require('../orcha/slack-partner-persona');
 const { trace } = require('./slack_decision_trace');
 let _fasShadow; try { _fasShadow = require('../orcha/fas/shadow'); } catch (_) { _fasShadow = { runShadow: () => {} }; }
@@ -386,7 +387,10 @@ async function _classifyAndDraft(messageText, askOrcha, allowedOperators, allowR
     // relay.ask returns a raw string, so normalize into the { text } shape the
     // JSON-parsing below expects. 90s matches the transport's own ceiling.
     const relay = require('../orcha/relay');
-    const _raw = await relay.askWithTimeout(prompt, { source: 'slack_channel_draft', timeoutMs: 90000, timeoutMessage: 'AI timeout after 90s' });
+    // Quick verify: this call can feed a direct post, so fail-closed; unresolved takes the AI-failed branch below.
+    const _vOut = {};
+    const _raw = await relay.askWithTimeout(prompt, { source: 'slack_channel_draft', timeoutMs: 90000, timeoutMessage: 'AI timeout after 90s', ...verifyOptsFor(relay, 'slack-draft', _vOut, { failClosed: true }) });
+    if (_vOut.verify && _vOut.verify.hold === true) throw new Error('AI unverified (verify-hold)');
     aiResult = { ok: true, text: _raw };
   } catch (e) {
     logger.warn('[SlackWatch] AI call threw:', e.message);

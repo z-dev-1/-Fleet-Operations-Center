@@ -171,6 +171,8 @@ async function run(x) {
           v: AI_V, fp: c.inp.fp, method: situation ? 'ai' : 'fallback', text: situation, basis: c.inp.sentences,
           at: now, lastCallAt: now, retryAt: data ? null : now + FALLBACK_RETRY_MS,
           noteSrc: Object.fromEntries(c.inp.notes.map((n) => [n.eventId, n.text])),
+          // Quick verify metadata for the badge (only present when the answer was verified).
+          ...(situation && r && r.verify ? { verify: { id: r.verify.id, badge: r.verify.badge, verdict: r.verify.verdict } } : {}),
         }, now);
         if (situation && c.sit.text !== situation) changed = true;
         if (changed) S.bumpRev(c.unitId, now);
@@ -185,7 +187,7 @@ async function run(x) {
 /** situationFor(status, situationState) -> the situation to display: AI text only while its basis is current. */
 function situationFor(status, sit) {
   const det = status && status.situation ? status.situation : null;
-  if (det && _isObj(sit) && sit.method === 'ai' && sit.text && sit.basis === _one(det.text)) return { method: 'ai', text: sit.text };
+  if (det && _isObj(sit) && sit.method === 'ai' && sit.text && sit.basis === _one(det.text)) return sit.verify ? { method: 'ai', text: sit.text, verify: sit.verify } : { method: 'ai', text: sit.text };
   return det;
 }
 

@@ -70,7 +70,12 @@ Respond ONLY with valid JSON (no markdown, no explanation):
 
   // relayOpts (optional): forwarded to relay.ask, e.g. { isolated: true, source }
   // for Just Me context turns. Absent = the original single-argument call.
-  const result = relayOpts ? await relay.ask(prompt, relayOpts) : await relay.ask(prompt);
+  // Quick verify never applies to this structured parse: in non-off modes it is excluded explicitly.
+  // In off mode (or with a relay that has no verifyMode) the two original call forms are kept exactly.
+  const _skipVerify = typeof relay.verifyMode === 'function' && relay.verifyMode() !== 'off';
+  const result = _skipVerify
+    ? await relay.ask(prompt, Object.assign({}, relayOpts || {}, { verify: false }))
+    : (relayOpts ? await relay.ask(prompt, relayOpts) : await relay.ask(prompt));
   if (!result) throw new Error('AI returned empty');
 
   const jsonMatch = result.match(/\{[\s\S]*\}/);

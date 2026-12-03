@@ -1371,7 +1371,7 @@ export async function openDecisivReplyModal(unit, ref, deps, opts) {
     if (d.ai && typeof d.ai.ask === 'function') {
       try {
         const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('decisiv draft timeout')), DECISIV_DRAFT_TIMEOUT_MS); });
-        const res = await Promise.race([d.ai.ask(buildFollowUpSlotPrompt(fu, facts), { priority: 'high' }), timeout]);
+        const res = await Promise.race([d.ai.ask(buildFollowUpSlotPrompt(fu, facts), { priority: 'high', verify: 'ui-draft' }), timeout]);
         const slots = parseFollowUpSlots(res, keys, fu.template);
         if (slots) text = render(slots);
       } catch (_) { text = ''; }
@@ -1398,7 +1398,7 @@ export async function openDecisivReplyModal(unit, ref, deps, opts) {
         const facts = decisivDraftFacts(u);
         const cands = decisivNeedCandidates(facts);
         const timeout = new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('decisiv draft timeout')), DECISIV_DRAFT_TIMEOUT_MS); });
-        const res = await Promise.race([d.ai.ask(buildDecisivDraftPrompt(facts, u, cands), { priority: 'high' }), timeout]);
+        const res = await Promise.race([d.ai.ask(buildDecisivDraftPrompt(facts, u, cands), { priority: 'high', verify: 'ui-draft' }), timeout]);
         const slots = parseDecisivDraftSlots(res, cands);
         if (slots) text = renderDecisivUpdateRequest(facts, slots, { contacts });
       } catch (_) { text = ''; }

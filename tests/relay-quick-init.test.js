@@ -41,8 +41,10 @@ const prevRelay = require.cache[relayPath];
 injectFake('../src/orcha/quick-lane', { createQuickLane });
 delete require.cache[relayPath];
 const relay = require('../src/orcha/relay');
+relay.__test__.setVerifyFlags({ mode: 'off' });
 
 afterAll(() => {
+  relay.__test__.setVerifyFlags(null);
   relay.__test__.setQuickFlags(null);
   delete require.cache[quickLanePath];
   delete require.cache[relayPath];

@@ -26,6 +26,7 @@
 
 const store = require('../store');
 const logger = require('../utils/logger')('ipc:email-triage');
+const { verifyOptsFor } = require('../orcha/verify');
 const { handle, requireString } = require('./_safe');
 const { ConfigError } = require('../utils/errors');
 
@@ -97,7 +98,11 @@ async function _legacyClarify(email, guidance, answers) {
   if (answers) lines.push('The user already answered your questions: ask again only if something critical is still missing.');
   let text = '';
   try {
-    const raw = await require('../orcha/relay').askWithTimeout(lines.join('\n'), { source: 'email_actions', timeoutMs: 45000, timeoutMessage: 'ai-timeout' });
+    // Quick verify: unknown send mode = fail-closed; unresolved is treated like an unavailable AI.
+    const _relay = require('../orcha/relay');
+    const _vOut = {};
+    const raw = await _relay.askWithTimeout(lines.join('\n'), { source: 'email_actions', timeoutMs: 45000, timeoutMessage: 'ai-timeout', ...verifyOptsFor(_relay, 'email-reply', _vOut, { failClosed: true }) });
+    if (_vOut.verify && _vOut.verify.hold === true) throw new Error('verify-hold');
     text = (typeof raw === 'string') ? raw.trim() : (raw && raw.text ? String(raw.text).trim() : '');
   } catch (_) { text = ''; }
   if (!text) { logger.warn('[email-triage] free-write draft: AI unavailable'); return { empty: true }; }

@@ -223,7 +223,7 @@ async function _resolveDefaults(unit, vendorKey) {
         + 'Do not include dates, vendor names, escalation/approval status, or estimate/paperwork '
         + 'details -- only the mechanical issue and diagnostic findings.';
       const aiResult = window.ai && typeof window.ai.ask === 'function'
-        ? await window.ai.ask(prompt)
+        ? await window.ai.ask(prompt, { verify: 'ui-draft' })
         : null;
       // window.ai.ask() resolves through ipc ai:ask -> askOrcha(), which returns
       // { ok: true, text } / { ok: false, error } -- NOT a plain string. The old

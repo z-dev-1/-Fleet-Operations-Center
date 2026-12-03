@@ -18,6 +18,16 @@ const store  = require('../store');
 const logger = require('../utils/logger')('heartbeat');
 const { P }  = require('../config/paths');
 const { extractJsonObject } = require('../utils/ai-json');
+const { verifyOptsFor } = require('./verify');
+
+// Quick verify (fail-closed: these answers are written to notesStore / rcaStore). The tag is added only when verify
+// is on, so with verify off the call stays askOrcha(prompt) exactly (askOrcha(prompt) and askOrcha(prompt, {}) differ).
+function _askVerified(askOrcha, prompt, kind, verifyOut) {
+  let relay = null;
+  try { relay = require('./relay'); } catch (_) { relay = null; }
+  const vo = verifyOptsFor(relay, kind, verifyOut);
+  return Object.keys(vo).length ? askOrcha(prompt, vo) : askOrcha(prompt);
+}
 
 // ─── CONFIGURATION ──────────────────────────────────────────────────────────
 const STALE_DAYS_FOLLOWUP      = 3;    // days with no note update → generate follow-up
@@ -271,7 +281,9 @@ async function _generateFollowUpNotes(staleUnits) {
         'Use today date. Be specific (missing ETA, parts status, diagnosis, etc).\n' +
         'ONLY the single timeline line. No explanation.';
 
-      const result = await askOrcha(prompt);
+      const _vOut = {};
+      const result = await _askVerified(askOrcha, prompt, 'heartbeat-auto', _vOut);
+      if (_vOut.verify && _vOut.verify.hold === true) { results.push({ unitId, success: false, reason: 'verify-hold' }); continue; }
       const text = (result && result.text) ? result.text.trim() : (typeof result === 'string' ? result.trim() : '');
 
       if (text && /^\d{2}\/\d{2}/.test(text)) {
@@ -386,7 +398,9 @@ async function _autoInferRCA(candidates) {
         '{"primaryComponent":"...","technicianFailureCode":"...","primaryCauseCode":"...","workAccomplishedCode":"...","maintenanceCode":"PM|UM|MOD","controllable":"Y|N"}\n' +
         'Use standard VMRS codes. "UNKNOWN" if unsure.';
 
-      const result = await askOrcha(prompt);
+      const _vOut = {};
+      const result = await _askVerified(askOrcha, prompt, 'heartbeat-auto', _vOut);
+      if (_vOut.verify && _vOut.verify.hold === true) { results.push({ unitId, inferred: false, reason: 'verify-hold' }); continue; }
       const text = (result && result.text) ? result.text.trim() : (typeof result === 'string' ? result.trim() : '');
 
       let parsed = extractJsonObject(text);

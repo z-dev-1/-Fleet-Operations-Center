@@ -14,6 +14,7 @@
  * - This module never requires a Slack / email send module.
  */
 const logger = require('../utils/logger').createLogger('internal-qa');
+const { verifyOptsFor } = require('./verify');
 
 const QUERY_ONLY_PREAMBLE = 'Search and ANSWER ONLY. Do NOT send any Slack message or email, do NOT take any action or trigger any workflow - only read and report what you find. The app handles all sending.';
 const INTERNAL_QA_SOURCE = 'internal_qa';
@@ -35,6 +36,7 @@ async function askInternalQuick(question, opts = {}, deps = {}) {
   if (!q) return { ok: false, error: 'empty question' };
   const relay = deps.relay || require('./relay');
   logger.info('[internal-qa] question -> Quick: ' + (opts.redactLog ? '(' + q.length + ' chars)' : q.slice(0, 120)));
+  const verifyOut = {};
   try {
     const text = await relay.ask(buildInternalQaPrompt(q), {
       source: opts.source || 'internal_qa',
@@ -42,10 +44,11 @@ async function askInternalQuick(question, opts = {}, deps = {}) {
       requestId: opts.requestId ? opts.requestId + ':iq' : undefined,
       signal: opts.signal,
       ...(opts.isolated ? { isolated: true } : {}),
+      ...verifyOptsFor(relay, 'internal-qa', verifyOut),
     });
     if (typeof text === 'string' && text.trim()) {
       logger.info('[internal-qa] answer received (' + text.trim().length + ' chars)');
-      return { ok: true, answer: text.trim() };
+      return verifyOut.verify ? { ok: true, answer: text.trim(), verify: verifyOut.verify } : { ok: true, answer: text.trim() };
     }
     logger.warn('[internal-qa] empty answer');
     return { ok: false, error: 'empty answer' };

@@ -42,6 +42,7 @@
  */
 
 const logger = require('../../utils/logger')('volvo-api');
+const { verifyOptsFor } = require('../../orcha/verify');
 
 const ORIGIN       = 'https://volvopg.asist.decisiv.net';
 const DEALER_CODE  = 'VASCC1';
@@ -497,10 +498,15 @@ async function _imagesToPdf(images) {
 
 async function _askAi(prompt) {
   const relay = require('../../orcha/relay');
-  return relay.askWithTimeout(prompt, {
+  // Quick verify (fail-closed: the answer drives an ASIST write). Unresolved = the same abort path as an AI timeout.
+  const verifyOut = {};
+  const text = await relay.askWithTimeout(prompt, {
     priority: 'high', requestId: 'volvo-ck82-' + Date.now(), source: 'volvo_ck82',
     timeoutMs: AI_TIMEOUT_MS, timeoutMessage: 'AI timeout',
+    ...verifyOptsFor(relay, 'vendor-write', verifyOut),
   });
+  if (verifyOut.verify && verifyOut.verify.hold === true) throw new Error('AI unverified (verify-hold)');
+  return text;
 }
 
 async function _resolveVehicle(decisiv, cache, unitNumber, { skipCache } = {}) {

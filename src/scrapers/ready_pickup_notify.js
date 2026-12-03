@@ -31,6 +31,13 @@ const LEDGER_KEY = 'readyPickupNotices';
 const LEDGER_CAP = 2000;
 const AI_ATTEMPTS = 2;
 const AI_ATTEMPT_MS = 30000;
+// Quick verify: when verify is wanted and Quick can answer, ONE attempt with the extended timer
+// (30 s + OUTBOUND_VERIFY_EXTRA_MS = 75 s) and a verifier budget 2 s shorter than that same timer.
+// Otherwise exactly today's attempts and timer. A held (unverified) result sends the deterministic fallback, as an AI failure does.
+function _verifyPlan(source) {
+  try { return require('../orcha/verify').closedCallerTimer(require('../orcha/relay'), AI_ATTEMPT_MS, source); }
+  catch (_) { return { timeoutMs: AI_ATTEMPT_MS, budgetMs: null, verified: false }; }
+}
 // Per-unit cooldown. The upstream status can FLAP (ready_for_pickup -> down ->
 // ready_for_pickup) across adjacent sync cycles (observed ~80 min apart), which
 // the pure statusChangedAt dedup treats as a brand-new ready event every time
@@ -175,16 +182,20 @@ function _fallbackMessage(unit, ctx, ownerTag) {
 async function _writeMessage(askOrcha, unit, ctx, ownerTag, doLog) {
   const prompt = buildReadyPrompt(unit, ctx, ownerTag);
   let message = '';
-  for (let attempt = 1; attempt <= AI_ATTEMPTS && !message; attempt++) {
+  const vp = _verifyPlan('ready_pickup_notice');
+  const attempts = vp.verified ? 1 : AI_ATTEMPTS;
+  for (let attempt = 1; attempt <= attempts && !message; attempt++) {
     try {
+      const verifyOut = {};
       const ai = await require('../orcha/relay').runWithTimeout(
-        (sig) => askOrcha(prompt, { signal: sig, source: 'ready_pickup_notice' }),
-        { timeoutMs: AI_ATTEMPT_MS, timeoutMessage: 'ai-timeout', source: 'ready_pickup_notice' });
+        (sig) => askOrcha(prompt, Object.assign({ signal: sig, source: 'ready_pickup_notice' }, vp.verified ? { verify: { kind: 'slack-auto', budgetMs: vp.budgetMs }, verifyOut } : {})),
+        { timeoutMs: vp.timeoutMs, timeoutMessage: 'ai-timeout', source: 'ready_pickup_notice' });
+      if (verifyOut.verify && verifyOut.verify.hold === true) { doLog('[ReadyPickup] AI text held (unverified, entry ' + verifyOut.verify.id + ')'); break; }
       message = (ai && ai.text) ? String(ai.text).trim() : (typeof ai === 'string' ? ai.trim() : '');
     } catch (e) {
       doLog('[ReadyPickup] AI attempt ' + attempt + '/' + AI_ATTEMPTS + ' failed (' + e.message + ')');
     }
-    if (!message && attempt < AI_ATTEMPTS) await new Promise((r) => setTimeout(r, 1500));
+    if (!message && attempt < attempts) await new Promise((r) => setTimeout(r, 1500));
   }
   if (!message) {
     doLog('[ReadyPickup] all AI attempts failed — using deterministic fallback');
@@ -515,16 +526,20 @@ function buildReplyPrompt(entry, carrierReplyText, ownerTag) {
 async function _writeReply(askOrcha, entry, carrierReplyText, ownerTag, doLog) {
   const prompt = buildReplyPrompt(entry, carrierReplyText, ownerTag);
   let reply = '';
-  for (let attempt = 1; attempt <= AI_ATTEMPTS && !reply; attempt++) {
+  const vp = _verifyPlan('ready_pickup_reply');
+  const attempts = vp.verified ? 1 : AI_ATTEMPTS;
+  for (let attempt = 1; attempt <= attempts && !reply; attempt++) {
     try {
+      const verifyOut = {};
       const ai = await require('../orcha/relay').runWithTimeout(
-        (sig) => askOrcha(prompt, { signal: sig, source: 'ready_pickup_reply' }),
-        { timeoutMs: AI_ATTEMPT_MS, timeoutMessage: 'ai-timeout', source: 'ready_pickup_reply' });
+        (sig) => askOrcha(prompt, Object.assign({ signal: sig, source: 'ready_pickup_reply' }, vp.verified ? { verify: { kind: 'slack-auto', budgetMs: vp.budgetMs }, verifyOut } : {})),
+        { timeoutMs: vp.timeoutMs, timeoutMessage: 'ai-timeout', source: 'ready_pickup_reply' });
+      if (verifyOut.verify && verifyOut.verify.hold === true) { doLog('[ReadyPickup] reply AI text held (unverified, entry ' + verifyOut.verify.id + ')'); break; }
       reply = (ai && ai.text) ? String(ai.text).trim() : (typeof ai === 'string' ? ai.trim() : '');
     } catch (e) {
       doLog('[ReadyPickup] reply AI attempt ' + attempt + '/' + AI_ATTEMPTS + ' failed (' + e.message + ')');
     }
-    if (!reply && attempt < AI_ATTEMPTS) await new Promise((r) => setTimeout(r, 1500));
+    if (!reply && attempt < attempts) await new Promise((r) => setTimeout(r, 1500));
   }
   if (!reply) reply = 'Thanks for the update — got it. Please confirm whether you will pick the unit up or would like it towed back to your yard, and we will take it from there.';
   return reply;

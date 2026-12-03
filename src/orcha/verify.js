@@ -30,7 +30,7 @@ const VERIFY_EXTRA_MS = 60000;          // reason() only
 const OUTBOUND_VERIFY_EXTRA_MS = 45000; // carrier briefing, ready-pickup (30000 + 45000 = 75000)
 const HANDLER_VERIFY_BUDGET_MS = 85000; // PM alert handler, shared by its two sequential AI calls
 const BUDGET_MARGIN_MS = 2000;
-const SOURCE_TABLE_ENABLED = false; // slice 3 ships false; the call-site slice flips it to true
+const SOURCE_TABLE_ENABLED = true;
 const USER_FACING_SOURCES = Object.freeze(['fleet_chat', 'internal_qa', 'ui_ai_ask']);
 
 // kind -> { outbound, carrier, failClosed, important }
@@ -160,6 +160,12 @@ function bumpCounter(counter, badge, now) {
     : { day, checked: 0, corrected: 0, unverified: 0 };
   if (badge === 'checked' || badge === 'corrected' || badge === 'unverified') base[badge] += 1;
   return base;
+}
+
+// ai:ask trust boundary: the renderer may only pick an allowlisted kind, as a plain string.
+function rendererVerifyKind(askOpts) {
+  const v = askOpts && typeof askOpts === 'object' ? askOpts.verify : null;
+  return (typeof v === 'string' && RENDERER_VERIFY_KINDS.includes(v)) ? v : null;
 }
 
 function holdFromReason(r) { return !!(r && typeof r === 'object' && r.error === 'verify-hold'); }
@@ -670,6 +676,23 @@ function closedCallerTimer(relay, baseMs, source) {
   return { timeoutMs: baseMs, budgetMs: null, verified: false };
 }
 
+// PM alert: one handler makes two sequential AI calls (thread reply, then carrier fan-out) under a 90 s poll deadline.
+// They share ONE verify budget (HANDLER_VERIFY_BUDGET_MS). Each call is a single attempt with timer = min(capMs, what is
+// left) and budgetMs = timer - 2 s, but only when at least 40 s are left; below that the call is not verified (explicit
+// verify:false, today's 30 s timer and 2 attempts). With verify off nothing changes (explicitOff stays false).
+const PM_MIN_VERIFY_MS = 40000;
+function pmAlertPlan(relay, source, elapsedMs, capMs) {
+  const plain = { verified: false, timeoutMs: 30000, budgetMs: null, attempts: 2, explicitOff: false };
+  try {
+    if (!relay || typeof relay.verifyMode !== 'function' || relay.verifyMode() === 'off') return plain;
+    const remaining = HANDLER_VERIFY_BUDGET_MS - Math.max(0, elapsedMs | 0);
+    const t = Math.min(typeof capMs === 'number' && capMs > 0 ? capMs : remaining, remaining);
+    if (t >= PM_MIN_VERIFY_MS && typeof relay.quickWinnable === 'function' && relay.quickWinnable({ source })) {
+      return { verified: true, timeoutMs: t, budgetMs: t - BUDGET_MARGIN_MS, attempts: 1, explicitOff: false };
+    }
+    return { verified: false, timeoutMs: 30000, budgetMs: null, attempts: 2, explicitOff: true };
+  } catch (_) { return plain; }
+}
 // ── orchestrator ─────────────────────────────────────────────────────────────
 function _policyOf(target) { return target.failClosed ? 'closed' : (target.outbound ? 'user' : 'open'); }
 function _prioRank(p) { return p === 'critical' ? 3 : p === 'high' ? 2 : p === 'low' ? 0 : 1; }
@@ -995,7 +1018,7 @@ module.exports = {
   MAX_CRITIQUE_CHARS, QUEUE_CAP_PER_SOURCE, MAX_RUNNING, VERIFY_EXTRA_MS, OUTBOUND_VERIFY_EXTRA_MS, HANDLER_VERIFY_BUDGET_MS,
   BUDGET_MARGIN_MS, SOURCE_TABLE_ENABLED, USER_FACING_SOURCES, RENDERER_VERIFY_KINDS,
   KINDS, SOURCE_KINDS, SKIP_SOURCES, SKIP_SOURCE_PREFIXES,
-  verifyOptsFor, closedCallerTimer, holdFromReason,
+  verifyOptsFor, rendererVerifyKind, closedCallerTimer, pmAlertPlan, PM_MIN_VERIFY_MS, holdFromReason,
   normalizeVerifyOpts, detectFormat, resolveValidator, editableKeysValidator, jsonShapeValidator, textShapeValidator,
   plannerTurnSkip, resolveVerifyTarget, buildCritiquePrompt, parseVerdict, runDeterministicChecks,
   decideNextPass, finalizeOutcome, scrub, clip, pushEntry, bumpCounter, createVerifier,

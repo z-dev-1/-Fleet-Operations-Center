@@ -516,7 +516,8 @@ function _wireNotePolish() {
       const result = await window.ai.ask(
         'Polish this email note to be clear, professional, and concise. ' +
         'Keep the same meaning and facts. Return ONLY the polished text — no quotes, no explanation, no preamble.\n\n' +
-        original
+        original,
+        { verify: 'ui-draft' }
       );
       const polished = (typeof result === 'string' ? result : result && result.text || '').trim();
       if (polished) {
