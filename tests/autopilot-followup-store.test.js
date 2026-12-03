@@ -418,6 +418,17 @@ describe('prune additions', () => {
   });
 });
 
+describe('prune: HVE first-seen clocks', () => {
+  it('deletes fu_hve:* keys whose stored time is older than pruneDays and keeps recent ones', () => {
+    const NOW = T + 40 * DAY;
+    cs.metaSet('fu_hve:aaaaaaaaaaaaaaaaaaaaaaaa', T + '|840000');
+    cs.metaSet('fu_hve:bbbbbbbbbbbbbbbbbbbbbbbb', (NOW - DAY) + '|na');
+    const r = cs.prune({ now: NOW, force: true, followUpPruneDays: 30 });
+    expect(r.followUps.meta).toBeGreaterThanOrEqual(1);
+    expect(cs.metaGet('fu_hve:aaaaaaaaaaaaaaaaaaaaaaaa')).toBe(null);
+    expect(cs.metaGet('fu_hve:bbbbbbbbbbbbbbbbbbbbbbbb')).toBe((NOW - DAY) + '|na');
+  });
+});
 describe('Part C board reads: recentFollowUps and sentFollowUpCount', () => {
   it('closed rows newest first since a time (open rows excluded); sent_seen + sent_dm counted from local midnight', () => {
     const midnight = new Date(T);
