@@ -823,6 +823,37 @@ function loadAiQuick(deps = {}) {
   }
 }
 
+// ── Quick verify mode ────────────────────────────────────────────────────────
+// settings.ai.quick.verify = off | important | everything; env FLEET_AI_VERIFY
+// wins. Kept apart from resolveAiQuickFlags (its shape is pinned by tests).
+// 'off' is the kill switch and is byte-identical to behaviour without verify.
+const VERIFY_DEFAULTS = Object.freeze({ mode: 'important' });
+const VERIFY_MODE_SET = new Set(['off', 'important', 'everything']);
+function _verifyMode(v) {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return VERIFY_MODE_SET.has(s) ? s : null;
+}
+
+function resolveAiVerifyFlags(settings, env) {
+  const q = _obj(_obj(_obj(settings).ai).quick);
+  let mode = _verifyMode(q.verify) || VERIFY_DEFAULTS.mode;
+  const e = _verifyMode(env && env.FLEET_AI_VERIFY);
+  if (e) mode = e;
+  return { mode };
+}
+
+// On a store read error the kill switch fails safe: env value or 'off'. The
+// default (important) applies only when the read succeeds and nothing is saved.
+function loadAiVerify(deps = {}) {
+  const env = deps.env || process.env;
+  try {
+    const loadFn = deps.load || require('../store').load;
+    const settings = loadFn('settings', {}) || {};
+    return resolveAiVerifyFlags(settings, env);
+  } catch (_) {
+    return { mode: _verifyMode(env && env.FLEET_AI_VERIFY) || 'off' };
+  }
+}
 // ── Repair Intel history extras ──────────────────────────────────────────────
 //   settings.repairIntel.woSummaries    (=== true, default OFF)  / FLEET_REPAIR_INTEL_WO_SUMMARIES '0'|'1'
 //   settings.repairIntel.dealerBackfill (!== false, default ON)  / FLEET_REPAIR_INTEL_DEALER_BACKFILL '0'|'1'
@@ -1062,6 +1093,7 @@ module.exports = {
   resolveWriteFlags, loadWrites,
   resolveAiAkiFlags, loadAiAki, AKI_DEFAULTS,
   resolveAiQuickFlags, loadAiQuick, QUICK_DEFAULTS,
+  resolveAiVerifyFlags, loadAiVerify, VERIFY_DEFAULTS,
   resolveRepairIntelFlags, loadRepairIntel, REPAIR_INTEL_ENV,
   resolveLongDwellSpFlags, loadLongDwellSp, LONGDWELL_SP_ENV,
   resolveEmailIntelFlags, loadEmailIntel, EMAIL_INTEL_ENV, EMAIL_INTEL_API_ENV,

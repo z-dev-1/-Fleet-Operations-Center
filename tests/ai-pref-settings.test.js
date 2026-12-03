@@ -5,7 +5,7 @@ import {
   AI_PREF_MODES, AKI_MODES, modeIncludesAki, prefHint, activeAiChipsHtml,
   akiUntrustedHtml, akiSettingsHtml, applyChipStyles, readAkiForm,
   mergeAiSettings, allowUntrustedAfterPick,
-  QUICK_MODES, modeIncludesQuick, quickUntrustedHtml, quickSettingsHtml, readQuickForm, mergeQuickSettings,
+  QUICK_MODES, modeIncludesQuick, quickUntrustedHtml, quickSettingsHtml, readQuickForm, mergeQuickSettings, verifyEnvLabel, verifyCountsText, verifyLogLines,
 } from '../renderer/src/js/views/ai-pref-logic.js';
 
 const ORDER = ['auto', 'orcha', 'claude', 'balanced', 'balanced3', 'aki', 'aki-orcha', 'aki-claude',
@@ -202,7 +202,7 @@ describe('Quick checkbox + subsection (AC17)', () => {
 });
 
 describe('Quick settings persistence (AC17)', () => {
-  const QD = { enabled: true, allowUntrusted: false, concurrency: 2, timeoutSec: 120, agentId: '', privateMode: true };
+  const QD = { enabled: true, allowUntrusted: false, concurrency: 2, timeoutSec: 120, agentId: '', privateMode: true, verify: 'important' };
 
   it('readQuickForm defaults', () => {
     expect(readQuickForm({})).toEqual(QD);
@@ -213,7 +213,7 @@ describe('Quick settings persistence (AC17)', () => {
   it('readQuickForm reads valid values', () => {
     expect(readQuickForm({ ai: { quick: {
       enabled: false, allowUntrusted: true, concurrency: 1, timeoutMs: 300000, agentId: 'agent-1', privateMode: false, chatUrl: 'https://x.quicksight.aws.amazon.com/',
-    } } })).toEqual({ enabled: false, allowUntrusted: true, concurrency: 1, timeoutSec: 300, agentId: 'agent-1', privateMode: false });
+    } } })).toEqual({ enabled: false, allowUntrusted: true, concurrency: 1, timeoutSec: 300, agentId: 'agent-1', privateMode: false, verify: 'important' });
   });
 
   it('readQuickForm normalizes invalid values to defaults', () => {
@@ -226,14 +226,14 @@ describe('Quick settings persistence (AC17)', () => {
   it('mergeQuickSettings keeps chatUrl, other ai.quick keys and every other ai key', () => {
     const all = { other: 1, ai: { gateway: { dedupe: true }, dbrLookup: true, aki: { enabled: false },
       quick: { chatUrl: 'https://eu-west-1.quicksight.aws.amazon.com/sn/start/chat', extra: 'k', enabled: true } } };
-    const form = { enabled: false, allowUntrusted: true, concurrency: 1, timeoutSec: 90, agentId: 'a.b', privateMode: false };
+    const form = { enabled: false, allowUntrusted: true, concurrency: 1, timeoutSec: 90, agentId: 'a.b', privateMode: false, verify: 'everything' };
     const ai = mergeQuickSettings(mergeAiSettings(all, readAkiForm(all)), form);
     expect(ai.gateway).toEqual({ dedupe: true });
     expect(ai.dbrLookup).toBe(true);
     expect(ai.aki.enabled).toBe(false);
     expect(ai.quick).toEqual({
       chatUrl: 'https://eu-west-1.quicksight.aws.amazon.com/sn/start/chat', extra: 'k',
-      enabled: false, allowUntrusted: true, concurrency: 1, timeoutMs: 90000, agentId: 'a.b', privateMode: false,
+      enabled: false, allowUntrusted: true, concurrency: 1, timeoutMs: 90000, agentId: 'a.b', privateMode: false, verify: 'everything',
     });
     expect(all.ai.quick.enabled).toBe(true); // input not mutated
     expect(readQuickForm({ ai })).toEqual(form); // round trip
@@ -241,6 +241,61 @@ describe('Quick settings persistence (AC17)', () => {
 
   it('mergeQuickSettings sanitizes raw form values and tolerates a missing ai object', () => {
     const ai = mergeQuickSettings(undefined, { enabled: true, allowUntrusted: 1, concurrency: NaN, timeoutSec: 5, agentId: ' a b ', privateMode: undefined });
-    expect(ai.quick).toEqual({ enabled: true, allowUntrusted: false, concurrency: 2, timeoutMs: 120000, agentId: '', privateMode: true });
+    expect(ai.quick).toEqual({ enabled: true, allowUntrusted: false, concurrency: 2, timeoutMs: 120000, agentId: '', privateMode: true, verify: 'important' });
+  });
+  it('verify: reads the 3-value set, invalid becomes important, merge writes it and keeps chatUrl', () => {
+    for (const v of ['off', 'important', 'everything']) expect(readQuickForm({ ai: { quick: { verify: v } } }).verify).toBe(v);
+    expect(readQuickForm({ ai: { quick: { verify: 'EVERYTHING' } } }).verify).toBe('everything');
+    for (const bad of ['maybe', 5, null, true, '']) expect(readQuickForm({ ai: { quick: { verify: bad } } }).verify).toBe('important');
+    const ai = mergeQuickSettings({ quick: { chatUrl: 'https://a.quicksight.aws.amazon.com/' } }, { verify: 'off' });
+    expect(ai.quick.verify).toBe('off');
+    expect(ai.quick.chatUrl).toBe('https://a.quicksight.aws.amazon.com/');
+  });
+  it('renders the Verify answers select and containers', () => {
+    const html = quickSettingsHtml();
+    expect(html).toContain('id="ai-quick-verify"');
+    expect(html).toContain('<option value="off">Off</option><option value="important">Important</option><option value="everything">Everything</option>');
+    expect(html).toContain('id="ai-verify-counts"');
+    expect(html).toContain('id="ai-verify-log"');
+  });
+  it('verifyEnvLabel / verifyCountsText / verifyLogLines', () => {
+    expect(verifyEnvLabel('important', 'off')).toBe('effective: off (env override)');
+    expect(verifyEnvLabel('important', 'important')).toBe('');
+    expect(verifyEnvLabel('junk', 'important')).toBe('');
+    expect(verifyEnvLabel('off', 'bad')).toBe('');
+    const res = { ok: true, counts: { today: { checked: 3, corrected: 1, unverified: 2 } }, entries: [{ at: 0, kind: 'fleet-chat', badge: 'corrected', reason: 'ok' }, { kind: 'x', badge: 'unverified', reason: 'timeout' }] };
+    expect(verifyCountsText(res, 0)).toBe('Today: 3 checked, 1 corrected, 2 unverified');
+    expect(verifyCountsText(res, 4)).toContain('carrier briefing held (4 ticks)');
+    expect(verifyCountsText({ ok: false })).toBe('');
+    const lines = verifyLogLines(res);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('unverified (timeout)');
+  });  it('verify: reads the 3-value set, invalid becomes important, merge writes it and keeps chatUrl', () => {
+    for (const v of ['off', 'important', 'everything']) expect(readQuickForm({ ai: { quick: { verify: v } } }).verify).toBe(v);
+    expect(readQuickForm({ ai: { quick: { verify: 'EVERYTHING' } } }).verify).toBe('everything');
+    for (const bad of ['maybe', 5, null, true, '']) expect(readQuickForm({ ai: { quick: { verify: bad } } }).verify).toBe('important');
+    const ai = mergeQuickSettings({ quick: { chatUrl: 'https://a.quicksight.aws.amazon.com/' } }, { verify: 'off' });
+    expect(ai.quick.verify).toBe('off');
+    expect(ai.quick.chatUrl).toBe('https://a.quicksight.aws.amazon.com/');
+  });
+  it('renders the Verify answers select and containers', () => {
+    const html = quickSettingsHtml();
+    expect(html).toContain('id="ai-quick-verify"');
+    expect(html).toContain('<option value="off">Off</option><option value="important">Important</option><option value="everything">Everything</option>');
+    expect(html).toContain('id="ai-verify-counts"');
+    expect(html).toContain('id="ai-verify-log"');
+  });
+  it('verifyEnvLabel / verifyCountsText / verifyLogLines', () => {
+    expect(verifyEnvLabel('important', 'off')).toBe('effective: off (env override)');
+    expect(verifyEnvLabel('important', 'important')).toBe('');
+    expect(verifyEnvLabel('junk', 'important')).toBe('');
+    expect(verifyEnvLabel('off', 'bad')).toBe('');
+    const res = { ok: true, counts: { today: { checked: 3, corrected: 1, unverified: 2 } }, entries: [{ at: 0, kind: 'fleet-chat', badge: 'corrected', reason: 'ok' }, { kind: 'x', badge: 'unverified', reason: 'timeout' }] };
+    expect(verifyCountsText(res, 0)).toBe('Today: 3 checked, 1 corrected, 2 unverified');
+    expect(verifyCountsText(res, 4)).toContain('carrier briefing held (4 ticks)');
+    expect(verifyCountsText({ ok: false })).toBe('');
+    const lines = verifyLogLines(res);
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('unverified (timeout)');
   });
 });

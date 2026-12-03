@@ -145,6 +145,26 @@ export function quickSettingsHtml() {
               <input type="checkbox" id="ai-quick-private"> Private mode when supported
             </label>
             <div style="margin-top:3px;font-size:10px;color:#6e7681;font-style:italic">Only changes how the Quick chat session runs. It does NOT affect internal Q&amp;A: your own typed questions (FAB / Just Me) always go to Quick when the Quick lane is enabled, whether this is on or off.</div>
+            <div class="sd-row" style="margin-top:6px">
+              <div class="sd-field">
+                <label class="sd-label" for="ai-quick-verify">Verify answers</label>
+                <select class="sd-input" id="ai-quick-verify" style="width:130px"><option value="off">Off</option><option value="important">Important</option><option value="everything">Everything</option></select>
+                <span id="ai-verify-mode-note" style="margin-left:8px;font-size:10px;color:#d29922"></span>
+              </div>
+            </div>
+            <div style="margin-top:3px;font-size:10px;color:#6e7681;font-style:italic">When Quick answers, extra Quick passes double-check the answer and fix it automatically. Adds 7-30 s per check. Off = nothing changes.</div>
+            <div id="ai-verify-counts" style="margin-top:4px;font-size:11px;color:#8b949e"></div>
+            <div id="ai-verify-log" style="margin-top:4px;font-size:10px;color:#6e7681;max-height:120px;overflow:auto"></div>
+            <div class="sd-row" style="margin-top:6px">
+              <div class="sd-field">
+                <label class="sd-label" for="ai-quick-verify">Verify answers</label>
+                <select class="sd-input" id="ai-quick-verify" style="width:130px"><option value="off">Off</option><option value="important">Important</option><option value="everything">Everything</option></select>
+                <span id="ai-verify-mode-note" style="margin-left:8px;font-size:10px;color:#d29922"></span>
+              </div>
+            </div>
+            <div style="margin-top:3px;font-size:10px;color:#6e7681;font-style:italic">When Quick answers, extra Quick passes double-check the answer and fix it automatically. Adds 7-30 s per check. Off = nothing changes.</div>
+            <div id="ai-verify-counts" style="margin-top:4px;font-size:11px;color:#8b949e"></div>
+            <div id="ai-verify-log" style="margin-top:4px;font-size:10px;color:#6e7681;max-height:120px;overflow:auto"></div>
             <div id="ai-quick-status" style="margin-top:6px;font-size:11px;min-height:14px;color:#8b949e"></div>
             <div class="sd-btn-row">
               <button class="sd-btn secondary" id="ai-quick-connect" style="font-size:11px">Connect Quick</button>
@@ -218,8 +238,14 @@ export function mergeAiSettings(settingsAll, form) {
 
 // Same rules as src/config/perf-flags.js resolveAiQuickFlags (design 2.4).
 const QUICK_FORM_DEFAULTS = Object.freeze({
-  enabled: true, allowUntrusted: false, concurrency: 2, timeoutSec: 120, agentId: '', privateMode: true,
+  enabled: true, allowUntrusted: false, concurrency: 2, timeoutSec: 120, agentId: '', privateMode: true, verify: 'important',
 });
+
+const VERIFY_VALUES = Object.freeze(['off', 'important', 'everything']);
+function _verifyVal(v) {
+  const s = typeof v === 'string' ? v.trim().toLowerCase() : '';
+  return VERIFY_VALUES.includes(s) ? s : QUICK_FORM_DEFAULTS.verify;
+}
 
 function _normQuickForm(f) {
   const o = f || {};
@@ -230,6 +256,7 @@ function _normQuickForm(f) {
     timeoutSec: _intIn(o.timeoutSec, 10, 600, QUICK_FORM_DEFAULTS.timeoutSec),
     agentId: _name(o.agentId),
     privateMode: o.privateMode !== false,
+    verify: _verifyVal(o.verify),
   };
 }
 
@@ -246,7 +273,36 @@ export function mergeQuickSettings(aiObj, form) {
   const prev = (aiObj && typeof aiObj.quick === 'object' && aiObj.quick) || {};
   const f = _normQuickForm(form);
   return { ...aiObj, quick: { ...prev, enabled: f.enabled, allowUntrusted: f.allowUntrusted,
-    concurrency: f.concurrency, timeoutMs: f.timeoutSec * 1000, agentId: f.agentId, privateMode: f.privateMode } };
+    concurrency: f.concurrency, timeoutMs: f.timeoutSec * 1000, agentId: f.agentId, privateMode: f.privateMode, verify: f.verify } };
+}
+
+/** "effective: <mode> (env override)" when FLEET_AI_VERIFY differs from the saved value, else ''. */
+export function verifyEnvLabel(savedMode, effectiveMode) {
+  const s = _verifyVal(savedMode);
+  const e = typeof effectiveMode === 'string' ? effectiveMode.trim().toLowerCase() : '';
+  if (!VERIFY_VALUES.includes(e) || e === s) return '';
+  return 'effective: ' + e + ' (env override)';
+}
+
+/** Counts line for the Quick settings panel from an ai:verify-log result. */
+export function verifyCountsText(res, heldTicks) {
+  if (!res || res.ok === false) return '';
+  const t = (res.counts && res.counts.today) || {};
+  let line = 'Today: ' + (t.checked | 0) + ' checked, ' + (t.corrected | 0) + ' corrected, ' + (t.unverified | 0) + ' unverified';
+  const h = heldTicks | 0;
+  if (h > 0) line += ' · carrier briefing held (' + h + ' ticks)';
+  return line;
+}
+
+/** One short line per log entry (no answer text). */
+export function verifyLogLines(res, max) {
+  const list = res && Array.isArray(res.entries) ? res.entries.slice(0, max || 20) : [];
+  return list.map((e) => {
+    const when = typeof e.at === 'number' ? new Date(e.at).toLocaleTimeString() : '';
+    const badge = e.badge === 'checked' ? '✓' : e.badge === 'corrected' ? '⚠ corrected' : '⚠ unverified';
+    const why = e.reason && e.reason !== 'ok' ? ' (' + e.reason + ')' : '';
+    return (when + ' ' + (e.kind || '') + ' ' + badge + why).trim();
+  });
 }
 
 /** Picking an Aki mode ticks "Allow emails…"; other picks leave it as it was. */

@@ -1136,6 +1136,7 @@ function _wireAIConfig() {
     set('ai-quick-timeout',     (el) => { el.value = String(f.timeoutSec); });
     set('ai-quick-agent',       (el) => { el.value = f.agentId; });
     set('ai-quick-private',     (el) => { el.checked = f.privateMode; });
+    set('ai-quick-verify',      (el) => { el.value = f.verify; });
   }
 
   function _readQuickFormFields() {
@@ -1147,6 +1148,7 @@ function _wireAIConfig() {
       timeoutSec:     parseInt(el('ai-quick-timeout').value, 10),
       agentId:        String(el('ai-quick-agent').value || '').trim(),
       privateMode:    !!el('ai-quick-private').checked,
+      verify:         String(el('ai-quick-verify').value || 'important'),
     };
   }
 
