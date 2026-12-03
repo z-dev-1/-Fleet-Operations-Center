@@ -32,9 +32,9 @@ try { logger = require('../utils/logger')('autopilot'); } catch (_) { logger = {
 // Off-site follow-up facade (design §B12.4, §B13, §B19).
 const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
 const FU_DISMISS_PREFIX = 'dismiss-followup:';
-const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 // Internal cards that are not a dealer ask: a dismiss writes no ledger row (it must not dedupe a later dealer ask).
-const FU_NO_LEDGER_DISMISS = new Set(['towCheck', 'mcsBuddyEscalation']);
+const FU_NO_LEDGER_DISMISS = new Set(['towCheck', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
 const FU_JUDGE_SPACING_MS = 10 * 60000;
