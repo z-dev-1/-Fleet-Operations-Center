@@ -372,6 +372,8 @@ function _draftErr(r) {
 
 // opts.initialTarget: an RG target key to pre-select when AAP offers it (e.g. the Pending
 // Estimates overlay passes MCS_HIGH_VALUE_ESTIMATE). Pre-selecting never drafts or sends.
+// opts.autoDraft === true drafts the reason once after an initialTarget is selected; opts.onSent(result)
+// runs once after a submitted escalation was sent (outcome 'sent'). Neither is passed by the overlay.
 export async function openEscalationModal(unit, wrId, deps, opts = {}) {
   const d = _deps(deps);
   const o0 = opts || {};
@@ -421,6 +423,10 @@ export async function openEscalationModal(unit, wrId, deps, opts = {}) {
     } catch (e) { r = { ok: false, error: e && e.message }; }
     const o = outcomeMessage(r, what);
     d.toast.show(o.level, o.text);
+    // opts.onSent (Autopilot MCS HVE card): once, and only when the write really went out.
+    if (typeof o0.onSent === 'function' && add.length && r && r.ok && r.outcome === 'sent') {
+      try { o0.onSent(r); } catch (_) { /* a callback error never changes the write result */ }
+    }
   }
 
   function submit() {
@@ -516,6 +522,8 @@ export async function openEscalationModal(unit, wrId, deps, opts = {}) {
         lastTarget = tEl.value;
         if (hve) hve.hidden = tEl.value !== HVE_KEY;
         if (rh) rh.hidden = tEl.value !== REACT_KEY;
+        // opts.autoDraft (Autopilot MCS HVE card): draft the reason once for the pre-selected target (never sends).
+        if (o0.autoDraft === true) draft(true);
       }
       const aEl = q('#ra-esc-amount');
       if (aEl) aEl.addEventListener('input', () => { amountTyped = true; });

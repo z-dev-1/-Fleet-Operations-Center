@@ -245,6 +245,71 @@ describe('escalation modal', () => {
     expect(q('#ra-esc-hve').hidden).toBe(true);
   });
 
+  describe('MCS HVE card hooks: opts.autoDraft and opts.onSent', () => {
+    const settle = () => new Promise((r) => setImmediate(r));
+    async function openHve(opts) {
+      fakeModal.st.panel = mkPanel();
+      await ra.openEscalationModal(UNIT, WR, deps, Object.assign({ initialTarget: 'MCS_HIGH_VALUE_ESTIMATE' }, opts || {}));
+      await settle();
+    }
+    it('initialTarget + autoDraft drafts exactly once for MCS_HIGH_VALUE_ESTIMATE and never sends', async () => {
+      await openHve({ autoDraft: true });
+      expect(window.relayWrites.draftAction).toHaveBeenCalledTimes(1);
+      expect(window.relayWrites.draftAction.mock.calls[0][0]).toMatchObject({ kind: 'escalation', target: 'MCS_HIGH_VALUE_ESTIMATE', workRequestId: WR });
+      expect(q('#ra-esc-reason').value).toContain('OFFSITE EST SUBMITTED');
+      expect(window.relayWrites.escalate).not.toHaveBeenCalled();
+      expect(fakeModal.close).not.toHaveBeenCalled();
+    });
+    it('without autoDraft nothing is drafted (the Pending Estimates overlay path is unchanged)', async () => {
+      await openHve();
+      expect(window.relayWrites.draftAction).not.toHaveBeenCalled();
+    });
+    it('autoDraft does nothing when the target is not offered', async () => {
+      window.aapApi.escalationOptions.mockImplementation(async () => ({ ok: true, enabled: true, options: LIVE.filter((o) => o.value !== 'MCS_HIGH_VALUE_ESTIMATE'), current: [] }));
+      await openHve({ autoDraft: true });
+      expect(window.relayWrites.draftAction).not.toHaveBeenCalled();
+    });
+    it('onSent fires once, only after the submitted escalation was sent', async () => {
+      const onSent = vi.fn();
+      await openHve({ autoDraft: true, onSent });
+      expect(onSent).not.toHaveBeenCalled();
+      await action('Submit escalation').onClick();
+      expect(window.relayWrites.escalate).toHaveBeenCalledTimes(1);
+      expect(onSent).toHaveBeenCalledTimes(1);
+      expect(onSent.mock.calls[0][0]).toMatchObject({ ok: true, outcome: 'sent' });
+    });
+    it.each([
+      [{ ok: true, outcome: 'pending-approval' }], [{ ok: true, outcome: 'skipped-not-approved' }], [{ ok: false, outcome: 'failed', error: 'x' }], [null],
+    ])('onSent does not fire for %j', async (result) => {
+      window.relayWrites.escalate.mockImplementation(async () => result);
+      const onSent = vi.fn();
+      await openHve({ autoDraft: true, onSent });
+      await action('Submit escalation').onClick();
+      expect(window.relayWrites.escalate).toHaveBeenCalledTimes(1);
+      expect(onSent).not.toHaveBeenCalled();
+    });
+    it('onSent does not fire when the bridge throws, and a throwing onSent does not change the result toast', async () => {
+      window.relayWrites.escalate.mockImplementation(async () => { throw new Error('boom'); });
+      const onSent = vi.fn();
+      await openHve({ autoDraft: true, onSent });
+      await action('Submit escalation').onClick();
+      expect(onSent).not.toHaveBeenCalled();
+      window.relayWrites.escalate.mockImplementation(async () => ({ ok: true, outcome: 'sent' }));
+      toast.show.mockClear();
+      await openHve({ autoDraft: true, onSent: () => { throw new Error('cb'); } });
+      await action('Submit escalation').onClick();
+      expect(toast.show).toHaveBeenCalledWith('success', 'Escalation sent.');
+    });
+    it('a removal never fires onSent', async () => {
+      const onSent = vi.fn();
+      window.aapApi.escalationOptions.mockImplementation(async () => ({ ok: true, enabled: true, options: LIVE, current: ['FAS'] }));
+      fakeModal.st.panel = mkPanel(['FAS']);
+      await ra.openEscalationModal(UNIT, WR, deps, { onSent });
+      await fakeModal.st.panel.chips[0].fire('click');
+      expect(window.relayWrites.escalate).toHaveBeenCalledTimes(1);
+      expect(onSent).not.toHaveBeenCalled();
+    });
+  });
   it('not enabled for the user → an explanation modal with only Close', async () => {
     window.aapApi.escalationOptions.mockImplementation(async () => ({ ok: true, enabled: false, options: [], current: [] }));
     fakeModal.st.panel = mkPanel();

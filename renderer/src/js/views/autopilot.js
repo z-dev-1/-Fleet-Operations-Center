@@ -25,6 +25,7 @@ import defaultToast from '../components/toast.js';
 import defaultModal from '../components/modal.js';
 import {
   openDecisivReplyModal as defaultOpenDecisivReply, openCommentModal as defaultOpenComment, renderFollowUpText as defaultRenderFollowUpText,
+  openEscalationModal as defaultOpenEscalation,
 } from './relay-actions.js';
 import { openDtnaCommentModal as defaultOpenDtnaComment } from './dtna-actions.js';
 
@@ -216,6 +217,7 @@ export function init(mount, deps = {}) {
   const modal = deps.modal || defaultModal;
   const openDecisivReply = deps.openDecisivReplyModal || defaultOpenDecisivReply;
   const openComment = deps.openCommentModal || defaultOpenComment;
+  const openEscalation = deps.openEscalationModal || defaultOpenEscalation;
   const renderFollowUpText = deps.renderFollowUpText || defaultRenderFollowUpText;
   const openDtnaComment = deps.openDtnaCommentModal || defaultOpenDtnaComment;
   // Card source links open in the in-app window; only https links are passed on.
@@ -626,7 +628,10 @@ export function init(mount, deps = {}) {
       if (b.decisiv) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Decisiv reply', () => openFollowUp(m, ctx)));
       if (b.dtna) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Post to DTNA', () => openFollowUp(m, ctx)));
       if (b.relay) act.appendChild(btnc('ap-btn--primary ap-act', 'Open Relay comment', () => openFollowUp(m, ctx)));
-      if (b.mcs) { const mb = btnc('ap-btn--primary ap-act', 'Send to MCS Buddy', () => sendMcs(m, mb)); act.appendChild(mb); }
+      // MCS HVE: Approve opens the pre-targeted, drafted escalation; the DM goes out after the write is sent.
+      // The DM-only button stays beside it (retry, or an escalation done elsewhere).
+      if (b.escalate) act.appendChild(btnc('ap-btn--primary ap-act', 'Approve: open MCS HVE escalation', () => approveHve(m, ctx)));
+      if (b.mcs) { const mb = btnc(b.escalate ? 'ap-act' : 'ap-btn--primary ap-act', 'Send to MCS Buddy', () => sendMcs(m, mb)); act.appendChild(mb); }
     }
     if (b.answer) act.appendChild(btnc('ap-btn--primary ap-act', 'Answer', () => answer(c)));
     if (b.openCase) act.appendChild(btnc('ap-act', 'Open case', () => openCase(c.caseId, 0)));
@@ -1066,6 +1071,19 @@ export function init(mount, deps = {}) {
         const initialText = renderFollowUpText(m.template, m.item.facts, {}, sendOpts(m));
         await openDtnaComment(row, { caseId }, od, { initialText });
       }
+    } catch (e) { toast.show('error', 'Could not open: ' + ((e && e.message) || 'unknown')); }
+  }
+
+  // MCS HVE: open the AAP escalation modal for the item's WR, pre-targeted at MCS High Value Estimate and drafted.
+  // Nothing is sent here: the user submits, the write approval runs, and only a sent write triggers the one MCS DM.
+  async function approveHve(m, ctx) {
+    const row = fleetRowOf(m.unit || ctx.unit);
+    if (!row) { toast.show('warn', 'Unit ' + (m.unit || ctx.unit) + ' is not in the loaded fleet data. Try again after the next sync.'); return; }
+    const wrId = String((m.item && m.item.ref && m.item.ref.wrId) || '');
+    if (!wrId) { toast.show('warn', 'Work request id missing'); return; }
+    const ed = { modal, toast, bridge: win ? win.relayWrites : null, aapApi: win ? win.aapApi : null, confirm: (msg) => (win && typeof win.confirm === 'function' ? win.confirm(msg) : false), openUrl };
+    try {
+      await openEscalation(row, wrId, ed, { initialTarget: 'MCS_HIGH_VALUE_ESTIMATE', autoDraft: true, onSent: () => { sendMcs(m, null); } });
     } catch (e) { toast.show('error', 'Could not open: ' + ((e && e.message) || 'unknown')); }
   }
 
