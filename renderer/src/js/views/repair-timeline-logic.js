@@ -7,7 +7,6 @@
 // email / legacy items, because the legacy hide / edit IPC (src/ipc/notes.js) matches on it.
 import { redactForSharing } from '../util/redact.js';
 import { isSafeIdLinkUrl, isSafeHistoryUrl } from './id-links.js';
-import { verifyBadge } from './verify-badge.js';
 
 function _s(v) { return v == null ? '' : String(v); }
 export function esc(s) { return _s(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
@@ -125,6 +124,12 @@ function _labeled(line, oweOpen) {
   }).join(' \u00b7 ');
 }
 
+// Same wording and classes as views/verify-badge.js (this file may import only redact.js and id-links.js).
+const _VERIFY_BADGE = Object.freeze({
+  checked: { text: '\u2713 checked', cls: 'ap-badge ap-badge--ok' },
+  corrected: { text: '\u26A0 corrected', cls: 'ap-badge ap-badge--warn' },
+  unverified: { text: '\u26A0 unverified', cls: 'ap-badge ap-badge--mute' },
+});
 /** statusBlockHtml(rt, opts) -> the Status entry (or '' when the payload has no status). */
 export function statusBlockHtml(rt, opts) {
   const st = rt && rt.status;
@@ -132,7 +137,7 @@ export function statusBlockHtml(rt, opts) {
   const now = opts && Number.isFinite(opts.now) ? opts.now : Date.now();
   const top = esc(_r(st.topLine || 'Unknown')).replace(/(ETR \d{2}\/\d{2} missed)/, '<span class="dp-st-bad">$1</span>');
   // Quick verify badge (only present when the AI summary was verified).
-  const _vb = st.situation && verifyBadge(st.situation.verify);
+  const _vb = st.situation && st.situation.verify ? _VERIFY_BADGE[st.situation.verify.badge] : null;
   const sit = st.situation && st.situation.text ? '<div class="dp-st-sit">' + esc(_r(st.situation.text)) + (_vb ? ' <span class="' + _vb.cls + '">' + _vb.text + '</span>' : '') + '</div>' : '';
   const weOwe = Array.isArray(st.weOwe) ? st.weOwe : [];
   const lines = st.lines || {};
