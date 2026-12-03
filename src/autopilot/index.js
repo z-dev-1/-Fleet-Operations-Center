@@ -34,6 +34,8 @@ const FU_ID_RE = /^fu_[a-f0-9]{16}$/;
 const FU_DISMISS_PREFIX = 'dismiss-followup:';
 const FU_DISMISS_ACTIONS = new Set(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 // Internal cards that are not a dealer ask: a dismiss writes no ledger row (it must not dedupe a later dealer ask).
+// Rows the MCS Buddy Slack DM (followup_assist.sendMcsBuddy) may deliver.
+const FU_MCS_ACTIONS = new Set(['mcsBuddyEscalation', 'mcsHveEscalation']);
 const FU_NO_LEDGER_DISMISS = new Set(['towCheck', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 const FU_RELAY_ACTIONS = new Set(['offsiteUpdate', 'updateRequestRelay', 'arrivalOffsiteUpdate']);
 const JUSTME_ID_RE = /^[CDG][A-Z0-9]{6,20}$/;
@@ -459,14 +461,14 @@ function createAutopilot(deps) {
     });
   }
   /**
-   * mcsFollowUp(id) (autopilot defects item 9, read-only) -> { ok:true, item } for a pending mcsBuddyEscalation row;
+   * mcsFollowUp(id) (autopilot defects item 9, read-only) -> { ok:true, item } for a pending mcsBuddyEscalation or mcsHveEscalation row;
    * NOT_FOUND for any other row, NOT_PENDING once it is no longer pending. The Slack send is in followup_assist.
    */
   function mcsFollowUp(id) {
     return _fu(() => {
       if (!_fuId(id)) return _fuBad();
       const r = cs.followUpById(id);
-      if (!r || r.action !== 'mcsBuddyEscalation') return { ok: false, code: 'NOT_FOUND' };
+      if (!r || !FU_MCS_ACTIONS.has(r.action)) return { ok: false, code: 'NOT_FOUND' };
       if (r.status !== 'pending') return { ok: false, code: 'NOT_PENDING' };
       return { ok: true, item: r };
     });

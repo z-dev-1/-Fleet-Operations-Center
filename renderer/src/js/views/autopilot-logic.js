@@ -1256,6 +1256,40 @@ export function mcsPreviewText(f) {
   return body.length > 1800 ? body.slice(0, 1799) + '…' : body;
 }
 
+function _hveMoney(n) {
+  const v = Math.round(n * 100) / 100;
+  const fixed = Number.isInteger(v) ? String(v) : v.toFixed(2);
+  const parts = fixed.split('.');
+  return '$' + parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (parts[1] ? '.' + parts[1] : '');
+}
+/**
+ * hvePreviewText(facts) -> the Slack DM an mcsHveEscalation row becomes once the escalation is approved. Twin of
+ * followup_assist _hveText (pinned by tests/followup-mcs-hve-template.test.js).
+ */
+export function hvePreviewText(f) {
+  const s = _obj(f) ? f : {};
+  const amt = typeof s.amount === 'number' && Number.isFinite(s.amount) && s.amount > 0 ? s.amount : null;
+  const vendor = _str(s.vendor).trim();
+  const clip80 = vendor.length > 80 ? vendor.slice(0, 79) + '…' : vendor;
+  const lines = ['⚠️ *' + _slackEsc(s.unit) + '*' + (vendor ? ' · ' + _slackEsc(clip80) : '') + ': estimate waiting for approval · '
+    + (amt != null ? 'EST ' + _hveMoney(amt) : 'amount unknown')];
+  if (s.source === 'offsite') lines.push('Off-site estimate, escalated on detection.');
+  else {
+    const since = Number.isFinite(s.anchorAt) ? ' (since ' + _md(s.anchorAt) + ' ' + _pad2(new Date(s.anchorAt).getHours()) + ':' + _pad2(new Date(s.anchorAt).getMinutes()) + ')' : '';
+    lines.push('Internal AAP estimate not approved for 4 h' + since + '.');
+  }
+  lines.push('Escalating to MCS High Value Estimate.');
+  const links = [];
+  const su = _slackHttps(s.serviceUrl);
+  const du = _slackHttps(s.refUrl);
+  if (su) links.push('<' + su + '|AAP WR ↗>');
+  if (du) links.push('<' + du + '|Decisiv ↗>');
+  if (links.length) lines.push('Links: ' + links.join(' · '));
+  if (Number.isFinite(s.downtimeDays)) lines.push('Down ' + s.downtimeDays + ' d.');
+  const body = lines.join('\n');
+  return body.length > 1800 ? body.slice(0, 1799) + '…' : body;
+}
+
 /** arrivalFactLine(ms) -> 'UNIT ARRIVED 11/29 2:10 PM PER GPS' or '' (same text as relay-actions.js arrivalLine). */
 export function arrivalFactLine(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
