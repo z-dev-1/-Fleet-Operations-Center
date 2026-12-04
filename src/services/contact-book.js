@@ -146,6 +146,11 @@ function _mergeNoBlank(base, patch) {
 
 const locks = require('./contact-locks');
 
+// Lazy so contact-book and contact-migrations (which reads contacts) never load each other at require time.
+function _vendorCardsRetired() {
+  try { return require('./contact-migrations').vendorCardsRetired(store); } catch (_) { return false; }
+}
+
 const OPERATOR_SOURCE_RE = /operator|ui-edited|manual/i;
 // Fields no automatic writer may set (DESIGN 14 step 2).
 const AUTOMATION_BLOCKED = ['coverMe', 'autoReply', 'scopeVersion', 'primaryForTickets', 'phone'];
@@ -272,6 +277,14 @@ function upsert(incoming, opts) {
     idx = all.findIndex(c => _slackKey(c.slackId) === key);
   }
 
+  // Vendor cards were retired by the one-time migration (dealers come from the live locator).
+  // A vendor card with a Slack id is a person and stays allowed.
+  {
+    const effType = clean.type !== undefined ? clean.type : (idx > -1 ? all[idx].type : undefined);
+    const effSlack = clean.slackId || (idx > -1 ? all[idx].slackId : '');
+    if (effType === 'vendor' && !effSlack && _vendorCardsRetired()) return { ok: false, error: 'VENDOR_CARDS_RETIRED' };
+  }
+
   if (idx > -1) {
     // If a slackId is being set, it must not collide with a DIFFERENT contact.
     if (clean.slackId) {
@@ -338,6 +351,7 @@ function bulkSave(list) {
   for (const c of arr) {
     if (!c || typeof c !== 'object') continue;
     if (c.slackId) { const k = _slackKey(c.slackId); if (seen.has(k)) continue; seen.add(k); }
+    if (c.type === 'vendor' && !c.slackId && _vendorCardsRetired()) continue; // retired vendor cards
     const clean = sanitize(c);
     if (!clean.id) clean.id = _genId();
     // Same invariants as upsert, against the stored entry with the same id (system fields come from it).

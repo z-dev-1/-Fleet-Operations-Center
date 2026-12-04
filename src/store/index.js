@@ -412,6 +412,8 @@ const REGISTRY = {
   vinFuelCache:           () => path.join(P.dataDir, 'vin_fuel_cache.json'),
   // Shape: { version:1, bySite:{ [SITE]: { primary:{vendor,ruleName,autoAssignable,source:'VRE'|'RCA',unitId,area,at}|null, byArea:{ [AREA]:{vendor,ruleName,source,unitId,at} } } } } caps 500 sites / 20 areas. Shared.
   sitePrimaryVendors:     () => path.join(P.dataDir, 'site_primary_vendors.json'),
+  // Shape: { version:1, legacyProfiles:{done,at,result}, manualLocks:{done,at,locked}, vendorWipe:{done,at,backupDir,removed,keptSlackIdVendors,kept:{slack,domicile,other}} }. One marker per one-time Contact Book migration step. Device-local (each host runs and verifies its own migration).
+  contactsMigrationState: () => path.join(P.dataDir, 'contacts_migration_state.json'),
 };
 
 function _resolvePath(name) {

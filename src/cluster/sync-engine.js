@@ -102,6 +102,13 @@ const VERSIONS_KEY = 'clusterSyncVersions';
 
 function isShared(key) { return SHARED_SET.has(key); }
 
+// Post-apply callbacks, registered per shared key (today only `contacts`, for the vendor-card sweep).
+const _postApply = {};
+function setPostApply(key, fn) {
+  if (!isShared(key)) throw new Error('post-apply is only for shared keys');
+  if (typeof fn === 'function') _postApply[key] = fn; else delete _postApply[key];
+}
+
 class SyncEngine {
   /**
    * @param {object} opts
@@ -203,6 +210,8 @@ class SyncEngine {
         this._setVersion(e.key, e.version);
         applied++;
         this._onApplied(e.key, e.version);
+        const post = _postApply[e.key];
+        if (post) { try { post(e.doc); } catch (pe) { logger.warn('[cluster-sync] post-apply failed for ' + e.key + ': ' + (pe && pe.message)); } }
       } catch (err) {
         logger.warn('[cluster-sync] apply failed for ' + e.key + ': ' + (err && err.message));
       }
@@ -216,4 +225,4 @@ class SyncEngine {
   }
 }
 
-module.exports = { SyncEngine, SHARED_KEYS, DEVICE_KEYS, isShared, VERSIONS_KEY };
+module.exports = { SyncEngine, SHARED_KEYS, DEVICE_KEYS, isShared, VERSIONS_KEY, setPostApply };

@@ -663,6 +663,15 @@ function _startAutoSync() {
   // the supervisor). Off → creates nothing, spawns nothing, logs nothing.
   try { require('./workers/isolation').init({ notify: (n) => _ctx.pushBubbleNotification(n) }); } catch (e) { log.warn('[workers:isolation] init failed (non-fatal, in-process): ' + e.message); }
   try { require('./jobs').init(); } catch (e) { log.warn('[jobs] init failed (non-fatal, non-durable): ' + e.message); }
+  // One-time Contact Book migration (verified backup, legacy profiles, manual locks, vendor-card wipe).
+  // Must run before registerAllIPC: that registers the contacts handlers, starts followup_assist and
+  // arms loops that all read `contacts`. Synchronous, no Slack/network/window; never blocks startup.
+  try {
+    const _cm = require('./services/contact-migrations');
+    const _cmr = _cm.runContactBookMigration();
+    _cm.registerSyncSweep();
+    if (_cmr && _cmr.ok === false) log.error('[contact-migration] ' + (_cmr.code || 'FAILED') + ' (will retry next launch)');
+  } catch (e) { log.error('[contact-migration] ' + ((e && e.code) || 'FAILED')); }
   const { registerAllIPC } = require('./ipc');
   registerAllIPC(_ctx);
   // Phase 2a read-only telemetry sampler (settings.telemetry.enabled, default ON).
