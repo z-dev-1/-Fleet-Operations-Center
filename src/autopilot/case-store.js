@@ -1942,7 +1942,7 @@ function markDelivered(id, opts) {
   const o = opts || {};
   const at = Number.isFinite(o.at) ? o.at : Date.now();
   return _tx(() => _run("UPDATE ap_followup SET status = 'sent_dm', closed_at = ?, close_reason = ?, updated_at = ? WHERE followup_id = ? AND status = 'pending'",
-    at, _fuStr(o.channel || 'justme', 40), at, String(id)).changes > 0);
+    at, _fuStr((o.channel || 'justme') + (o.deliveredVia === 'text' ? ':text' : ''), 40), at, String(id)).changes > 0);
 }
 
 const LEDGER_CHANNELS = new Set(['decisiv', 'relay', 'dtna']);

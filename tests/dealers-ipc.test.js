@@ -37,7 +37,7 @@ describe('dealers IPC registration', () => {
   it('registers the read-side channels', () => {
     expect(Object.keys(handlers).sort()).toEqual([
       'dealers:by-name', 'dealers:clear-pick', 'dealers:get-flags', 'dealers:get-settings', 'dealers:legacy-vendors', 'dealers:pick-for-unit', 'dealers:pick-result',
-      'dealers:recompute-pick', 'dealers:refresh', 'dealers:save-settings', 'dealers:search', 'dealers:set-flag', 'dealers:set-pick', 'dealers:site-info', 'dealers:sites', 'dealers:status', 'dealers:units',
+      'dealers:recompute-pick', 'dealers:refresh', 'dealers:save-settings', 'dealers:search', 'dealers:set-flag', 'dealers:set-pick', 'dealers:set-ticket-option', 'dealers:site-info', 'dealers:sites', 'dealers:status', 'dealers:ticket-preview', 'dealers:units',
     ]);
   });
   it('is registered in src/ipc/index.js next to the contacts handlers', () => {

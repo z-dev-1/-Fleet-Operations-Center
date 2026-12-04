@@ -22,6 +22,7 @@ const WK = require('./wr-kind');
 const TOW = require('./tow');
 const ARR = require('./arrival');
 const OOS = require('./out-of-scope');
+const DT = require('./dealer-trigger');
 
 const DAY = T.DAY;
 const HOUR = T.HOUR;
@@ -455,6 +456,34 @@ function mcsBuddyItems(t) {
   return [spec];
 }
 
+/**
+ * dealerTriggerItems({ row, tr, now, internal, stampFp }) -> [mcsBuddyEscalation item] for a Cancelled / Vendor rejected /
+ * Cannot Complete (out of scope) WR read from the status or the notes (TASK REQUIRED ADDITION 9, FINDING 9b). The WR is the
+ * one that carries the trigger, never an unrelated PLANNED PM WR. Same fingerprint form as mcsBuddyItems (journeyKey|oos|<wrId>),
+ * so one ticket per unit per trigger episode and no re-fire on the next sync.
+ */
+function dealerTriggerItems(t) {
+  const { row, tr } = t;
+  const tw = DT.ticketWrOf(row, _isObj(row.journey) ? row.journey : null, tr);
+  const wrId = tw.wrId || tr.wrId || '';
+  const facts = {
+    unit: _first(row.equipmentId), vendor: tw.vendor || tr.vendor || null, wrId, signals: tr.signals.slice(), quote: tr.quote || null,
+    outOfScopeAt: tr.at, ro: tw.ro || tr.ro || null, serviceUrl: tw.serviceUrl || _serviceUrlOf(row, wrId), refUrl: _ownedDecisivUrl(row),
+    dtnaCaseNo: null, domicile: _first(row.domicileSite), trigger: tr.kind, triggerSource: tr.source, namedDealerHint: tr.namedDealerHint || null,
+  };
+  const ownDtna = _ownedDtnaCaseNumber(row);
+  if (ownDtna && /^\d{1,12}$/.test(ownDtna)) facts.dtnaCaseNo = ownDtna;
+  const dd = downtimeDaysOf(row, t.now);
+  if (dd != null) facts.downtimeDays = dd;
+  const spec = {
+    action: 'mcsBuddyEscalation', template: 'MCS_OUT_OF_SCOPE', asks: [], confirmAsks: [], facts, internal: t.internal,
+    ref: { refMode: 'internal', wrId, vendor: facts.vendor }, repeat: null, commitment: null,
+    escalate: false, escalateReason: null, why: ['dealer ticket trigger: ' + tr.kind + ' (' + tr.source + ')'],
+  };
+  t.stampFp(spec, (k) => L.sha1(k + '|oos|' + wrId));
+  return [spec];
+}
+
 /** evaluate(input) -> Evaluation (§B5). */
 function evaluate(input) {
   const x = _isObj(input) ? input : {};
@@ -526,6 +555,14 @@ function evaluate(input) {
         decision: oosItems.length ? 'stage' : 'watch', gate: GATES.OUT_OF_SCOPE_1P, gateDetail: oos.dealerSuccessor ? 'dealer_successor' : null,
         watch: oosItems.length ? null : { reason: GATES.OUT_OF_SCOPE_1P }, items: [],
       });
+    }
+  }
+
+  // Addition 9: a Cancelled / Vendor rejected / Cannot Complete WR (status or notes) with no 1P finding above.
+  if (!oos.hit) {
+    const tr = DT.triggerOf({ row, journey: _isObj(row.journey) ? row.journey : null, now });
+    if (tr.hit && !OOS.dealerSuccessorOf({ row, journey: _isObj(row.journey) ? row.journey : null, sinceMs: tr.createdAt })) {
+      oosItems = dealerTriggerItems({ row, tr, now, internal: internalFactsOf(row, pred), stampFp });
     }
   }
 

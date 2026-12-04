@@ -707,6 +707,8 @@ expose('dealers', {
   recomputePick:(o) => ipcRenderer.invoke('dealers:recompute-pick', o),
   setPick:      (o) => ipcRenderer.invoke('dealers:set-pick', o),
   clearPick:    (o) => ipcRenderer.invoke('dealers:clear-pick', o),
+  ticketPreview:   (o) => ipcRenderer.invoke('dealers:ticket-preview', o),
+  setTicketOption: (o) => ipcRenderer.invoke('dealers:set-ticket-option', o),
   siteInfo: (o)     => ipcRenderer.invoke('dealers:site-info', o),
 });
 // People tab: manual locks and suggested changes (src/ipc/people.js)

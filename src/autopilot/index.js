@@ -456,7 +456,8 @@ function createAutopilot(deps) {
       if (!_fuId(id) || typeof i !== 'object') return _fuBad();
       if (i.at !== undefined && !(Number.isFinite(i.at) && i.at > 0)) return _fuBad();
       if (i.channel !== undefined && !(typeof i.channel === 'string' && /^[a-z_]{1,40}$/.test(i.channel))) return _fuBad();
-      const done = cs.markDelivered(id, { at: Number.isFinite(i.at) ? i.at : now, channel: i.channel || 'justme' });
+      if (i.deliveredVia !== undefined && i.deliveredVia !== 'blocks' && i.deliveredVia !== 'text') return _fuBad();
+      const done = cs.markDelivered(id, { at: Number.isFinite(i.at) ? i.at : now, channel: i.channel || 'justme', deliveredVia: i.deliveredVia });
       return done ? { ok: true, status: 'sent_dm' } : { ok: false, code: 'NOT_FOUND' };
     });
   }

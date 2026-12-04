@@ -97,7 +97,7 @@ function _primaryFinding(row, relayMsgs) {
 
 // A retired 1P journey member: its digest (last external vendor comment + Internal Only flags) and final state.
 function _memberFinding(m) {
-  if (!_isObj(m) || !m.retiredAt || !_s(m.wrId).trim()) return null;
+  if (!_isObj(m) || !(m.retiredAt || m.held) || !_s(m.wrId).trim()) return null;
   if ((m.kind || WK.kindOf(m)) !== '1P') return null;
   const dg = _isObj(m.digest) ? m.digest : {};
   const vc = _isObj(dg.vendorComment) ? dg.vendorComment : null;

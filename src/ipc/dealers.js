@@ -166,7 +166,7 @@ function registerDealersHandlers(ctx, deps) {
     if (!_id(input.followupId)) return bad('followupId');
     const ap = apFacade();
     const board = ap.followUpBoard();
-    const item = board && board.ok !== false && Array.isArray(board.items) ? board.items.find((x) => x && x.id === input.followupId) : null;
+    const item = board && board.ok !== false && Array.isArray(board.items) ? board.items.find((x) => x && (x.followup_id === input.followupId || x.id === input.followupId)) : null;
     if (!item) return { ok: false, code: 'NOT_FOUND' };
     return autoPick().recompute({ ap, item });
   });
@@ -186,6 +186,46 @@ function registerDealersHandlers(ctx, deps) {
     if (extra) return bad(extra);
     if (typeof input.unitId !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(input.unitId)) return bad('unitId');
     return autoPick().clearOverride({ unitId: input.unitId });
-  });}
+  });
+
+  // ── Slice 16: the DEALER WO REQUEST ticket (DESIGN 9, 9.6) ───────────────────────────────
+  const assist = () => d.assist || require('../scrapers/followup_assist');
+
+  // Preview = the same builder as the send. {followupId} reads the stored pick; {unitId} is a transient pick (not stored).
+  handle('dealers:ticket-preview', async (_e, input) => {
+    if (!_isPlain(input)) return bad('input');
+    const extra = _extraKey(input, ['followupId', 'unitId']);
+    if (extra) return bad(extra);
+    const hasF = input.followupId !== undefined;
+    const hasU = input.unitId !== undefined;
+    if (hasF === hasU) return bad('input');
+    if (hasF && !_id(input.followupId)) return bad('followupId');
+    if (hasU && (typeof input.unitId !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(input.unitId))) return bad('unitId');
+    return assist().previewMcsTicket(apFacade(), hasF ? { followupId: input.followupId } : { unitId: input.unitId }, d.assistDeps);
+  });
+
+  // Per-ticket options on the stored record: Ready for pickup (boolean) and Drivable (Yes | No | Unknown). Never recomputes the pick.
+  handle('dealers:set-ticket-option', async (_e, input) => {
+    if (!_isPlain(input)) return bad('input');
+    const extra = _extraKey(input, ['followupId', 'readyForPickup', 'drivable']);
+    if (extra) return bad(extra);
+    if (!_id(input.followupId)) return bad('followupId');
+    if (input.readyForPickup === undefined && input.drivable === undefined) return bad('input');
+    if (input.readyForPickup !== undefined && typeof input.readyForPickup !== 'boolean') return bad('readyForPickup');
+    if (input.drivable !== undefined && !['Yes', 'No', 'Unknown'].includes(input.drivable)) return bad('drivable');
+    const ap = apFacade();
+    if (!autoPick().getResult(input.followupId)) return { ok: false, code: 'NOT_FOUND' };
+    const b = ap.followUpBoard();
+    const rows = b && b.ok !== false ? [].concat(Array.isArray(b.items) ? b.items : [], Array.isArray(b.recent) ? b.recent : []) : [];
+    const row = rows.find((x) => x && (x.followup_id === input.followupId || x.id === input.followupId));
+    if (row && row.status === 'sent_dm') return { ok: false, code: 'ALREADY_SENT' };
+    const patch = { followupId: input.followupId };
+    if (input.readyForPickup !== undefined) patch.readyForPickup = input.readyForPickup;
+    if (input.drivable !== undefined) patch.drivable = input.drivable;
+    const r = autoPick().setTicketOption(patch);
+    if (!r.ok) return r;
+    return assist().previewMcsTicket(ap, { followupId: input.followupId }, d.assistDeps);
+  });
+}
 
 module.exports = { registerDealersHandlers };

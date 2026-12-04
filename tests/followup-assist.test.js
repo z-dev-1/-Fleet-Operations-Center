@@ -113,6 +113,7 @@ function mkDeps(o) {
     cluster: x.cluster || { mayRunProduction: () => true },
     findJustMeChannel,
     clock: () => env.clock.now(),
+    ticket: null,
     logger: silent,
   };
 }
@@ -126,7 +127,7 @@ describe('MF-7: every facade function the assist calls exists on module.exports 
     const src = fs.readFileSync(path.join(ROOT, 'src', 'scrapers', 'followup_assist.js'), 'utf8');
     const names = [...new Set([...src.matchAll(/\bap\.(\w+)\(/g)].map((m) => m[1]))].sort();
     expect(names).toEqual([
-      'applyFollowUpJudgment', 'commitmentsNeedingAi', 'followUpConfig', 'followUpDmDue', 'followUpJudgeable', 'markFollowUpDelivered',
+      'applyFollowUpJudgment', 'commitmentsNeedingAi', 'followUpBoard', 'followUpConfig', 'followUpDmDue', 'followUpJudgeable', 'markFollowUpDelivered',
       'mcsFollowUp', 'recordAiCommitment', 'recordDmAttempt', 'recordJudgeFailure', 'recordJustMeChannel', 'recordWriteLedger', 'reserveFollowUpAi',
       'reserveFollowUpDm', 'unitRow',
     ]);
@@ -609,6 +610,7 @@ describe('FEAT-6 item 9: sendMcsBuddy — one MCS Buddy or nobody', () => {
       store: memStore(Object.assign({ contacts: o.contacts === undefined ? [mcsContact()] : o.contacts }, o.data)),
       slack: o.slack || fakeSlack(),
       cluster: o.cluster || { mayRunProduction: () => true },
+      ticket: o.ticket === undefined ? null : o.ticket,   // null = the legacy text DM; the ticket tests inject a fake service
       logger: silent, clock: () => NOW,
     };
   }
@@ -713,6 +715,184 @@ describe('FEAT-6 item 9: sendMcsBuddy — one MCS Buddy or nobody', () => {
   });
 });
 
+describe('DEALER WO REQUEST ticket send (DESIGN 9.5): Block Kit, one classified text retry, AT_DEALER, PICK_STALE', () => {
+  const FU_ID = 'fu_abc0000000000002';
+  const mcsContact = { id: 'c1', identityType: 'mcs', enabled: true, slackId: 'U0MCSBUD1', name: 'MCS Buddy' };
+  const board = () => ({ followup_id: FU_ID, unit_id: '324040', action: 'mcsBuddyEscalation', status: 'pending', fingerprint: 'fp-1',
+    facts: { unit: '324040', vendor: 'COX', wrId: '3175f2e7', signals: ['vendor_out_of_scope'], quote: 'can not proceed', domicile: 'MIMY01' } });
+  const REC = { followupId: FU_ID, fingerprint: 'fp-1', computedAt: 1, ticketOptions: { readyForPickup: null, drivable: null } };
+  const TICKET = { head: 'Dealer WO REQUEST \u00B7 324040', text: 'Dealer WO REQUEST \u00B7 324040 \u2192 Dealer A', fallbackText: 'FALLBACK LINES', blocks: [{ type: 'divider' }] };
+  function mkAp(over) {
+    return Object.assign({
+      followUpConfig: () => ({ ok: true, config: { shadow: false, actions: {} } }),
+      mcsFollowUp: () => ({ ok: true, item: board() }),
+      unitRow: () => ({ ok: true, row: { equipmentId: '324040', operator: 'EOFE', domicileSite: 'MIMY01', vendor: 'COX', workRequestId: 'w1' } }),
+      markFollowUpDelivered: vi.fn((id, info) => ({ ok: true, status: 'sent_dm', id, info })),
+      followUpBoard: () => ({ ok: true, items: [board()], recent: [] }),
+    }, over || {});
+  }
+  function svc(over) {
+    const o = over || {};
+    return {
+      autoPick: Object.assign({
+        getResult: vi.fn(() => REC), ensurePick: vi.fn(async () => ({ ok: true, record: REC })), isStale: vi.fn(() => false),
+        prepareForItems: vi.fn(async () => ({ prepared: 0 })), previewRecord: vi.fn(),
+      }, o.autoPick || {}),
+      facts: Object.assign({ ticketFor: vi.fn(() => ({ ticket: TICKET })) }, o.facts || {}),
+      atDealer: o.atDealer,
+    };
+  }
+  function mk(o) {
+    const x = o || {};
+    const slack = fakeSlack();
+    slack.openConversation = vi.fn(async () => 'D0MCS');
+    slack.sendBlocksToChannel = vi.fn(async () => ({ ok: true, ts: '1.1' }));
+    Object.assign(slack, x.slack || {});
+    const ticket = x.ticket || svc();
+    return { slack, ticket, ap: mkAp(x.ap), d: { store: memStore({ contacts: [mcsContact] }), slack, ticket, cluster: { mayRunProduction: () => true }, logger: silent, clock: () => NOW } };
+  }
+
+  it('posts the ticket blocks with the one-line text through sendBlocksToChannel; no text post; deliveredVia blocks', async () => {
+    const m = mk();
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toEqual({ ok: true, status: 'sent_dm', channel: 'slack_mcs' });
+    expect(m.slack.sendBlocksToChannel).toHaveBeenCalledTimes(1);
+    expect(m.slack.sendBlocksToChannel).toHaveBeenCalledWith('D0MCS', TICKET.blocks, TICKET.text);
+    expect(m.slack.sendToChannel).not.toHaveBeenCalled();
+    expect(m.ap.markFollowUpDelivered).toHaveBeenCalledWith(FU_ID, { at: NOW, channel: 'slack_mcs', deliveredVia: 'blocks' });
+    expect(m.ticket.autoPick.ensurePick).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'Slack API error: invalid_blocks', 'Slack API error: invalid_blocks_format', 'Slack API error: invalid_arguments',
+    'Slack API error: msg_too_long', 'blocks too large (45000 chars)', 'too many blocks',
+  ])('a rejected Block Kit post (%s) gets exactly one text-only retry with the fallback text', async (msg) => {
+    const m = mk({ slack: { sendBlocksToChannel: vi.fn(async () => { throw new Error(msg); }) } });
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toEqual({ ok: true, status: 'sent_dm', channel: 'slack_mcs' });
+    expect(m.slack.sendBlocksToChannel).toHaveBeenCalledTimes(1);
+    expect(m.slack.sendToChannel).toHaveBeenCalledTimes(1);
+    expect(m.slack.sendToChannel).toHaveBeenCalledWith('D0MCS', TICKET.fallbackText);
+    expect(m.ap.markFollowUpDelivered).toHaveBeenCalledWith(FU_ID, { at: NOW, channel: 'slack_mcs', deliveredVia: 'text' });
+  });
+
+  it.each(['Slack API error: ratelimited', 'Slack API error: not_authed', 'timeout', 'socket hang up'])(
+    'a transport or other Slack error (%s) is SEND_FAILED with NO text retry', async (msg) => {
+      const m = mk({ slack: { sendBlocksToChannel: vi.fn(async () => { throw new Error(msg); }) } });
+      expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toEqual({ ok: false, code: 'SEND_FAILED' });
+      expect(m.slack.sendToChannel).not.toHaveBeenCalled();
+      expect(m.ap.markFollowUpDelivered).not.toHaveBeenCalled();
+    });
+
+  it('a failed text retry is SEND_FAILED (one block post, one text post, nothing recorded)', async () => {
+    const m = mk({ slack: { sendBlocksToChannel: vi.fn(async () => { throw new Error('Slack API error: invalid_blocks'); }), sendToChannel: vi.fn(async () => { throw new Error('boom'); }) } });
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toEqual({ ok: false, code: 'SEND_FAILED' });
+    expect(m.slack.sendBlocksToChannel).toHaveBeenCalledTimes(1);
+    expect(m.slack.sendToChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('a unit already at a dealer: AT_DEALER, zero posts, never marked sent (a later retry is not a re-record)', async () => {
+    const m = mk({ ap: { unitRow: () => ({ ok: true, row: { equipmentId: '320170', operator: 'EOFE', domicileSite: 'MIMY01', vendor: 'Volvo (ASIST)', workRequestId: 'w1' } }) } });
+    m.d.ticket = m.ticket = svc({ atDealer: (r) => require('../src/dealers/at-dealer').atDealer(r) });
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toEqual({ ok: false, code: 'AT_DEALER' });
+    expect(m.slack.sendBlocksToChannel).not.toHaveBeenCalled();
+    expect(m.slack.sendToChannel).not.toHaveBeenCalled();
+    expect(m.slack.openConversation).not.toHaveBeenCalled();
+    expect(m.ticket.facts.ticketFor).not.toHaveBeenCalled();
+    expect(m.ap.markFollowUpDelivered).not.toHaveBeenCalled();
+  });
+
+  it('the default at-dealer rule is the real one when the service passes none', async () => {
+    const m = mk({ ap: { unitRow: () => ({ ok: true, row: { equipmentId: '9010423', vendor: 'Kenworth (PACCAR)', workRequestId: 'w1' } }) } });
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toEqual({ ok: false, code: 'AT_DEALER' });
+    expect(m.slack.sendBlocksToChannel).not.toHaveBeenCalled();
+  });
+
+  it('a stale stored pick is PICK_STALE: nothing is posted; a fresh one sends', async () => {
+    const stale = mk({ ticket: svc({ autoPick: { isStale: vi.fn(() => true) } }) });
+    expect(await A.sendMcsBuddy(stale.ap, FU_ID, stale.d)).toEqual({ ok: false, code: 'PICK_STALE' });
+    expect(stale.slack.sendBlocksToChannel).not.toHaveBeenCalled();
+    expect(stale.slack.sendToChannel).not.toHaveBeenCalled();
+  });
+
+  it('no stored pick: ensurePick runs once, then the ticket is built from that record', async () => {
+    const t = svc({ autoPick: { getResult: vi.fn(() => null) } });
+    const m = mk({ ticket: t });
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toMatchObject({ ok: true });
+    expect(t.autoPick.ensurePick).toHaveBeenCalledTimes(1);
+    expect(t.autoPick.ensurePick.mock.calls[0][0].item).toMatchObject({ id: FU_ID, followup_id: FU_ID, unit_id: '324040', fingerprint: 'fp-1' });
+    expect(t.facts.ticketFor.mock.calls[0][0].record).toBe(REC);
+  });
+
+  it('ensurePick failing still sends a needs-review ticket (record null)', async () => {
+    const t = svc({ autoPick: { getResult: vi.fn(() => null), ensurePick: vi.fn(async () => ({ ok: false, code: 'NO_DATA' })) } });
+    const m = mk({ ticket: t });
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toMatchObject({ ok: true });
+    expect(t.facts.ticketFor.mock.calls[0][0].record).toBeNull();
+    expect(m.slack.sendBlocksToChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('buildTicket throwing falls back to the legacy text DM (warn), never a crash', async () => {
+    const t = svc({ facts: { ticketFor: vi.fn(() => { throw new Error('bad'); }) } });
+    const m = mk({ ticket: t });
+    expect(await A.sendMcsBuddy(m.ap, FU_ID, m.d)).toMatchObject({ ok: true });
+    expect(m.slack.sendBlocksToChannel).not.toHaveBeenCalled();
+    expect(m.slack.sendToChannel.mock.calls[0][1]).toContain('*324040*');
+  });
+
+  it('the follow-up quote is redacted before it reaches the ticket facts', async () => {
+    const t = svc();
+    const m = mk({ ticket: t });
+    m.ap.mcsFollowUp = () => ({ ok: true, item: Object.assign(board(), { facts: Object.assign(board().facts, { quote: 'call 610-555-1212 or a@b.com now' }) }) });
+    await A.sendMcsBuddy(m.ap, FU_ID, m.d);
+    const q = t.facts.ticketFor.mock.calls[0][0].item.facts.quote;
+    expect(q).not.toMatch(/610-555-1212|a@b\.com/);
+  });
+
+  it('previewMcsTicket reads the same stored pick through the same builder as the send (AC-12)', async () => {
+    const m = mk();
+    const pv = await A.previewMcsTicket(m.ap, { followupId: FU_ID }, m.d);
+    expect(pv).toMatchObject({ ok: true, transient: false, stale: false, text: TICKET.text, blocks: TICKET.blocks });
+    await A.sendMcsBuddy(m.ap, FU_ID, m.d);
+    expect(m.slack.sendBlocksToChannel.mock.calls[0][1]).toEqual(pv.blocks);
+    expect(m.slack.sendBlocksToChannel.mock.calls[0][2]).toBe(pv.text);
+    expect(m.ticket.facts.ticketFor.mock.calls[0][0]).toEqual(m.ticket.facts.ticketFor.mock.calls[1][0]);
+    expect(await A.previewMcsTicket(m.ap, { followupId: 'fu_nope000000000000' }, m.d)).toEqual({ ok: false, code: 'NOT_FOUND' });
+  });
+
+  it('previewMcsTicket: AT_DEALER, PICK_PENDING (nothing stored), stale flag, and the transient unit mode', async () => {
+    const atd = mk({ ap: { unitRow: () => ({ ok: true, row: { equipmentId: '39351', vendor: 'Volvo (ASIST)' } }) } });
+    expect(await A.previewMcsTicket(atd.ap, { followupId: FU_ID }, atd.d)).toMatchObject({ ok: false, code: 'AT_DEALER' });
+    const none = mk({ ticket: svc({ autoPick: { getResult: vi.fn(() => null) } }) });
+    expect(await A.previewMcsTicket(none.ap, { followupId: FU_ID }, none.d)).toEqual({ ok: false, code: 'PICK_PENDING' });
+    const stale = mk({ ticket: svc({ autoPick: { isStale: vi.fn(() => true) } }) });
+    expect(await A.previewMcsTicket(stale.ap, { followupId: FU_ID }, stale.d)).toMatchObject({ ok: true, stale: true });
+    const tr = svc({ autoPick: { previewRecord: vi.fn(async () => ({ ok: true, record: REC, row: { equipmentId: '324040' } })) } });
+    const m = mk({ ticket: tr });
+    expect(await A.previewMcsTicket(m.ap, { unitId: '324040' }, m.d)).toMatchObject({ ok: true, transient: true, stale: false });
+    expect(tr.autoPick.previewRecord).toHaveBeenCalledWith({ unitId: '324040' });
+    expect(m.slack.sendBlocksToChannel).not.toHaveBeenCalled();
+  });
+
+  it('runOnce prepares picks for pending and shadow mcsBuddyEscalation rows only (prepareMcsPicks)', async () => {
+    const t = svc();
+    const items = [Object.assign(board(), { followup_id: 'fu_a' }), Object.assign(board(), { followup_id: 'fu_b', status: 'shadow' }),
+      Object.assign(board(), { followup_id: 'fu_c', status: 'sent_dm' }), Object.assign(board(), { followup_id: 'fu_d', action: 'mcsHveEscalation' })];
+    const ap = {
+      followUpConfig: () => ({ ok: true, config: { shadow: false, actions: {}, aiJudgment: false, aiCommitmentFallback: false } }),
+      followUpBoard: () => ({ ok: true, items }),
+      recordJustMeChannel: () => ({ ok: true }), recordWriteLedger: () => ({ ok: true, changed: 0 }),
+      followUpJudgeable: () => ({ ok: true, items: [] }), commitmentsNeedingAi: () => ({ ok: true, items: [] }), followUpDmDue: () => ({ ok: true, items: [] }),
+    };
+    const d = { ticket: t, store: memStore(), cluster: { mayRunProduction: () => true }, findJustMeChannel, clock: () => NOW, logger: silent, reason: fakeReason() };
+    await A.runOnce(ap, d);
+    expect(t.autoPick.prepareForItems).toHaveBeenCalledTimes(1);
+    expect(t.autoPick.prepareForItems.mock.calls[0][1].map((x) => x.id)).toEqual(['fu_a', 'fu_b']);
+  });
+
+  it('BLOCK_REJECT_RE lists exactly the rejected-payload errors', () => {
+    for (const m of ['Slack API error: invalid_blocks', 'Slack API error: invalid_blocks_format', 'Slack API error: invalid_arguments', 'Slack API error: msg_too_long', 'blocks too large (1 chars)', 'too many blocks']) expect(A.BLOCK_REJECT_RE.test(m)).toBe(true);
+    for (const m of ['Slack API error: ratelimited', 'timeout', 'Slack API error: invalid_blocks_extra', 'xSlack API error: invalid_blocks']) expect(A.BLOCK_REJECT_RE.test(m)).toBe(false);
+  });
+});
 describe('Just Me watcher: the rendered DM enqueues no job (tests/helpers/justme-watch-harness.cjs)', () => {
   let S;
   beforeAll(() => {

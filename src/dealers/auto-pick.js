@@ -17,11 +17,16 @@
  */
 const { pickDealer } = require('../autopilot/dealer-pick');
 const { sameVendor, routeOf } = require('./route');
+const { atDealer } = require('./at-dealer');
 
 const KEY = 'dealerPickResults';
 const CAP = 500;
 const PICK_STALE = 'PICK_STALE';
 const _noop = () => {};
+const _loggedAtDealer = new Set();
+
+/** The follow-up id of a board row (ollowup_id in the real rows, id in older fakes). */
+function _fid(it) { return it && typeof it === 'object' ? String(it.followup_id || it.id || '') : ''; }
 
 function createAutoPick(deps) {
   const d = deps;
@@ -98,10 +103,41 @@ function createAutoPick(deps) {
     }
     const override = d.flags.getOverride(unitId, _journeyKey(row));
     const settings = d.flags.getSettings();
-    const result = pickDealer({
+    const pickInput = {
       unit, origin: { lat: ro.origin.geo[0], lng: ro.origin.geo[1] }, candidates, open,
       openKnown: !!meta.countsAvailable, flags: flagsDoc.byKey || {}, exclude, settings, override,
-    });
+    };
+    // A dealer the vendor notes name wins like the user's pick when it passes the hard filters; otherwise the ticket is
+    // needs-review with the reason and the autopilot alternative (TASK Addition 9). The user's own pick comes first.
+    let namedByNotes = null;
+    let namedFailed = null;
+    const hint = !override && o.item && o.item.facts && typeof o.item.facts.namedDealerHint === 'string' ? o.item.facts.namedDealerHint : '';
+    if (hint) {
+      const nr = locator.dealerByName(hint);
+      const nd = nr && nr.dealer;
+      const cand = nd ? candidates.find((c) => c.key === nd.key) : null;
+      if (cand) {
+        const probe = pickDealer(Object.assign({}, pickInput, { candidates: [cand], override: null }));
+        if (probe.key === cand.key) namedByNotes = { key: cand.key, name: cand.name };
+        else {
+          const why = (probe.removed || []).map((r) => r.why).find(Boolean) || 'it did not pass the dealer filters';
+          const cngWhy = /CNG/.test(why) ? "isn't a CNG dealer (unit is " + (unit.fuel === 'cng' ? 'CNG' : 'fuel unknown, CNG required') + ')' : why;
+          namedFailed = { name: cand.name, reason: 'Notes name ' + cand.name + ', but it ' + (/CNG/.test(why) ? cngWhy : 'was excluded: ' + cngWhy) };
+        }
+      }
+    }
+    const result = pickDealer(namedByNotes ? Object.assign({}, pickInput, { override: namedByNotes.key }) : pickInput);
+    if (namedByNotes) {
+      result.reason = String(result.reason || '').replace(/^your pick/, 'named in the vendor notes');
+      result.notes = (result.notes || []).map((n) => (n === 'your pick (overrides autopilot)' ? 'dealer named in the vendor notes' : n));
+    }
+    if (namedFailed) {
+      result.notes = (result.notes || []).concat(['autopilot alternative shown; ' + namedFailed.reason]);
+      result.alternativeStatus = result.status;
+      result.status = 'needs_review';
+      result.reasonCode = 'NOTES_DEALER_FILTERED';
+      result.reason = namedFailed.reason;
+    }
     if (meta.offline && meta.fetchedAt) result.notes.push('dealer data is an offline copy from ' + meta.fetchedAt);
     let snapshot = null;
     if (result.key) {
@@ -112,11 +148,14 @@ function createAutoPick(deps) {
         snapshot = {
           key: dl.key, name: dl.name, address: dl.address, city: dl.city, state: dl.state, phone: dl.phone, poc: dl.poc,
           tags: dl.tags, unitTypes: dl.unitTypes, pref: pref ? pref.pref : null,
+          hours: dl.hours, franchise: dl.franchise, allMakes: dl.allMakes === true, routeShort: rt.short,
           route: { integrated: rt.integrated, method: rt.method, label: rt.label }, miles: result.miles, open: result.open, geo: dl.geo,
         };
       }
     }
-    return { ok: true, row, unit, fuel, origin: ro.origin, meta, result, snapshot, override: result.reasonCode === 'OVERRIDE' };
+    const sf = result.key ? (flagsDoc.byKey || {})[result.key] : null;
+    const rated = !!(sf && Number.isInteger(Number(sf.stars)) && Number(sf.stars) >= 1 && Number(sf.stars) <= 5);
+    return { ok: true, row, unit, fuel, origin: ro.origin, meta, result, snapshot, rated, namedByNotes, override: !namedByNotes && result.reasonCode === 'OVERRIDE' };
   }
 
   async function pickForUnit(input) {
@@ -128,21 +167,10 @@ function createAutoPick(deps) {
     return { ok: true, status: c.result.status, dealer: c.snapshot, reason: c.result.reason, notes: c.result.notes, result: c.result };
   }
 
-  /** ensurePick({ap, item, force}): item = the follow-up board row {id, unit_id, fingerprint, facts?}. */
-  async function ensurePick(input) {
-    const i = input || {};
-    const item = i.item;
-    if (!item || typeof item !== 'object' || !item.id) return { ok: false, code: 'INVALID_INPUT' };
-    const stored = getResult(item.id);
-    if (stored && !i.force && stored.fingerprint === (item.fingerprint || null)) return { ok: true, record: stored, reused: true };
-    const unitId = item.unit_id || item.unit;
-    const u = i.ap && typeof i.ap.unitRow === 'function' ? i.ap.unitRow(unitId) : null;
-    if (!u || !u.ok) return { ok: false, code: (u && u.code) || 'UNIT_NOT_FOUND' };
-    const c = await _compute(u.row, { item });
-    if (!c.ok) return { ok: false, code: c.code };
-    const record = {
-      followupId: item.id,
-      fingerprint: item.fingerprint || null,
+  function _record(c, fid, item, unitId) {
+    return {
+      followupId: fid,
+      fingerprint: (item && item.fingerprint) || null,
       unit: String(unitId),
       computedAt: now(),
       locatorUpdated: c.meta.dealersUpdated || null,
@@ -158,13 +186,60 @@ function createAutoPick(deps) {
         usedLastResort: c.result.usedLastResort, fallbackNearest: c.result.fallbackNearest,
       },
       override: c.override,
+      namedByNotes: c.namedByNotes,
+      rated: c.rated,
       drivable: null,
       ticketOptions: { readyForPickup: null, drivable: null },
     };
+  }
+
+  async function _drivable(row) {
+    if (d.ticketFacts && typeof d.ticketFacts.prepare === 'function') {
+      try { return (await d.ticketFacts.prepare(row)).drivable; } catch (_) { return null; }
+    }
+    return null;
+  }
+
+  /** ensurePick({ap, item, force}): item = the follow-up board row {followup_id|id, unit_id, fingerprint, facts?}. */
+  async function ensurePick(input) {
+    const i = input || {};
+    const item = i.item;
+    if (!item || typeof item !== 'object' || !_fid(item)) return { ok: false, code: 'INVALID_INPUT' };
+    const fid = _fid(item);
+    const stored = getResult(fid);
+    if (stored && !i.force && stored.fingerprint === (item.fingerprint || null)) return { ok: true, record: stored, reused: true };
+    const unitId = item.unit_id || item.unit;
+    const u = i.ap && typeof i.ap.unitRow === 'function' ? i.ap.unitRow(unitId) : null;
+    if (!u || !u.ok) return { ok: false, code: (u && u.code) || 'UNIT_NOT_FOUND' };
+    // A unit already at a dealer gets no ticket and no stored pick (DESIGN 9.1a).
+    const ad = (d.atDealer || atDealer)(u.row);
+    if (ad.atDealer) {
+      if (!_loggedAtDealer.has(fid)) { _loggedAtDealer.add(fid); log.info('[auto-pick] at a dealer, no ticket: ' + ad.why); }
+      return { ok: false, code: 'AT_DEALER', why: ad.why };
+    }
+    const c = await _compute(u.row, { item });
+    if (!c.ok) return { ok: false, code: c.code };
+    const record = _record(c, fid, item, unitId);
+    record.drivable = await _drivable(u.row);
+    const prior = stored && stored.ticketOptions ? stored.ticketOptions : null;
+    if (prior && stored.fingerprint === record.fingerprint) record.ticketOptions = { readyForPickup: prior.readyForPickup === undefined ? null : prior.readyForPickup, drivable: prior.drivable === undefined ? null : prior.drivable };
     _store(record);
     return { ok: true, record, reused: false };
   }
 
+  /** previewRecord({unitId}): the pick record for a unit, NOT stored (the Dealers tab ticket preview, transient mode). */
+  async function previewRecord(input) {
+    const unitId = input && input.unitId;
+    const row = (d.fleetRows() || []).find((r) => r && String(r.equipmentId) === String(unitId));
+    if (!row) return { ok: false, code: 'UNIT_NOT_FOUND' };
+    const ad = (d.atDealer || atDealer)(row);
+    if (ad.atDealer) return { ok: false, code: 'AT_DEALER', why: ad.why };
+    const c = await _compute(row, {});
+    if (!c.ok) return { ok: false, code: c.code };
+    const record = _record(c, 'transient:' + String(unitId), null, unitId);
+    record.drivable = await _drivable(row);
+    return { ok: true, record, row };
+  }
   const recompute = (input) => ensurePick(Object.assign({}, input, { force: true }));
 
   /** Pick rows for the pending/shadow mcsBuddyEscalation items that have no stored result (cap 10, errors swallowed). */
@@ -174,7 +249,7 @@ function createAutoPick(deps) {
     for (const it of Array.isArray(items) ? items : []) {
       if (n >= cap) break;
       if (!it || it.action !== 'mcsBuddyEscalation' || (it.status !== 'pending' && it.status !== 'shadow')) continue;
-      const s = getResult(it.id);
+      const s = getResult(_fid(it));
       if (s && s.fingerprint === (it.fingerprint || null)) continue;
       n++;
       try { await ensurePick({ ap, item: it }); } catch (e) { log.warn('[auto-pick] row skipped: ' + (e && e.code || 'ERR')); }
@@ -205,7 +280,20 @@ function createAutoPick(deps) {
     return d.flags.clearOverride(id);
   }
 
-  return { ensurePick, recompute, pickForUnit, getResult, isStale, prepareForItems, setOverride, clearOverride, PICK_STALE };
+  /** Per-ticket options on the stored record (9.6): readyForPickup boolean|null, drivable 'Yes'|'No'|'Unknown'|null. Never recomputes the pick. */
+  function setTicketOption(input) {
+    const i = input || {};
+    const rec = getResult(i.followupId);
+    if (!rec) return { ok: false, code: 'NOT_FOUND' };
+    const opts = Object.assign({ readyForPickup: null, drivable: null }, rec.ticketOptions || {});
+    if (i.readyForPickup !== undefined) opts.readyForPickup = i.readyForPickup;
+    if (i.drivable !== undefined) opts.drivable = i.drivable;
+    rec.ticketOptions = opts;
+    _store(rec);
+    return { ok: true, record: rec };
+  }
+
+  return { ensurePick, recompute, previewRecord, pickForUnit, getResult, isStale, prepareForItems, setOverride, clearOverride, setTicketOption, PICK_STALE };
 }
 
 let _singleton = null;
@@ -222,6 +310,7 @@ function getAutoPick() {
     flags: require('./flags-store').createFlagsStore({ store }),
     siteVendors: require('./site-vendors').getSiteVendors(),
     vinFuel: require('./vin-fuel').getVinFuel(),
+    ticketFacts: require('./ticket-facts').getTicketFacts(),
     journeyKeyOf: require('../autopilot/offsite-followup').journeyKeyOf,
     fleetRows: () => { const f = store.load('fleetData', null); return f && Array.isArray(f.rows) ? f.rows : []; },
     logger: logger || undefined,

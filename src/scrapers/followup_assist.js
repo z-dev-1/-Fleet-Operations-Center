@@ -538,7 +538,112 @@ function mcsBuddiesOf(list, unitCtx) {
 // At most one MCS Buddy DM per follow-up id in this process: _mcsInFlight refuses a second call while one runs
 // (IN_FLIGHT), and _mcsSent remembers a DM that went out but was not recorded, so a retry only re-records it.
 const _mcsInFlight = new Set();
-const _mcsSent = new Set();
+// Slack rejected the Block Kit payload itself (the only errors that get the one text-only retry, DESIGN 9.5).
+const BLOCK_REJECT_RE = /^Slack API error: (invalid_blocks|invalid_blocks_format|invalid_arguments|msg_too_long)\b|^blocks too large|^too many blocks/;
+const _loggedAtDealer = new Set();
+
+/**
+ * The ticket service: { autoPick, facts, atDealer? }. deps.ticket overrides it (tests); deps.ticket === null selects the legacy
+ * text DM (_mcsText); by default the real singletons are built lazily on first use.
+ */
+function _ticketService(d) {
+  if (d && d.ticket === null) return null;
+  if (d && d.ticket) return d.ticket;
+  try { return { autoPick: require('../dealers/auto-pick').getAutoPick(), facts: require('../dealers/ticket-facts').getTicketFacts() }; } catch (_) { return null; }
+}
+
+/**
+ * _ticketFor(svc, ap, item, row, d, log) -> { ok:true, ticket } | { ok:false, code:'AT_DEALER'|'PICK_STALE' }.
+ * ticket is null when buildTicket throws (the caller falls back to the legacy text, logged warn). A missing stored pick runs
+ * ensurePick once (a user click may use the network); if that fails the ticket is built as needs-review.
+ */
+async function _ticketFor(svc, ap, item, row, d, log) {
+  const fid = _s(item.followup_id || item.id);
+  const atd = svc.atDealer || ((r) => require('../dealers/at-dealer').atDealer(r));
+  if (row) {
+    let ad = { atDealer: false };
+    try { ad = atd(row) || ad; } catch (_) { ad = { atDealer: false }; }
+    if (ad.atDealer) {
+      if (!_loggedAtDealer.has(fid)) { _loggedAtDealer.add(fid); log.info('[followup-assist] unit is already at a dealer (' + ad.why + ') — no ticket'); }
+      return { ok: false, code: 'AT_DEALER' };
+    }
+  }
+  const board = { id: fid, followup_id: fid, unit_id: item.unit_id, fingerprint: item.fingerprint || null, facts: item.facts, action: item.action, status: item.status };
+  let rec = null;
+  try { rec = svc.autoPick.getResult(fid) || null; } catch (_) { rec = null; }
+  if (rec && rec.fingerprint !== (item.fingerprint || null)) rec = null;
+  if (!rec) {
+    try {
+      const e = await svc.autoPick.ensurePick({ ap, item: board });
+      if (e && e.ok) rec = e.record;
+      else if (e && e.code === 'AT_DEALER') return { ok: false, code: 'AT_DEALER' };
+      else log.warn('[followup-assist] pick unavailable: ' + _s(e && e.code).slice(0, 40));
+    } catch (e) { log.warn('[followup-assist] pick failed: ' + _s(e && e.code).slice(0, 40)); }
+  } else if (svc.autoPick.isStale(rec)) {
+    log.info('[followup-assist] stored pick is stale — not sent');
+    return { ok: false, code: 'PICK_STALE' };
+  }
+  try { return { ok: true, ticket: _buildTicket(svc, rec, item, row, d) }; } catch (_) {
+    log.warn('[followup-assist] ticket build failed — legacy text used');
+    return { ok: true, ticket: null };
+  }
+}
+
+/** The one ticket build used by the send and the preview, so they cannot disagree (AC-12). The quote is redacted here. */
+function _buildTicket(svc, record, item, row, d) {
+  const f0 = _isObj(item.facts) ? item.facts : {};
+  const clean = Object.assign({}, item, { facts: Object.assign({}, f0, { quote: _s(f0.quote).trim() ? _clean(f0.quote, MCS_QUOTE_MAX, d) : null }) });
+  return svc.facts.ticketFor({ record, item: clean, row: row || {} }).ticket;
+}
+
+/**
+ * previewMcsTicket(ap, input, deps) -> { ok:true, head, text, blocks, pick, transient, stale, options, pickedAt } | { ok:false, code }.
+ * input: { followupId } reads the stored pick of a board row (never fetches); { unitId } builds a transient pick for the Dealers
+ * tab (not stored). The same _buildTicket as the send. AT_DEALER, NOT_FOUND, PICK_PENDING (no stored pick yet).
+ */
+async function previewMcsTicket(ap, input, deps) {
+  const d = deps || {};
+  const svc = _ticketService(d);
+  if (!svc) return { ok: false, code: 'UNAVAILABLE' };
+  const atd = svc.atDealer || ((r) => require('../dealers/at-dealer').atDealer(r));
+  const i = _isObj(input) ? input : {};
+  let rec = null; let item = null; let row = null; let transient = false;
+  if (typeof i.followupId === 'string') {
+    const b = ap.followUpBoard();
+    const all = b && b.ok !== false ? [].concat(Array.isArray(b.items) ? b.items : [], Array.isArray(b.recent) ? b.recent : []) : [];
+    const it = all.find((x) => _isObj(x) && (x.followup_id === i.followupId || x.id === i.followupId));
+    if (!it || it.action !== 'mcsBuddyEscalation') return { ok: false, code: 'NOT_FOUND' };
+    item = it;
+    const u = ap.unitRow(_s(it.unit_id));
+    row = u && u.ok && _isObj(u.row) ? u.row : null;
+    if (row) { const ad = atd(row) || {}; if (ad.atDealer) return { ok: false, code: 'AT_DEALER', why: ad.why || null }; }
+    rec = svc.autoPick.getResult(i.followupId) || null;
+    if (!rec || rec.fingerprint !== (it.fingerprint || null)) return { ok: false, code: 'PICK_PENDING' };
+  } else {
+    transient = true;
+    const r = await svc.autoPick.previewRecord({ unitId: _s(i.unitId) });
+    if (!r.ok) return r;
+    rec = r.record; row = r.row;
+    item = { followup_id: null, unit_id: _s(i.unitId), facts: {}, action: 'mcsBuddyEscalation' };
+  }
+  let ticket;
+  try { ticket = _buildTicket(svc, rec, item, row, d); } catch (_) { return { ok: false, code: 'BUILD_FAILED' }; }
+  const stale = !transient && svc.autoPick.isStale(rec);
+  return { ok: true, head: ticket.head, text: ticket.text, blocks: ticket.blocks, fallbackText: ticket.fallbackText, pick: rec, transient, stale, options: rec.ticketOptions || { readyForPickup: null, drivable: null } };
+}
+
+/** prepareMcsPicks: stored picks for the pending and shadow mcsBuddyEscalation rows (cap 10 per pass, errors swallowed). */
+async function _prepareMcsPicks(ap, d) {
+  if (typeof ap.followUpBoard !== 'function') return;
+  const board = ap.followUpBoard();
+  const items = board && board.ok !== false && Array.isArray(board.items)
+    ? board.items.filter((x) => _isObj(x) && x.action === 'mcsBuddyEscalation' && (x.status === 'pending' || x.status === 'shadow')) : [];
+  if (!items.length) return;
+  const svc = _ticketService(d);
+  if (!svc || !svc.autoPick || typeof svc.autoPick.prepareForItems !== 'function') return;
+  await svc.autoPick.prepareForItems(ap, items.map((x) => Object.assign({}, x, { id: _s(x.followup_id || x.id) })));
+}
+const _mcsSent = new Map();   // followupId -> 'blocks' | 'text' (how the DM that went out was delivered)
 
 async function sendMcsBuddy(ap, followupId, deps) {
   if (typeof followupId !== 'string' || !MCS_FU_ID_RE.test(followupId)) return { ok: false, code: 'INVALID_INPUT' };
@@ -549,7 +654,10 @@ async function sendMcsBuddy(ap, followupId, deps) {
 
 function _markMcsDelivered(ap, followupId, d, log) {
   const clock = _dep(d, 'clock', () => Date.now);
-  const m = ap.markFollowUpDelivered(followupId, { at: clock(), channel: 'slack_mcs' });
+  const via = _mcsSent.get(followupId);
+  const info = { at: clock(), channel: 'slack_mcs' };
+  if (via) info.deliveredVia = via;
+  const m = ap.markFollowUpDelivered(followupId, info);
   if (!m || !m.ok) { log.warn('[followup-assist] MCS Buddy DM sent but not recorded: ' + ((m && m.code) || 'UNKNOWN')); return { ok: false, code: 'NOT_RECORDED', sent: true }; }
   _mcsSent.delete(followupId);
   return { ok: true, status: 'sent_dm', channel: 'slack_mcs' };
@@ -585,6 +693,16 @@ async function _sendMcsOnce(ap, followupId, deps) {
     const buddies = mcsBuddiesOf(contacts, unitCtx);
     if (buddies.length === 0) { log.info('[followup-assist] no MCS Buddy covers this unit scope — not sent'); return { ok: false, code: 'NO_MCS_BUDDY_FOR_SCOPE' }; }
     if (buddies.length > 1) { log.info('[followup-assist] multiple MCS Buddies assigned — not sent'); return { ok: false, code: 'MULTIPLE_MCS_BUDDIES' }; }
+    // The DEALER WO REQUEST ticket (DESIGN 9): a unit already at a dealer gets none, a stale pick is not sent.
+    let tk = null;
+    if (it.item.action !== 'mcsHveEscalation') {
+      const svc = _ticketService(d);
+      if (svc) {
+        const tr = await _ticketFor(svc, ap, it.item, row, d, log);
+        if (!tr.ok) return tr;
+        tk = tr.ticket;
+      }
+    }
     const slack = _dep(d, 'slack', () => require('./slack_send'));
     let auth;
     try { auth = await slack.checkLiveAuth(); } catch (_) { auth = null; }
@@ -595,14 +713,30 @@ async function _sendMcsOnce(ap, followupId, deps) {
       : _mcsText(Object.assign({}, f, {
         unit: _s(f.unit || it.item.unit_id), quote: _s(f.quote).trim() ? _clean(f.quote, MCS_QUOTE_MAX, d) : null,
       }));
+    let sentVia = null;
     try {
       const channelId = await slack.openConversation({ id: buddies[0].slackId.trim(), type: 'user' });
-      await slack.sendToChannel(channelId, text);
+      if (tk && typeof slack.sendBlocksToChannel === 'function') {
+        try {
+          await slack.sendBlocksToChannel(channelId, tk.blocks, tk.text);
+          sentVia = 'blocks';
+        } catch (e) {
+          // One text-only retry, only for a rejected Block Kit payload. A timeout or any other Slack error may have been
+          // accepted by Slack, so it is never retried (it would double-post).
+          if (!BLOCK_REJECT_RE.test(_s(e && e.message))) throw e;
+          log.warn('[followup-assist] Block Kit rejected, text fallback');
+          await slack.sendToChannel(channelId, tk.fallbackText);
+          sentVia = 'text';
+        }
+      } else {
+        await slack.sendToChannel(channelId, tk ? tk.fallbackText : text);
+        if (tk) sentVia = 'text';
+      }
     } catch (_) {
       log.warn('[followup-assist] MCS Buddy DM failed');
       return { ok: false, code: 'SEND_FAILED' };
     }
-    _mcsSent.add(followupId);
+    _mcsSent.set(followupId, sentVia);
     return _markMcsDelivered(ap, followupId, d, log);
   } catch (e) {
     log.warn('[followup-assist] MCS Buddy send failed: ' + ((e && e.code) || 'INTERNAL'));
@@ -644,6 +778,7 @@ async function runOnce(ap, deps) {
     } catch (_) { items = []; }
     const out = { ok: true, imported: 0, judged: 0, commitments: 0, commitmentsTried: 0, dms: 0, aiRefused: null };
     out.imported = _importWriteGate(ap, items, d).imported;
+    try { await _prepareMcsPicks(ap, d); } catch (_) { _logger(d).warn('[followup-assist] pick preparation failed'); }
     await _judgeStep(ap, cfg, d, now, out);
     await _commitmentStep(ap, cfg, d, now, out);
     await _dmStep(ap, cfg, d, now, ch, out);
@@ -683,6 +818,6 @@ function start(ctx, deps) {
 function _resetForTests() { _started = false; _busy = false; _mcsInFlight.clear(); _mcsSent.clear(); }
 
 module.exports = {
-  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText, _mcsText, _hveText, mcsBuddiesOf, sendMcsBuddy,
+  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText, _mcsText, _hveText, mcsBuddiesOf, sendMcsBuddy, previewMcsTicket, BLOCK_REJECT_RE,
   FIRST_RUN_MS, INTERVAL_MS, STATE_MAP, MCS_CONTACTS_KEY, _resetForTests,
 };
