@@ -52,6 +52,18 @@ function registerDealersHandlers(ctx, deps) {
 
   handle('dealers:search', async (_e, query) => locator.listForOrigin(query));
 
+  // Sites model: fleet domiciles merged with domicile contacts (no gate code or key values).
+  handle('dealers:sites', async (_e, input) => {
+    if (input != null && (!_isPlain(input) || Object.keys(input).length)) return bad('input');
+    return locator.sitesModel();
+  });
+
+  // Down units for the unit picker (no VIN beyond the last 6, no gate code or keys).
+  handle('dealers:units', async (_e, input) => {
+    if (input != null && (!_isPlain(input) || Object.keys(input).length)) return bad('input');
+    return { ok: true, units: locator.downUnits() };
+  });
+
   handle('dealers:by-name', async (_e, input) => {
     if (!_isPlain(input)) return bad('input');
     const extra = _extraKey(input, ['name', 'siteCode']);

@@ -96,6 +96,30 @@ function routeOf(dealer) {
   };
 }
 
+// Vendors that count as a site's 1P primary vendor (DESIGN 25). Narrower than the repo's
+// VENDOR_1P_RE on purpose: "allegiance", "ascend", "mobile" and "onsite" name locator dealers
+// or generic words, so they must never become a site primary (which would exclude them).
+const SITE_PRIMARY_1P_RE = /\bcox\b|amerit|\bta\b|travel\s*centers|velociti|road\s*ready|goodyear/i;
+
+const UNIT_NETWORK = {
+  VOLVO: 'volvo',
+  KENWORTH: 'paccar', PETERBILT: 'paccar', PACCAR: 'paccar',
+  FREIGHTLINER: 'dtna', 'WESTERN STAR': 'dtna', DAIMLER: 'dtna', DTNA: 'dtna',
+};
+
+/** unit make (any case) -> 'volvo'|'paccar'|'dtna'|null, for the "<MAKE> NETWORK" badge. */
+function networkOfMake(make) {
+  return UNIT_NETWORK[String(make || '').trim().toUpperCase()] || null;
+}
+
+/** unitTypeOf(assetType): trailer | hostler | tractor (port of the prototype's mapType). */
+function unitTypeOf(assetType) {
+  const s = String(assetType || '');
+  if (/trailer/i.test(s)) return 'trailer';
+  if (/hostler|yard|terminal/i.test(s)) return 'hostler';
+  return 'tractor';
+}
+
 function networkOf(dealer) {
   const tags = _tags(dealer);
   if (tags.includes('partner-volvo-uptime')) return 'volvo';
@@ -127,5 +151,6 @@ function sameVendor(vendorName, dealerName) {
 }
 
 module.exports = {
-  normName, dealerKey, dealerMakes, routeOf, networkOf, sameVendor, KNOWN_MAKES, METHOD_LABELS,
+  normName, dealerKey, dealerMakes, routeOf, networkOf, networkOfMake, unitTypeOf, sameVendor,
+  SITE_PRIMARY_1P_RE, KNOWN_MAKES, METHOD_LABELS,
 };

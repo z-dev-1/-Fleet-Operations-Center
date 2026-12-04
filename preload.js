@@ -694,6 +694,8 @@ expose('dealers', {
   status:   ()      => ipcRenderer.invoke('dealers:status'),
   refresh:  (o)     => ipcRenderer.invoke('dealers:refresh', o),
   search:   (q)     => ipcRenderer.invoke('dealers:search', q),
+  sites:    ()      => ipcRenderer.invoke('dealers:sites'),
+  units:    ()      => ipcRenderer.invoke('dealers:units'),
   byName:   (o)     => ipcRenderer.invoke('dealers:by-name', o),
   siteInfo: (o)     => ipcRenderer.invoke('dealers:site-info', o),
 });

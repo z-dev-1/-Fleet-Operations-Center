@@ -35,6 +35,7 @@ function setup(over) {
   const store = o.store || memStore();
   const loc = createLocator({
     httpGet, now: () => t.now, store, fleetRows: () => o.rows || [], flags: o.flags, settings: o.settings,
+    geocoder: o.geocoder, contacts: o.contacts ? () => o.contacts : undefined, fuelOf: o.fuelOf,
   });
   return { loc, t, calls, net, store };
 }
@@ -318,7 +319,7 @@ describe('listForOrigin (site origin)', () => {
     expect(all.dealers.find((c) => c.name === 'Coopersburg Kenworth').excludedWhy).toBe('Turned off by you');
   });
 
-  it('a site that is not in the locator has no origin yet (geocode arrives in a later slice)', async () => {
+  it('a site that is not in the locator and has no Contact Book address shows no origin (BUF)', async () => {
     const { loc } = setup();
     const r = await loc.listForOrigin({ mode: 'site', siteCode: 'BUF' });
     expect(r.ok).toBe(true);
@@ -352,5 +353,221 @@ describe('validateQuery (3.5)', () => {
     expect(validateQuery({ mode: 'site', siteCode: 'A', filters: { radiusMi: 1 } }).query.filters.radiusMi).toBe(5);
     expect(validateQuery({ mode: 'site', siteCode: 'A', filters: { bogus: 1 } }).ok).toBe(false);
     expect(validateQuery({ mode: 'site', siteCode: 'A' }).query.filters.radiusMi).toBe(60);
+  });
+});
+
+// ── Slice 3: origin auto-detect, geocode fallback, Sites model, unit mode ─────────────────
+function fakeGeocoder(map) {
+  const calls = [];
+  return {
+    calls,
+    geocode: async (addr) => {
+      calls.push(addr);
+      const r = map(addr);
+      return r;
+    },
+  };
+}
+const dom = (name, o) => Object.assign({ id: 'c-' + name, type: 'domicile', name }, o);
+
+describe('origin auto-detect (AC-5, AC-6)', () => {
+  it('locator sites (ABE40, PHL40) use the locator geo with PREF badges and never geocode', async () => {
+    const geocoder = fakeGeocoder(() => ({ ok: true, lat: 1, lng: 1 }));
+    const { loc } = setup({ geocoder });
+    const abe = await loc.listForOrigin({ mode: 'site', siteCode: 'ABE40', filters: { radiusMi: 100 } });
+    expect(abe.origin).toMatchObject({ kind: 'locator', how: 'locator', siteCode: 'ABE40' });
+    expect(abe.dealers.find((c) => c.name === 'Transedge Truck Centers - Allentown')).toMatchObject({ pref: '3', prefLabel: 'PREF #3' });
+    const phl = await loc.listForOrigin({ mode: 'site', siteCode: 'PHL40', filters: { radiusMi: 100 } });
+    expect(phl.origin.kind).toBe('locator');
+    expect(geocoder.calls).toEqual([]);
+  });
+
+  it('an unlisted site geocodes the Contact Book address; no PREF badges, nearest first', async () => {
+    const geocoder = fakeGeocoder(() => ({ ok: true, lat: 40.6, lng: -75.5 }));
+    const contacts = [dom('EOFE01', { street: '1 Warehouse Way', city: 'Allentown', state: 'PA', zip: '18101' })];
+    const { loc } = setup({ geocoder, contacts });
+    const r = await loc.listForOrigin({ mode: 'site', siteCode: 'EOFE01', filters: { radiusMi: 100 } });
+    expect(geocoder.calls).toEqual(['1 Warehouse Way, Allentown, PA 18101']);
+    expect(r.origin).toMatchObject({ kind: 'geocode', how: 'address', label: 'EOFE01' });
+    expect(r.origin.geo).toEqual([40.6, -75.5]);
+    expect(r.onsite).toEqual([]);
+    expect(r.dealers.length).toBeGreaterThan(0);
+    expect(r.dealers.every((c) => c.pref === null)).toBe(true);
+    const open = r.dealers.filter((c) => !c.full);
+    for (let i = 1; i < open.length; i++) expect(open[i].miles).toBeGreaterThanOrEqual(open[i - 1].miles);
+  });
+
+  it('a miss on the full address retries once with "<city>, <state>" (how: city)', async () => {
+    const geocoder = fakeGeocoder((a) => (a === 'Reno, NV' ? { ok: true, lat: 39.5, lng: -119.8 } : { ok: true, miss: true }));
+    const contacts = [dom('ROC5', { street: 'Nowhere Pkwy', city: 'Reno', state: 'NV', zip: '89501' })];
+    const { loc } = setup({ geocoder, contacts });
+    const r = await loc.listForOrigin({ mode: 'site', siteCode: 'ROC5' });
+    expect(geocoder.calls).toEqual(['Nowhere Pkwy, Reno, NV 89501', 'Reno, NV']);
+    expect(r.origin).toMatchObject({ kind: 'geocode', how: 'city' });
+  });
+
+  it('a double miss is kind none (ADDRESS_NOT_FOUND)', async () => {
+    const geocoder = fakeGeocoder(() => ({ ok: true, miss: true }));
+    const contacts = [dom('SHIL01', { street: 'x', city: 'Y', state: 'IL' })];
+    const { loc } = setup({ geocoder, contacts });
+    const r = await loc.listForOrigin({ mode: 'site', siteCode: 'SHIL01' });
+    expect(r.origin).toMatchObject({ kind: 'none', reason: 'ADDRESS_NOT_FOUND' });
+  });
+
+  it('BUF and YTSC01 with no address show "No address yet" (kind none, NO_ADDRESS) and never geocode', async () => {
+    const geocoder = fakeGeocoder(() => ({ ok: true, lat: 1, lng: 1 }));
+    const contacts = [dom('BUF', {}), dom('YTSC01', { street: '  ', city: '' })];
+    const { loc } = setup({ geocoder, contacts });
+    for (const code of ['BUF', 'YTSC01']) {
+      const r = await loc.listForOrigin({ mode: 'site', siteCode: code });
+      expect(r.origin).toMatchObject({ kind: 'none', reason: 'NO_ADDRESS' });
+      expect(r.dealers).toEqual([]);
+    }
+    expect(geocoder.calls).toEqual([]);
+  });
+
+  it('geocoder failure and pause are returned as errors, not thrown', async () => {
+    const contacts = [dom('MIMY01', { street: '1 A St', city: 'Miami', state: 'FL' })];
+    let err = 'GEOCODE_PAUSED';
+    const geocoder = fakeGeocoder(() => ({ ok: false, error: err }));
+    const { loc } = setup({ geocoder, contacts });
+    expect(await loc.listForOrigin({ mode: 'site', siteCode: 'MIMY01' })).toMatchObject({ ok: false, code: 'GEOCODE_PAUSED' });
+    err = 'GEOCODE_FAILED';
+    expect(await loc.listForOrigin({ mode: 'site', siteCode: 'MIMY01' })).toMatchObject({ ok: false, code: 'GEOCODE_FAILED' });
+  });
+
+  it('AC-6: when the locator later lists the site, the next search uses the locator geo with no code change', async () => {
+    const geocoder = fakeGeocoder(() => ({ ok: true, lat: 40.6, lng: -75.5 }));
+    const contacts = [dom('EOFE01', { street: '1 Warehouse Way', city: 'Allentown', state: 'PA' })];
+    const s = setup({ geocoder, contacts });
+    expect((await s.loc.listForOrigin({ mode: 'site', siteCode: 'EOFE01' })).origin.kind).toBe('geocode');
+    s.net.data.sites.EOFE01 = { code: 'EOFE01', address: '1 Warehouse Way', geo: '40.61, -75.51', fasName: 'X', region: '' };
+    s.net.data.assignments.push({ site: 'EOFE01', dealer: 'Coopersburg Kenworth', preference: '1' });
+    s.t.now += 11 * 60_000;
+    const r = await s.loc.listForOrigin({ mode: 'site', siteCode: 'EOFE01', filters: { radiusMi: 300 } });
+    expect(r.origin).toMatchObject({ kind: 'locator', siteCode: 'EOFE01' });
+    expect(r.dealers.find((c) => c.name === 'Coopersburg Kenworth').pref).toBe('1');
+  });
+
+  it('address mode geocodes the typed address; latlng mode needs no geocoder', async () => {
+    const geocoder = fakeGeocoder(() => ({ ok: true, lat: 40.6, lng: -75.5 }));
+    const { loc } = setup({ geocoder });
+    const a = await loc.listForOrigin({ mode: 'address', address: '1 Main St, Allentown PA' });
+    expect(a.origin).toMatchObject({ kind: 'geocode', label: '1 Main St, Allentown PA' });
+    const ll = await loc.listForOrigin({ mode: 'latlng', lat: 40.6, lng: -75.5 });
+    expect(ll.origin).toMatchObject({ kind: 'latlng', geo: [40.6, -75.5] });
+    expect(geocoder.calls).toHaveLength(1);
+  });
+
+  it('without a geocoder an unlisted site is kind none (GEOCODER_UNAVAILABLE)', async () => {
+    const contacts = [dom('EOFE01', { street: '1 A St', city: 'X', state: 'PA' })];
+    const { loc } = setup({ contacts });
+    expect((await loc.listForOrigin({ mode: 'site', siteCode: 'EOFE01' })).origin.reason).toBe('GEOCODER_UNAVAILABLE');
+  });
+});
+
+describe('unit mode (main loads the row)', () => {
+  const rows = [
+    { equipmentId: 'T100', manufacturer: 'Volvo', assetType: 'Tractor', domicileSite: 'ABE40', assetLatLng: { lat: 40.62, lng: -75.44 }, lifecycleState: 'Unavailable', operator: 'ABCD', vin: '1XKAD49X5LJ123456' },
+    { equipmentId: 'T200', manufacturer: 'Kenworth', assetType: 'Trailer', domicileSite: 'ABE40', lifecycleState: 'Unavailable' },
+    { equipmentId: 'T300', manufacturer: 'Mack', assetType: 'Tractor', lifecycleState: 'Available' },
+  ];
+
+  it('uses the unit GPS as the origin; make and type come from the row', async () => {
+    const { loc } = setup({ rows });
+    const r = await loc.listForOrigin({ mode: 'unit', unitId: 'T100', filters: { radiusMi: 100 } });
+    expect(r.origin).toMatchObject({ kind: 'gps', how: 'gps' });
+    expect(r.unit).toEqual({ id: 'T100', make: 'VOLVO', type: 'tractor', site: 'ABE40' });
+    expect(r.dealers.length).toBeGreaterThan(0);
+  });
+
+  it('without GPS it falls back to the unit domicile site and sets the trailer type', async () => {
+    const { loc } = setup({ rows });
+    const r = await loc.listForOrigin({ mode: 'unit', unitId: 'T200', filters: { radiusMi: 100 } });
+    expect(r.origin).toMatchObject({ kind: 'locator', siteCode: 'ABE40' });
+    expect(r.unit.type).toBe('trailer');
+  });
+
+  it('an unknown unit is UNIT_NOT_FOUND', async () => {
+    const { loc } = setup({ rows });
+    expect(await loc.listForOrigin({ mode: 'unit', unitId: 'NOPE' })).toMatchObject({ ok: false, code: 'UNIT_NOT_FOUND' });
+  });
+
+  it('flags networkMatch for the unit make (VOLVO unit matches Volvo-network dealers only)', async () => {
+    const s = setup({ rows });
+    s.net.data.dealers['Volvo Uptime Shop'] = { name: 'Volvo Uptime Shop', geo: '40.62, -75.44', tags: ['partner-volvo-uptime'], franchise: 'Volvo' };
+    const r = await s.loc.listForOrigin({ mode: 'unit', unitId: 'T100', filters: { radiusMi: 100 } });
+    expect(r.dealers.find((c) => c.name === 'Volvo Uptime Shop').networkMatch).toBe(true);
+    expect(r.dealers.filter((c) => c.network !== 'volvo').every((c) => c.networkMatch === false)).toBe(true);
+  });
+});
+
+describe('sitesModel (11.2)', () => {
+  const rows = [
+    { equipmentId: 'A', domicileSite: 'ABE40', lifecycleState: 'Unavailable', vendor: 'Amerit Fleet' },
+    { equipmentId: 'B', domicileSite: 'ABE40', lifecycleState: 'Available', vendor: 'Amerit Fleet' },
+    { equipmentId: 'C', domicileSite: 'ABE40', lifecycleState: 'Unavailable', vendor: 'Amerit Fleet' },
+    { equipmentId: 'D', domicileSite: 'ABE40', lifecycleState: 'Available', vendor: 'Some Dealer' },
+    { equipmentId: 'E', domicileSite: 'BUF', lifecycleState: 'Unavailable' },
+  ];
+  const contacts = [
+    dom('ABE40', { street: '1132 North Irving Street', city: 'Allentown', state: 'PA', zip: '18109', gateCode: '#7466', keyLocation: 'lockbox' }),
+    dom('MKC1', { street: '5 Main', city: 'Kansas City', state: 'MO', zip: '64101' }),
+    { id: 'v', type: 'vendor', name: 'ZZZ' },
+  ];
+
+  it('merges fleet domiciles with domicile contacts and reports counts without gate code or key values', async () => {
+    const { loc } = setup({ rows, contacts });
+    const m = await loc.sitesModel();
+    expect(m.ok).toBe(true);
+    expect(m.sites.map((s) => s.code)).toEqual(['ABE40', 'BUF', 'MKC1']);
+    const abe = m.sites.find((s) => s.code === 'ABE40');
+    expect(abe).toMatchObject({ inLocator: true, how: 'locator', down: 2, total: 4, hasGate: true, hasKeys: true, contactId: 'c-ABE40', fasName: 'Z Santiago' });
+    expect(abe.address).toContain('Irving');
+    expect(JSON.stringify(m)).not.toContain('#7466');
+    expect(JSON.stringify(m)).not.toContain('lockbox');
+    const buf = m.sites.find((s) => s.code === 'BUF');
+    expect(buf).toMatchObject({ inLocator: false, how: 'none', address: '', down: 1, total: 1, hasGate: false, contactId: null });
+    expect(m.sites.find((s) => s.code === 'MKC1')).toMatchObject({ inLocator: false, how: 'address', address: '5 Main, Kansas City, MO 64101' });
+  });
+
+  it('primary vendor: on-site locator vendor first, else the fleet-derived 1P vendor ("from your fleet")', async () => {
+    const s = setup({ rows, contacts });
+    s.net.data.assignments.push({ site: 'MKC1', dealer: 'Wichita Kenworth', preference: '0' });
+    s.net.data.sites.MKC1 = { code: 'MKC1', address: '5 Main', geo: '39, -94', fasName: '', region: '' };
+    const m = await s.loc.sitesModel();
+    expect(m.sites.find((x) => x.code === 'MKC1').primaryVendor).toMatchObject({ vendor: 'Wichita Kenworth', source: 'onsite' });
+    expect(m.sites.find((x) => x.code === 'ABE40').primaryVendor).toMatchObject({ vendor: 'Amerit Fleet', source: 'fleet', n: 3 });
+    expect(m.sites.find((x) => x.code === 'BUF').primaryVendor).toBeNull();
+  });
+
+  it('fleetFallbackVendor needs >= 3 rows and >= 40% of vendor-bearing rows; Allegiance never counts', async () => {
+    const mk = (v, n) => Array.from({ length: n }, (_, i) => ({ equipmentId: v + i, domicileSite: 'XX1', vendor: v }));
+    let s = setup({ rows: [...mk('Amerit', 2), ...mk('Other Dealer', 1)] });
+    await s.loc.ensureFresh();
+    expect(s.loc.fleetFallbackVendor('XX1')).toBeNull();
+    s = setup({ rows: [...mk('Amerit', 3), ...mk('Other Dealer', 8)] });
+    expect(s.loc.fleetFallbackVendor('XX1')).toBeNull();
+    s = setup({ rows: [...mk('Allegiance', 5)] });
+    expect(s.loc.fleetFallbackVendor('XX1')).toBeNull();
+    s = setup({ rows: [...mk('TA 378', 4), ...mk('Other Dealer', 1)] });
+    expect(s.loc.fleetFallbackVendor('XX1')).toMatchObject({ name: 'TA 378', source: 'fleet', n: 4 });
+  });
+});
+
+describe('downUnits', () => {
+  it('lists down units with last-6 VIN and the injected fuel; no gate code or keys', () => {
+    const rows = [
+      { equipmentId: 'T100', manufacturer: 'Volvo', assetType: 'Hostler', domicileSite: 'abe40', operator: 'ABCD', vin: '1XKAD49X5LJ123456', lifecycleState: 'Unavailable', gateCode: 'GATE-77' },
+      { equipmentId: 'T200', lifecycleState: 'Available' },
+    ];
+    const { loc } = setup({ rows, fuelOf: () => ({ value: 'cng', source: 'AAP' }) });
+    const u = loc.downUnits();
+    expect(u).toEqual([{ id: 'T100', site: 'ABE40', operator: 'ABCD', make: 'VOLVO', type: 'hostler', vin6: '123456', fuel: { value: 'cng', source: 'AAP' } }]);
+    expect(JSON.stringify(u)).not.toContain('GATE-77');
+  });
+  it('defaults fuel to unknown', () => {
+    const { loc } = setup({ rows: [{ equipmentId: 'T1', lifecycleState: 'Unavailable' }] });
+    expect(loc.downUnits()[0].fuel).toEqual({ value: 'unknown', source: '' });
   });
 });

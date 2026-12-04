@@ -10,12 +10,15 @@
  *                           dealerByName, siteInfo, onsiteVendor, openUnits}
  *   getLocator()          lazily built singleton with real deps
  *
- * deps: { httpGet, now, store, geocoder, fleetRows(), logger, ttlMs,
- *         flags() -> byKey doc, settings() -> {capacity,...} }
+ * deps: { httpGet, now, store, geocoder:{geocode(address)}, fleetRows(), contacts(), logger, ttlMs,
+ *         flags() -> byKey doc, settings() -> {capacity,...}, fuelOf(row) -> {value, source} }
  */
 const { fetchJson } = require('./fetch-json');
 const { validateData, validateCounts, SITE_RE } = require('./validate');
-const { dealerKey, normName, routeOf, networkOf } = require('./route');
+const {
+  dealerKey, normName, routeOf, networkOf, networkOfMake, unitTypeOf, SITE_PRIMARY_1P_RE,
+} = require('./route');
+const { validGps } = require('./unit-location');
 const { phonesOf } = require('./phone');
 const { miles, inRange } = require('./geo');
 
@@ -411,18 +414,85 @@ function createLocator(deps) {
     };
   }
 
-  /** The origin for a validated query. Extended with geocode origins in a later slice. */
-  async function _resolveOrigin(query) {
-    if (query.mode === 'site') {
-      const info = siteInfo(query.siteCode);
-      if (info && info.geo) {
-        return {
-          origin: { kind: 'locator', label: info.code, geo: info.geo, how: 'locator', siteCode: info.code },
-        };
-      }
-      return { origin: { kind: 'none', label: query.siteCode, geo: null, how: 'none', reason: 'SITE_NOT_IN_LOCATOR' } };
+  function _fleetRows() {
+    try {
+      const rows = d.fleetRows ? d.fleetRows() : [];
+      return Array.isArray(rows) ? rows : [];
+    } catch (_) { return []; }
+  }
+
+  function _contacts() {
+    try {
+      const c = d.contacts ? d.contacts() : [];
+      return Array.isArray(c) ? c : [];
+    } catch (_) { return []; }
+  }
+
+  function _domicileContact(code) {
+    const U = String(code || '').trim().toUpperCase();
+    if (!U) return null;
+    return _contacts().find((c) => c && c.type === 'domicile' && String(c.name || '').trim().toUpperCase() === U) || null;
+  }
+
+  /** {full, cityState, street, city, state, zip} from a domicile contact, or null when it has no address. */
+  function _contactAddress(c) {
+    if (!c) return null;
+    const s = (v) => String(v == null ? '' : v).trim();
+    const street = s(c.street); const city = s(c.city); const state = s(c.state); const zip = s(c.zip);
+    if (!street && !city) return null;
+    const full = [street, city, (state + ' ' + zip).trim()].filter(Boolean).join(', ');
+    return { full, cityState: city && state ? city + ', ' + state : null, street, city, state, zip };
+  }
+
+  async function _geocodeOrigin(address, cityState, label) {
+    if (!d.geocoder) return { origin: { kind: 'none', label, geo: null, how: 'none', reason: 'GEOCODER_UNAVAILABLE' } };
+    const r = await d.geocoder.geocode(address);
+    if (!r || !r.ok) return { error: { code: (r && r.error) || 'GEOCODE_FAILED' } };
+    if (!r.miss) return { origin: { kind: 'geocode', label, geo: [r.lat, r.lng], how: 'address', address } };
+    if (cityState) {
+      const r2 = await d.geocoder.geocode(cityState);
+      if (!r2 || !r2.ok) return { error: { code: (r2 && r2.error) || 'GEOCODE_FAILED' } };
+      if (!r2.miss) return { origin: { kind: 'geocode', label, geo: [r2.lat, r2.lng], how: 'city', address: cityState } };
     }
-    return { origin: { kind: 'none', label: '', geo: null, how: 'none', reason: 'MODE_NOT_SUPPORTED' } };
+    return { origin: { kind: 'none', label, geo: null, how: 'none', reason: 'ADDRESS_NOT_FOUND' } };
+  }
+
+  /** 3.4 steps 1-3: locator site, else geocode of the Contact Book address, else none. */
+  async function _originForSite(code) {
+    const U = String(code).toUpperCase();
+    const info = siteInfo(U);
+    if (info && info.geo) {
+      return { origin: { kind: 'locator', label: info.code, geo: info.geo, how: 'locator', siteCode: info.code } };
+    }
+    const a = _contactAddress(_domicileContact(U));
+    if (!a) return { origin: { kind: 'none', label: U, geo: null, how: 'none', reason: 'NO_ADDRESS' } };
+    return _geocodeOrigin(a.full, a.cityState, U);
+  }
+
+  /** The origin for a validated query: {origin, unit?, unitType?} or {error:{code}}. */
+  async function _resolveOrigin(query) {
+    if (query.mode === 'site') return _originForSite(query.siteCode);
+    if (query.mode === 'address') return _geocodeOrigin(query.address, null, query.address);
+    if (query.mode === 'latlng') {
+      return { origin: { kind: 'latlng', label: query.lat.toFixed(4) + ', ' + query.lng.toFixed(4), geo: [query.lat, query.lng], how: 'latlng' } };
+    }
+    // mode 'unit': main loads the row; the renderer cannot supply make or type.
+    const row = _fleetRows().find((r) => r && String(r.equipmentId) === query.unitId);
+    if (!row) return { error: { code: 'UNIT_NOT_FOUND' } };
+    const unit = {
+      id: String(row.equipmentId),
+      make: String(row.manufacturer || row.make || '').trim().toUpperCase(),
+      type: unitTypeOf(row.assetType),
+      site: String(row.domicileSite || '').trim().toUpperCase(),
+    };
+    const gps = row.assetLatLng && typeof row.assetLatLng === 'object'
+      ? { lat: Number(row.assetLatLng.lat), lng: Number(row.assetLatLng.lng) } : null;
+    if (gps && validGps(gps.lat, gps.lng)) {
+      return { origin: { kind: 'gps', label: 'GPS', geo: [gps.lat, gps.lng], how: 'gps' }, unit, unitType: unit.type };
+    }
+    if (!unit.site) return { origin: { kind: 'none', label: '', geo: null, how: 'none', reason: 'NO_SITE' }, unit, unitType: unit.type };
+    const r = await _originForSite(unit.site);
+    return Object.assign({}, r, { unit, unitType: unit.type });
   }
 
   /** listForOrigin(query) -> Result (DESIGN 3.1). */
@@ -433,11 +503,12 @@ function createLocator(deps) {
     const meta = await ensureFresh();
     if (!state) return { ok: false, code: 'NO_DATA', meta };
     const resolved = await _resolveOrigin(query);
-    if (resolved.error) return Object.assign({ ok: false, meta }, resolved.error);
+    if (resolved.error) return { ok: false, code: resolved.error.code, meta };
     const origin = resolved.origin;
     const unitType = query.unitType || resolved.unitType || 'tractor';
+    const unitNetwork = resolved.unit ? networkOfMake(resolved.unit.make) : null;
     const f = query.filters;
-    const siteCode = origin.siteCode || null;
+    const siteCode = origin.kind === 'locator' ? origin.siteCode : null;
     const prefs = new Map();
     if (siteCode) {
       for (const a of (state.idx.assignBySite.get(siteCode) || [])) {
@@ -447,23 +518,26 @@ function createLocator(deps) {
     }
     const ctx = { origin: origin.geo, flags: _flags(), open: _openFn(), capacity: _capacity(), prefs };
     const cards = [];
-    for (const dealer of state.data.dealers) {
-      if (!dealer.geo || dealer.rating === '0' || dealer.onsiteOnly) continue;
-      if (dealer.unitTypes.length && !dealer.unitTypes.includes(unitType)) continue;
-      const card = _cardOf(dealer, ctx);
-      if (card.excludedWhy && f.show !== 'all') continue;
-      if (card.miles == null || card.miles > f.radiusMi) continue;
-      if (f.reach && !card.integrated) continue;
-      if (f.mobile && !card.mobile) continue;
-      if (f.cng && !card.cng) continue;
-      if (f.networks.length && !f.networks.includes(card.network)) continue;
-      if (f.hideFull && card.full) continue;
-      cards.push(card);
+    if (origin.geo) {
+      for (const dealer of state.data.dealers) {
+        if (!dealer.geo || dealer.rating === '0' || dealer.onsiteOnly) continue;
+        if (dealer.unitTypes.length && !dealer.unitTypes.includes(unitType)) continue;
+        const card = _cardOf(dealer, ctx);
+        card.networkMatch = !!unitNetwork && card.network === unitNetwork;
+        if (card.excludedWhy && f.show !== 'all') continue;
+        if (card.miles == null || card.miles > f.radiusMi) continue;
+        if (f.reach && !card.integrated) continue;
+        if (f.mobile && !card.mobile) continue;
+        if (f.cng && !card.cng) continue;
+        if (f.networks.length && !f.networks.includes(card.network)) continue;
+        if (f.hideFull && card.full) continue;
+        cards.push(card);
+      }
     }
     cards.sort((a, b) => (a.full - b.full) || (a.miles - b.miles) || a.name.localeCompare(b.name));
     const nearest = cards.find((c) => !c.full && !c.excludedWhy);
     if (nearest) nearest.isNearest = true;
-    return {
+    const result = {
       ok: true,
       meta,
       origin,
@@ -473,6 +547,92 @@ function createLocator(deps) {
       override: null,
       primaryVendor: null,
     };
+    if (resolved.unit) result.unit = resolved.unit;
+    return result;
+  }
+
+  /**
+   * Last fallback for a site's primary vendor (DESIGN 3.4): the 1P vendor most often seen on the
+   * site's fleet rows, when it has >= 3 rows and >= 40% of the site's vendor-bearing rows.
+   */
+  function fleetFallbackVendor(code) {
+    const U = String(code || '').trim().toUpperCase();
+    if (!U) return null;
+    const rows = _fleetRows().filter((r) => r && String(r.domicileSite || '').trim().toUpperCase() === U);
+    const withVendor = rows.filter((r) => String(r.vendor || '').trim());
+    if (!withVendor.length) return null;
+    const counts = new Map();
+    for (const r of withVendor) {
+      const v = String(r.vendor).trim();
+      if (SITE_PRIMARY_1P_RE.test(v)) counts.set(v, (counts.get(v) || 0) + 1);
+    }
+    let best = null;
+    for (const [name, n] of counts) {
+      if (!best || n > best.n || (n === best.n && name < best.name)) best = { name, n };
+    }
+    if (!best || best.n < 3 || best.n < withVendor.length * 0.4) return null;
+    return { name: best.name, source: 'fleet', n: best.n };
+  }
+
+  /** Sites model (DESIGN 11.2): fleet domiciles merged with the kept domicile contacts. */
+  async function sitesModel() {
+    const meta = await ensureFresh();
+    const rows = _fleetRows();
+    const contacts = _contacts().filter((c) => c && c.type === 'domicile' && String(c.name || '').trim());
+    const codes = new Set();
+    for (const r of rows) {
+      const c = String((r && r.domicileSite) || '').trim().toUpperCase();
+      if (c) codes.add(c);
+    }
+    for (const c of contacts) codes.add(String(c.name).trim().toUpperCase());
+    const sites = [];
+    for (const code of Array.from(codes).sort()) {
+      const info = state ? siteInfo(code) : null;
+      const contact = _domicileContact(code);
+      const ca = _contactAddress(contact);
+      const mine = rows.filter((r) => r && String(r.domicileSite || '').trim().toUpperCase() === code);
+      const onsite = info ? onsiteVendor(code) : [];
+      const fleetVendor = onsite.length ? null : fleetFallbackVendor(code);
+      let primaryVendor = null;
+      if (onsite.length) primaryVendor = { vendor: onsite[0], source: 'onsite', at: null, unitId: null, byArea: {} };
+      else if (fleetVendor) primaryVendor = { vendor: fleetVendor.name, source: 'fleet', at: null, unitId: null, byArea: {}, n: fleetVendor.n };
+      sites.push({
+        code,
+        inLocator: !!info,
+        how: info && info.geo ? 'locator' : (ca ? 'address' : 'none'),
+        address: info && info.address ? info.address : (ca ? ca.full : ''),
+        fasName: info ? info.fasName : '',
+        region: info ? info.region : '',
+        down: mine.filter((r) => /unavail/i.test(String(r.lifecycleState || ''))).length,
+        total: mine.length,
+        hasGate: !!(contact && String(contact.gateCode || '').trim()),
+        hasKeys: !!(contact && String(contact.keyLocation || '').trim()),
+        contactId: contact ? (contact.id || null) : null,
+        onsite,
+        primaryVendor,
+      });
+    }
+    return { ok: true, meta, sites };
+  }
+
+  /** Down units for the unit picker (no VIN beyond the last 6, no gate code or keys). */
+  function downUnits() {
+    const out = [];
+    for (const r of _fleetRows()) {
+      if (!r || !/unavail/i.test(String(r.lifecycleState || ''))) continue;
+      let fuel = { value: 'unknown', source: '' };
+      try { if (d.fuelOf) fuel = d.fuelOf(r) || fuel; } catch (_) { /* keep unknown */ }
+      out.push({
+        id: String(r.equipmentId || ''),
+        site: String(r.domicileSite || '').trim().toUpperCase(),
+        operator: String(r.operator || ''),
+        make: String(r.manufacturer || r.make || '').trim().toUpperCase(),
+        type: unitTypeOf(r.assetType),
+        vin6: String(r.vin || '').slice(-6),
+        fuel,
+      });
+    }
+    return out.filter((u) => u.id);
   }
 
   /** Candidates for the pure pick (DESIGN 5.3 shape), sync on the snapshot. */
@@ -513,6 +673,7 @@ function createLocator(deps) {
 
   return {
     ensureFresh, status, peek, listForOrigin, candidatesForPick, dealerByName, siteInfo, onsiteVendor, openUnits,
+    sitesModel, downUnits, fleetFallbackVendor,
     _state: () => state,
   };
 }
@@ -523,9 +684,12 @@ function getLocator() {
   const store = require('../store');
   let logger = null;
   try { logger = require('../utils/logger')('dealers'); } catch (_) { logger = null; }
+  const { createGeocoder } = require('./geocode');
   _singleton = createLocator({
     store,
     logger,
+    geocoder: createGeocoder({ store, logger }),
+    contacts: () => store.load('contacts', []),
     fleetRows: () => {
       const f = store.load('fleetData', null);
       return f && Array.isArray(f.rows) ? f.rows : [];

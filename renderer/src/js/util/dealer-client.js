@@ -19,6 +19,8 @@ export const dealerClient = {
   status: () => _call('status'),
   refresh: (force) => _call('refresh', { force: force === true }),
   search: (query) => _call('search', query),
+  sites: () => _call('sites'),
+  units: () => _call('units'),
   byName: (name, siteCode) => _call('byName', siteCode ? { name, siteCode } : { name }),
   siteInfo: (siteCode) => _call('siteInfo', { siteCode }),
 };

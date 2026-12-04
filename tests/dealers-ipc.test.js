@@ -17,6 +17,8 @@ function fakeLocator() {
     dealerByName: rec('dealerByName', (name) => (name === 'Amb' ? { dealer: null, ambiguous: ['A', 'B'] } : { dealer: { name }, ambiguous: [] })),
     siteInfo: rec('siteInfo', (c) => ({ code: c })),
     onsiteVendor: rec('onsiteVendor', []),
+    sitesModel: rec('sitesModel', async () => ({ ok: true, sites: [] })),
+    downUnits: rec('downUnits', [{ id: 'T1' }]),
   };
 }
 
@@ -33,7 +35,7 @@ beforeEach(() => setup());
 describe('dealers IPC registration', () => {
   it('registers the read-side channels', () => {
     expect(Object.keys(handlers).sort()).toEqual([
-      'dealers:by-name', 'dealers:refresh', 'dealers:search', 'dealers:site-info', 'dealers:status',
+      'dealers:by-name', 'dealers:refresh', 'dealers:search', 'dealers:site-info', 'dealers:sites', 'dealers:status', 'dealers:units',
     ]);
   });
   it('is registered in src/ipc/index.js next to the contacts handlers', () => {
@@ -84,6 +86,15 @@ describe('dealers:search', () => {
     expect(await call('dealers:search', { mode: 'site', siteCode: 'bad code' })).toMatchObject({ ok: false, code: 'INVALID_INPUT', field: 'siteCode' });
     expect(await call('dealers:search', null)).toMatchObject({ ok: false, code: 'INVALID_INPUT' });
     expect(calls).toBe(0);
+  });
+});
+
+describe('dealers:sites and dealers:units', () => {
+  it('return the model and reject input', async () => {
+    expect(await call('dealers:sites')).toEqual({ ok: true, sites: [] });
+    expect(await call('dealers:units')).toEqual({ ok: true, units: [{ id: 'T1' }] });
+    expect(await call('dealers:sites', { a: 1 })).toMatchObject({ code: 'INVALID_INPUT' });
+    expect(await call('dealers:units', [])).toMatchObject({ code: 'INVALID_INPUT' });
   });
 });
 
