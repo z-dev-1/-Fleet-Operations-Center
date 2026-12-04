@@ -204,7 +204,7 @@ async function syncSender(slackId, opts) {
   // 5) WRITE as an AUTOMATED (non-operator) upsert — the Phase 4 contact-book
   //    gate strips any trusted_autonomous that slipped through (defense in depth).
   let res;
-  try { res = contactBook.upsert(patch, { operator: false, via: 'contact-sync', evidence: classification.evidence }); }
+  try { res = contactBook.upsert(patch, { operator: false, via: opts.via || 'contact-sync', evidence: classification.evidence }); }
   catch (e) { return { ok: false, error: 'contact write failed: ' + e.message }; }
   if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'contact write not ok' };
 

@@ -418,6 +418,8 @@ const REGISTRY = {
   slackTeamCache:         () => path.join(P.dataDir, 'slack_team_cache.json'),
   // Shape: { version:1, doneVersion, lastRunAt, lastResult:{total,done,failed,skipped} }. Guards the one automatic metadata backfill. Device-local.
   slackBackfillState:     () => path.join(P.dataDir, 'slack_backfill_state.json'),
+  // Shape: { version:1, lastTickAt, lastResult:{due,checked,failed} }. Informational state of the 7-day re-check. Device-local.
+  contactRecheckState:    () => path.join(P.dataDir, 'contact_recheck_state.json'),
 };
 
 function _resolvePath(name) {
