@@ -715,9 +715,10 @@ export const FU_ACTION_LABELS = Object.freeze({
   towCheck: 'Tow check',
   arrivalRequest: 'Arrival request (diagnosis ETA)',
   mcsBuddyEscalation: 'Out of scope (MCS Buddy DM)',
+  mcsHveEscalation: 'MCS High Value Estimate escalation',
 });
 const FU_DISMISSABLE = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'proposalText', 'dtnaUpdateRequest',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 // towCheck: an internal card at the nudge; a vendor-visible Relay comment on the tow WR once it escalates (breach).
 function _towBreach(r) { return !!r && r.action === 'towCheck' && _obj(r.ref) && r.ref.refMode === 'relay'; }
 // arrivalRequest (item 7): the channel routeOf picked ('dealer' Decisiv, 'dtna', 'relay', 'proposal'), else null.
@@ -757,7 +758,7 @@ export function followUpItems(list) {
     const ai = r.judge_decision ? 'AI: ' + _str(r.judge_decision) + (r.judge_reason ? ' — ' + _str(r.judge_reason) : '') : '';
     return {
       id: _str(r.followup_id), unit: _str(r.unit_id), caseId: _str(r.case_id), action, template: _str(r.template), status,
-      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK|ARRIVAL_DIAG_ETA|MCS_OUT_OF_SCOPE)$/.test(r.template)
+      title: (FU_ACTION_LABELS[action] || action) + (r.template && action !== 'arrivalDealerNote' && !/^(OFFSITE_UPDATE|JUSTME_QUESTION|COMPLETE_FLAG|TOW_CHECK|ARRIVAL_DIAG_ETA|MCS_OUT_OF_SCOPE|MCS_HIGH_VALUE_ESTIMATE)$/.test(r.template)
         ? ' — ' + _str(r.template).replace(/_/g, ' ') : ''),
       why, ai,
       shadow: status === 'shadow',
@@ -770,7 +771,9 @@ export function followUpItems(list) {
         relay: pending && (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate' || action === 'updateRequestRelay' || _towBreach(r) || _arrMode(r) === 'relay'),
         dismiss: pending && FU_DISMISSABLE.includes(action),
         // Item 9: the one Slack DM to the Contact Book MCS Buddy, sent only on this button.
-        mcs: pending && action === 'mcsBuddyEscalation',
+        mcs: pending && (action === 'mcsBuddyEscalation' || action === 'mcsHveEscalation'),
+        // MCS HVE: opens the escalation modal (pre-targeted, drafted); the Slack DM follows a successful send.
+        escalate: pending && action === 'mcsHveEscalation',
       },
       item: r,
     };
@@ -822,7 +825,7 @@ export function followUpModesText(status) {
 
 export const TABS = Object.freeze([['needs', 'Needs You'], ['staged', 'Staged'], ['watching', 'Watching'], ['activity', 'Activity']]);
 export const STAGED_ACTIONS = Object.freeze(['updateRequest', 'dtnaUpdateRequest', 'updateRequestRelay', 'offsiteUpdate', 'proposalText',
-  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+  'arrivalOffsiteUpdate', 'arrivalDealerNote', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 export const CARD_KINDS = Object.freeze({
   dealerQuestion: { key: 'question', tag: '❓ Dealer asked us' },
   updateRequest: { key: 'update', tag: '📨 Update request' },
@@ -837,6 +840,7 @@ export const CARD_KINDS = Object.freeze({
   towCheck: { key: 'relay', tag: '🚚 Tow check' },
   arrivalRequest: { key: 'update', tag: '📍 Arrival request' },
   mcsBuddyEscalation: { key: 'question', tag: '🔧 Out of scope → MCS Buddy' },
+  mcsHveEscalation: { key: 'update', tag: '⚠ MCS HVE escalation' },
 });
 export const AUTO_LOCKED_TITLE = 'Auto-send not enabled yet';
 export const STAGE_ORDER = Object.freeze(['CHECKED IN', 'IN DIAGNOSIS', 'AWAITING APPROVAL', 'IN REPAIR', 'READY']);
@@ -1147,6 +1151,7 @@ export function recipientLabel(action, r, cfg) {
   }
   if (action === 'towCheck') return 'You (internal tow check, nothing is sent)';
   if (action === 'mcsBuddyEscalation') return 'MCS Buddy (Slack DM to the one MCS contact in Contact Book)';
+  if (action === 'mcsHveEscalation') return 'MCS High Value Estimate (AAP escalation, internal only) + Slack DM to the MCS Buddy';
   return ({
     dtnaUpdateRequest: 'Dealer (DTNA case)', offsiteUpdate: 'Relay WR comment',
     arrivalOffsiteUpdate: 'Relay WR comment', arrivalDealerNote: 'Dealer (Decisiv thread)',
@@ -1256,6 +1261,40 @@ export function mcsPreviewText(f) {
   return body.length > 1800 ? body.slice(0, 1799) + '…' : body;
 }
 
+function _hveMoney(n) {
+  const v = Math.round(n * 100) / 100;
+  const fixed = Number.isInteger(v) ? String(v) : v.toFixed(2);
+  const parts = fixed.split('.');
+  return '$' + parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (parts[1] ? '.' + parts[1] : '');
+}
+/**
+ * hvePreviewText(facts) -> the Slack DM an mcsHveEscalation row becomes once the escalation is approved. Twin of
+ * followup_assist _hveText (pinned by tests/followup-mcs-hve-template.test.js).
+ */
+export function hvePreviewText(f) {
+  const s = _obj(f) ? f : {};
+  const amt = typeof s.amount === 'number' && Number.isFinite(s.amount) && s.amount > 0 ? s.amount : null;
+  const vendor = _str(s.vendor).trim();
+  const clip80 = vendor.length > 80 ? vendor.slice(0, 79) + '…' : vendor;
+  const lines = ['⚠️ *' + _slackEsc(s.unit) + '*' + (vendor ? ' · ' + _slackEsc(clip80) : '') + ': estimate waiting for approval · '
+    + (amt != null ? 'EST ' + _hveMoney(amt) : 'amount unknown')];
+  if (s.source === 'offsite') lines.push('Off-site estimate, escalated on detection.');
+  else {
+    const since = Number.isFinite(s.anchorAt) ? ' (since ' + _md(s.anchorAt) + ' ' + _pad2(new Date(s.anchorAt).getHours()) + ':' + _pad2(new Date(s.anchorAt).getMinutes()) + ')' : '';
+    lines.push('Internal AAP estimate not approved for 4 h' + since + '.');
+  }
+  lines.push('Escalating to MCS High Value Estimate.');
+  const links = [];
+  const su = _slackHttps(s.serviceUrl);
+  const du = _slackHttps(s.refUrl);
+  if (su) links.push('<' + su + '|AAP WR ↗>');
+  if (du) links.push('<' + du + '|Decisiv ↗>');
+  if (links.length) lines.push('Links: ' + links.join(' · '));
+  if (Number.isFinite(s.downtimeDays)) lines.push('Down ' + s.downtimeDays + ' d.');
+  const body = lines.join('\n');
+  return body.length > 1800 ? body.slice(0, 1799) + '…' : body;
+}
+
 /** arrivalFactLine(ms) -> 'UNIT ARRIVED 11/29 2:10 PM PER GPS' or '' (same text as relay-actions.js arrivalLine). */
 export function arrivalFactLine(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return '';
@@ -1303,6 +1342,7 @@ export function cardModel(row, gate, opts) {
   if (n >= 2) tags.push({ label: n === 2 ? '2ND REQUEST' : (n === 3 ? '3RD REQUEST' : '4TH+ REQUEST'), tone: 'warn' });
   if (action === 'completeFlag') tags.push({ label: '⚠ STILL UNAVAILABLE IN AAP', tone: 'bad' });
   if (r && r.escalate === true) tags.push({ label: 'ESCALATION', tone: 'bad' });
+  if (action === 'mcsHveEscalation') tags.push({ label: f.source === 'offsite' ? 'OFFSITE · IMMEDIATE' : 'INTERNAL · 4H', tone: 'warn' });
   if (f.etrMissed === true && action !== 'completeFlag') tags.push({ label: 'ETR MISSED', tone: 'warn' });
   if (r && action === 'dealerQuestion' && status === 'sent_dm') tags.push({ label: 'DM SENT', tone: 'mute' });
   if (shadow) tags.push({ label: 'SHADOW', tone: 'mute' });
@@ -1315,6 +1355,7 @@ export function cardModel(row, gate, opts) {
   else if (action === 'dealerQuestion') { text = dmPreviewText(r || { unit_id: unit, facts: f }); textLabel = 'Just Me DM preview (the question is read from the dealer thread when the DM is sent)'; }
   else if (action === 'decisionNeeded') { text = dmPreviewText(r || { unit_id: unit, facts: f, action }); textLabel = 'Internal decision (nothing is sent and no DM goes out)'; }
   else if (action === 'towCheck' && !_towBreach(r)) { text = towCheckText(f); textLabel = 'Internal tow check (nothing is sent and no DM goes out)'; }
+  else if (action === 'mcsHveEscalation') { text = hvePreviewText(f); textLabel = 'Slack DM to the MCS Buddy, sent after you approve the escalation · facts the AAP escalation is drafted from'; }
   else if (action === 'mcsBuddyEscalation') { text = mcsPreviewText(f); textLabel = 'Slack DM to the MCS Buddy, sent only when you click Send to MCS Buddy'; }
   else if (action === 'offsiteUpdate' || action === 'arrivalOffsiteUpdate') {
     const arrived = action === 'arrivalOffsiteUpdate' ? arrivalFactLine(f.arrivedAt) : '';
@@ -1336,7 +1377,7 @@ export function cardModel(row, gate, opts) {
 
   const ref = r && _obj(r.ref) ? r.ref : {};
   const sum = _sum(g) || {};
-  const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false };
+  const buttons = m ? Object.assign({}, m.buttons) : { decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false, escalate: false };
   const caseId = _str((r && r.case_id) || (g && g.caseId));
   buttons.answer = QUESTION_ACTIONS.has(action);
   buttons.openCase = !!caseId;

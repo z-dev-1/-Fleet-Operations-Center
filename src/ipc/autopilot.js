@@ -39,7 +39,7 @@ const ACTIONS = new Set(['pause', 'resume', 'stop', 'run-now', 'enable-superviso
 const FU_DISMISS_DECISIONS = new Set(['dismiss-followup:offsiteUpdate', 'dismiss-followup:updateRequest', 'dismiss-followup:updateRequestRelay',
   'dismiss-followup:dealerQuestion', 'dismiss-followup:proposalText', 'dismiss-followup:dtnaUpdateRequest',
   'dismiss-followup:arrivalOffsiteUpdate', 'dismiss-followup:arrivalDealerNote', 'dismiss-followup:decisionNeeded',
-  'dismiss-followup:towCheck', 'dismiss-followup:arrivalRequest', 'dismiss-followup:mcsBuddyEscalation']);
+  'dismiss-followup:towCheck', 'dismiss-followup:arrivalRequest', 'dismiss-followup:mcsBuddyEscalation', 'dismiss-followup:mcsHveEscalation']);
 const DECISIONS = new Set(['acknowledge', 'accept', 'rerun', ...FU_DISMISS_DECISIONS]);
 const UNIT_TARGET_RE = /^unit:[A-Z0-9][A-Z0-9 ._\/-]{0,39}$/;
 const Q_MAX = 40;

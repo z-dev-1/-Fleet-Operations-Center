@@ -111,10 +111,10 @@ const DEFAULTS = Object.freeze({
 });
 
 // Off-site follow-up loop (off-site follow-up design §B15). Not part of cfgFp.
-const FU_ACTIONS = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+const FU_ACTIONS = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'dealerQuestion', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 const FU_MODES = Object.freeze(['off', 'shadow', 'approval', 'auto']);
 // `auto` is refused for these actions in main (patch -> LOCKED_V2; stored -> approval + warning).
-const AUTO_LOCKED = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation']);
+const AUTO_LOCKED = Object.freeze(['offsiteUpdate', 'updateRequest', 'updateRequestRelay', 'completeFlag', 'proposalText', 'dtnaUpdateRequest', 'arrivalOffsiteUpdate', 'arrivalDealerNote', 'decisionNeeded', 'towCheck', 'arrivalRequest', 'mcsBuddyEscalation', 'mcsHveEscalation']);
 const FU_SCOPES = Object.freeze(['offsite', 'all']);
 const FU_INT_FIELDS = Object.freeze({
   staleHours: { min: 1, max: 168 },
@@ -156,6 +156,8 @@ const FU_DEFAULTS = Object.freeze({
     arrivalRequest: Object.freeze({ mode: 'approval' }),
     // Item 9: 1P out of scope -> the user sends a Slack DM to the Contact Book MCS Buddy (button only, auto locked).
     mcsBuddyEscalation: Object.freeze({ mode: 'approval' }),
+    // MCS High Value Estimate escalation (user decision U1): default Approve; Auto stays locked.
+    mcsHveEscalation: Object.freeze({ mode: 'approval' }),
   }),
   scope: 'offsite',
   staleHours: 24,

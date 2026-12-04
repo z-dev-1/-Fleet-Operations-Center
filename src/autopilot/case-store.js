@@ -2078,7 +2078,9 @@ function _pruneFollowUpsInTx(now, pruneDays) {
   const keep = localDate(now - FU_META_DAYS_KEPT * DAY);
   const meta = _run("DELETE FROM ap_meta WHERE (substr(key, 1, 12) = 'fu_ai_calls:' AND substr(key, 13) < ?) OR (substr(key, 1, 11) = 'fu_dm_hour:' AND substr(key, 12) < ?)",
     keep, keep).changes;
-  return { rows, ledger, commitments, meta };
+  // fu_hve:* first-seen clocks ('<ms>|<cents|na>') of WRs nobody revisited: dropped after pruneDays by their stored time.
+  const hve = _run("DELETE FROM ap_meta WHERE substr(key, 1, 7) = 'fu_hve:' AND CAST(substr(value, 1, instr(value, '|') - 1) AS INTEGER) < ?", cut).changes;
+  return { rows, ledger, commitments, meta: meta + hve };
 }
 
 module.exports = {

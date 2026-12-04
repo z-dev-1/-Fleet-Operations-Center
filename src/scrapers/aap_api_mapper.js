@@ -523,7 +523,7 @@ function toFleetRow(wo, assetSummary, serviceDetail, extra = {}) {
 
     // estimate / escalation
     estimatePendingCost: wo.totalEstimatePendingApprovalCost != null ? wo.totalEstimatePendingApprovalCost : '',
-    escalations:     wo.escalations ? (Array.isArray(wo.escalations) ? wo.escalations.join('; ') : String(wo.escalations)) : '',
+    escalations:     _escText(wo),
 
     // asset master (filled by enrichment)
     vin:             '',
@@ -612,6 +612,12 @@ function _wrKindFields(wo, serviceDetail) {
   };
 }
 
+// wo.escalations as text: an array joins with '; ', a string is kept, anything falsy is ''.
+function _escText(wo) {
+  const e = wo && wo.escalations;
+  return e ? (Array.isArray(e) ? e.join('; ') : String(e)) : '';
+}
+
 // Map ONE work-order aggregate into the lightweight "secondary WR card" shape
 // the unit-detail repair pane expects for its planned/unplanned extra cards
 // (unit._secondaryWRs[]). Includes CLOSED work orders — a WO is shown whether
@@ -647,6 +653,8 @@ function toSecondaryWR(wo, serviceDetail, opts) {
     created:         _epochToIso(wo.scheduledDateTime || downStart),
     completed:       _epochToIso(wo.completedDateTime),
     totalCost:       wo.totalEstimatePendingApprovalCost != null ? wo.totalEstimatePendingApprovalCost : '',
+    // Current AAP escalations on this WR (same text as the primary row), read by the HVE already-escalated check.
+    escalations:     _escText(wo),
     // Raw feed for the AI (planned/secondary WR conversation) — not shown directly.
     fullConversation: extComments.length ? ('Conversation\n' + commentsToTimeline(extComments, { includeInternal: true, tagInternal: false })) : '',
     repairTimeline:  '',   // AI-built by deep-scan, never a raw dump

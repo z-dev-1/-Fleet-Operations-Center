@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const mapper = require('../src/scrapers/aap_api_mapper');
 
 const KEYS = ['workRequestId', 'vendorWorkOrderId', 'vendor', 'serviceState', 'subState', 'serviceCategory', 'issueDetails', 'level1', 'level2',
-  'created', 'completed', 'totalCost', 'fullConversation', 'repairTimeline', '_wrType', '_serviceUUID', '_relayUrl',
+  'created', 'completed', 'totalCost', 'escalations', 'fullConversation', 'repairTimeline', '_wrType', '_serviceUUID', '_relayUrl',
   // FEAT-1 (autopilot defects item 1)
   'vendorIntegrationType', 'wrCreatedAt', 'copiedFromWorkRequestId', 'isRepairComplete', 'wrTitle', 'vendorCode'];
 
@@ -174,5 +174,23 @@ describe('markOutsideBulkPlanned + keepPrevSecondaryWRs outsideBulk', () => {
     const t = mapper.markOutsideBulkPlanned(mapper.keepPrevSecondaryWRs(fr, r, { planned: fr._plannedPassOk === false }), r);
     expect(t.secondary).toEqual([]);
     expect(t.planned).toBe(null);
+  });
+});
+
+// MCS HVE (U5): secondary WRs carry their own escalations text so the already-escalated check can see them.
+describe('toSecondaryWR escalations', () => {
+  it('joins an array with "; "', () => {
+    const wo = Object.assign(mkWo({ id: 'e1' }), { escalations: ['MCS_HIGH_VALUE_ESTIMATE', 'TOM_PENDING_ACTION'] });
+    expect(mapper.toSecondaryWR(wo).escalations).toBe('MCS_HIGH_VALUE_ESTIMATE; TOM_PENDING_ACTION');
+  });
+  it('keeps a string value and defaults to empty', () => {
+    expect(mapper.toSecondaryWR(Object.assign(mkWo({ id: 'e2' }), { escalations: 'MCS_HVE' })).escalations).toBe('MCS_HVE');
+    const bare = mkWo({ id: 'e3' }); delete bare.escalations;
+    expect(mapper.toSecondaryWR(bare).escalations).toBe('');
+  });
+  it('toFleetRow escalations text is unchanged', () => {
+    const wo = Object.assign(mkWo({ id: 'e4', aaid: 'a', unit: 'U4' }), { escalations: ['A', 'B'] });
+    expect(mapper.toFleetRow(wo, null, null).escalations).toBe('A; B');
+    expect(mapper.toFleetRow(Object.assign(mkWo({ id: 'e5', aaid: 'a', unit: 'U5' }), { escalations: 'X' }), null, null).escalations).toBe('X');
   });
 });

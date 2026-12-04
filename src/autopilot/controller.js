@@ -54,6 +54,7 @@ const coverageMod = require('./coverage');
 const slices = require('./slices');
 const { nextStart, promotionCount, runBudgetMs } = require('./queue');
 const followUp = require('./offsite-followup');
+const HVE = require('./hve-escalation');
 const fuLedger = require('./fu-ledger');
 const fuCommitments = require('./fu-commitments');
 
@@ -338,6 +339,7 @@ function createController(deps) {
       const episodeKey = downEpisodes.get(u);
       const c = openCaseByUnit.get(u) || null;
       let ev;
+      let hveGate = null;
       try {
         // step 2: thread ledger rows and parser commitments before evaluate.
         const ep = followUp.episodeOf(row);
@@ -373,8 +375,30 @@ function createController(deps) {
           row, canonicalUnit: canon[u] || canon[row.equipmentId] || null, decisivCase: ref ? decisivCache[ref.estimateId] || null : null,
           dtnaCase: dtnaEntry, ledger, commitments: cs.commitmentsFor(u, keys), partsEtas, caseReasons, aiVendorFollowUp: aiVendor.has(u), now, cfg,
         });
+        // MCS High Value Estimate escalation: a pure evaluator; its first-seen clock lives in ap_meta (fu_hve:*).
+        // A throw leaves hve null (open HVE rows stay as they are) and never skips the off-site items.
+        let hve = null;
+        try {
+          const firstSeen = {};
+          for (const id of HVE.candidateWrIds(row)) {
+            const v = cs.metaGet(HVE.hveMetaKey(u, id));
+            if (v != null) firstSeen[id] = v;
+          }
+          hve = HVE.evaluateHve({
+            row, canonicalUnit: canon[u] || canon[row.equipmentId] || null, decisivCase: ref ? decisivCache[ref.estimateId] || null : null,
+            episodeKey, firstSeen, now,
+          });
+          if (modeOf(HVE.ACTION) !== 'off') {
+            for (const w of hve.seenWanted) cs.metaSet(HVE.hveMetaKey(u, w.wrId), HVE.formatFirstSeen(w.ms, w.sig === 'na' ? null : Number(w.sig)));
+            for (const id of Object.keys(firstSeen)) if (!hve.pendingWrIds.includes(id)) cs.metaSet(HVE.hveMetaKey(u, id), null);
+          }
+        } catch (e) {
+          hve = null;
+          try { log.warn('hve evaluation failed: ' + ((e && e.code) || 'INTERNAL')); } catch (_) {}
+        }
+        hveGate = hve ? { gate: hve.gate, dueAt: hve.dueAt } : null;
         // step 4: close open rows that no longer apply.
-        const items = Array.isArray(ev.items) ? ev.items : [];
+        const items = (Array.isArray(ev.items) ? ev.items : []).concat(hve && hve.item ? [hve.item] : []);
         // Item 5: a question already staged (or DM'd) under an earlier fingerprint of this journey keeps that row.
         // Any other card keeps the row it had under a pre-journey key (legacyFingerprints), so the key switch
         // does not close and re-stage it.
@@ -405,7 +429,14 @@ function createController(deps) {
           const oursAt = _fuOursAt(r, oursD, oursR);
           const it = byAction.get(r.action);
           let close = null;
-          if (oursAt != null && oursAt > r.staged_at) close = ['sent_seen', 'our_note'];
+          if (r.action === HVE.ACTION) {
+            // On no channel, so no "our note" close. A failed evaluation (hve null) keeps the row.
+            if (!hve) close = null;
+            else if (!it && hve.gate === 'ALREADY_ESCALATED') close = ['sent_seen', 'escalation_on_wr'];
+            else if (now - r.staged_at > expiryMs) close = ['expired', 'pending_expiry'];
+            else if (!it) close = ['closed', hve.gate || 'NOTHING_DUE'];
+            else if (it.fingerprint !== r.fingerprint) close = ['closed', 'changed'];
+          } else if (oursAt != null && oursAt > r.staged_at) close = ['sent_seen', 'our_note'];
           else if (FU_SUPERSEDE_ACTIONS.has(r.action) && lastOffsiteAt != null && lastOffsiteAt > r.staged_at) close = ['superseded', 'offsite_update'];
           else if (now - r.staged_at > expiryMs) close = ['expired', 'pending_expiry'];
           else if (!it) close = ['closed', ev.gate || 'NOTHING_DUE'];
@@ -424,7 +455,9 @@ function createController(deps) {
           const spec = Object.assign({}, it, { episodeKey, gate: it.gate || ev.gate || null });
           delete spec.legacyFingerprints;
           const r = cs.upsertFollowUp(spec, {
-            unitId: u, caseId: c ? c.case_id : null, mode, newEvidenceAt: ev.newEvidenceAt, now, restageGapMs: gapMs,
+            unitId: u, caseId: c ? c.case_id : null, mode, now, restageGapMs: gapMs,
+            // A dismissed HVE card holds until a newer estimate submission, not until newer off-site evidence.
+            newEvidenceAt: it.action === HVE.ACTION ? it.facts.anchorAt : ev.newEvidenceAt,
             resolver: { lastOffsiteAt, lastRelayClaimAt: ev.resolver ? ev.resolver.lastRelayClaimAt : null, norm: it.norm || null },
           });
           if (r.created || r.reopened || r.statusChanged) changed = true;
@@ -437,7 +470,7 @@ function createController(deps) {
       // step 7
       _fuGates.set(u, {
         decision: ev.decision, gate: ev.gate, gateDetail: ev.gateDetail, relayGate: ev.relayGate, watch: ev.watch,
-        at: now, episodeKey: ev.episodeKey, caseId: c ? c.case_id : null, summary: ev.summary || null,
+        at: now, episodeKey: ev.episodeKey, caseId: c ? c.case_id : null, summary: ev.summary || null, hve: hveGate,
       });
       evaluated++;
     }

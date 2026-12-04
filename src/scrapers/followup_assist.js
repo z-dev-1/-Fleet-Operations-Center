@@ -482,6 +482,38 @@ function _mcsText(spec) {
   return body.length > DM_TEXT_MAX ? body.slice(0, DM_TEXT_MAX - 1) + '\u2026' : body;
 }
 
+function _money(n) {
+  const v = Math.round(n * 100) / 100;
+  const fixed = Number.isInteger(v) ? String(v) : v.toFixed(2);
+  const parts = fixed.split('.');
+  return '$' + parts[0].replace(/\B(?=(\d{3})+(?!\d))/g, ',') + (parts[1] ? '.' + parts[1] : '');
+}
+/**
+ * _hveText(spec) -> the Slack text of an mcsHveEscalation row (an estimate waiting for approval). spec: the item's
+ * facts { unit, vendor, amount, source, anchorAt, downtimeDays, serviceUrl, refUrl }. The AAP escalation comment itself
+ * is the MCS_HIGH_VALUE_ESTIMATE template, drafted in the escalation modal; this DM is a short facts summary.
+ * Twin: renderer autopilot-logic.js hvePreviewText (tests/followup-mcs-hve-template.test.js).
+ */
+function _hveText(spec) {
+  const s = spec || {};
+  const amt = typeof s.amount === 'number' && Number.isFinite(s.amount) && s.amount > 0 ? s.amount : null;
+  const vendor = _s(s.vendor).trim();
+  const lines = ['\u26A0\uFE0F *' + _esc(s.unit) + '*' + (vendor ? ' \u00B7 ' + _esc(_clip(vendor, 80)) : '') + ': estimate waiting for approval \u00B7 '
+    + (amt != null ? 'EST ' + _money(amt) : 'amount unknown')];
+  if (s.source === 'offsite') lines.push('Off-site estimate, escalated on detection.');
+  else lines.push('Internal AAP estimate not approved for 4 h' + (Number.isFinite(s.anchorAt) ? ' (since ' + _mdhm(s.anchorAt) + ')' : '') + '.');
+  lines.push('Escalating to MCS High Value Estimate.');
+  const links = [];
+  const su = _https(s.serviceUrl);
+  const du = _https(s.refUrl);
+  if (su) links.push('<' + su + '|AAP WR \u2197>');
+  if (du) links.push('<' + du + '|Decisiv \u2197>');
+  if (links.length) lines.push('Links: ' + links.join(' \u00B7 '));
+  if (Number.isFinite(s.downtimeDays)) lines.push('Down ' + s.downtimeDays + ' d.');
+  const body = lines.join('\n');
+  return body.length > DM_TEXT_MAX ? body.slice(0, DM_TEXT_MAX - 1) + '\u2026' : body;
+}
+
 /** mcsBuddiesOf(contacts) -> the Contact Book MCS Buddies: identityType 'mcs', enabled !== false, with a Slack id. */
 function mcsBuddiesOf(list) {
   return (Array.isArray(list) ? list : []).filter((c) => _isObj(c) && c.identityType === 'mcs' && c.enabled !== false
@@ -543,9 +575,11 @@ async function _sendMcsOnce(ap, followupId, deps) {
     try { auth = await slack.checkLiveAuth(); } catch (_) { auth = null; }
     if (!auth || !auth.authenticated) { log.info('[followup-assist] Slack not authenticated — MCS Buddy DM skipped'); return { ok: false, code: 'SLACK_NOT_AUTHENTICATED' }; }
     const f = _isObj(it.item.facts) ? it.item.facts : {};
-    const text = _mcsText(Object.assign({}, f, {
-      unit: _s(f.unit || it.item.unit_id), quote: _s(f.quote).trim() ? _clean(f.quote, MCS_QUOTE_MAX, d) : null,
-    }));
+    const text = it.item.action === 'mcsHveEscalation'
+      ? _hveText(Object.assign({}, f, { unit: _s(f.unit || it.item.unit_id) }))
+      : _mcsText(Object.assign({}, f, {
+        unit: _s(f.unit || it.item.unit_id), quote: _s(f.quote).trim() ? _clean(f.quote, MCS_QUOTE_MAX, d) : null,
+      }));
     try {
       const channelId = await slack.openConversation({ id: buddies[0].slackId.trim(), type: 'user' });
       await slack.sendToChannel(channelId, text);
@@ -634,6 +668,6 @@ function start(ctx, deps) {
 function _resetForTests() { _started = false; _busy = false; _mcsInFlight.clear(); _mcsSent.clear(); }
 
 module.exports = {
-  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText, _mcsText, mcsBuddiesOf, sendMcsBuddy,
+  start, runOnce, _importWriteGate, _judgePrompt, _commitmentPrompt, _dmText, _mcsText, _hveText, mcsBuddiesOf, sendMcsBuddy,
   FIRST_RUN_MS, INTERVAL_MS, STATE_MAP, MCS_CONTACTS_KEY, _resetForTests,
 };

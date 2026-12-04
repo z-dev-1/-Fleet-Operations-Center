@@ -33,7 +33,7 @@ describe('followUpItems for dtnaUpdateRequest', () => {
     expect(m).toMatchObject({ title: 'Dealer request (Post to DTNA) — UPDATE REQUEST', preview: 'dtna',
       buttons: { decisiv: false, dtna: true, relay: false, dismiss: true } });
     const [s] = L.followUpItems([FUP({ followup_id: 'fu_bbbbbbbbbbbbbbb2', status: 'shadow' })]);
-    expect(s.buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false });
+    expect(s.buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false, escalate: false });
   });
 });
 

@@ -265,7 +265,7 @@ describe('Vendor follow-up logic (§B13)', () => {
       buttons: { decisiv: false, relay: false, dismiss: true } });
     expect(L.FOLLOW_UP_PROPOSAL_LABEL).toBe('Proposal — no Relay Garage work order; copy it into the vendor\'s portal or call');
     expect(by.d).toMatchObject({ title: 'Offsite Update (Relay comment)', preview: null, ai: 'AI: send — ' + XSS, buttons: { decisiv: false, relay: true, dismiss: true } });
-    expect(by.e.buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false });
+    expect(by.e.buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false, escalate: false });
     expect(by.f).toMatchObject({ preview: 'relay', buttons: { relay: true, dismiss: true } });
     expect(by.a).toMatchObject({ shadow: true, label: 'Shadow — would stage', buttons: { decisiv: false, relay: false, dismiss: false } });
     expect(by.c.buttons.decisiv).toBe(false);
@@ -283,7 +283,7 @@ describe('Vendor follow-up logic (§B13)', () => {
     ]);
     expect(ro).toMatchObject({ title: 'Arrival update (Relay comment)', preview: null, buttons: { decisiv: false, dtna: false, relay: true, dismiss: true } });
     expect(dn).toMatchObject({ title: 'Arrival note (Decisiv reply)', preview: 'dealer', buttons: { decisiv: true, dtna: false, relay: false, dismiss: true } });
-    expect(L.followUpItems([FU({ action: 'arrivalOffsiteUpdate', status: 'shadow' })])[0].buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false });
+    expect(L.followUpItems([FU({ action: 'arrivalOffsiteUpdate', status: 'shadow' })])[0].buttons).toEqual({ decisiv: false, dtna: false, relay: false, dismiss: false, mcs: false, escalate: false });
     expect(L.STAGED_ACTIONS).toEqual(expect.arrayContaining(['arrivalOffsiteUpdate', 'arrivalDealerNote']));
     expect(L.CARD_KINDS.arrivalOffsiteUpdate.key).toBe('relay');
     expect(L.CARD_KINDS.arrivalDealerNote.key).toBe('update');
