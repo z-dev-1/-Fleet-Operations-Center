@@ -709,6 +709,12 @@ expose('dealers', {
   clearPick:    (o) => ipcRenderer.invoke('dealers:clear-pick', o),
   siteInfo: (o)     => ipcRenderer.invoke('dealers:site-info', o),
 });
+// People tab: manual locks and suggested changes (src/ipc/people.js)
+expose('people', {
+  acceptSuggestion:  (o) => ipcRenderer.invoke('contacts:accept-suggestion', o),
+  dismissSuggestion: (o) => ipcRenderer.invoke('contacts:dismiss-suggestion', o),
+  unlock:            (o) => ipcRenderer.invoke('contacts:unlock', o),
+});
 expose('vendorAssignments', {
   getAll: ()      => ipcRenderer.invoke('vendor-assignments:get-all'),
   upsert: (entry) => ipcRenderer.invoke('vendor-assignments:upsert', entry),

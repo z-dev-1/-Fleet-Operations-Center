@@ -389,14 +389,26 @@ function migrateSenderProfilesToContacts(opts) {
         // Merge WITHOUT overwriting useful existing info with blanks.
         if (!existing.name && p.name) existing.name = p.name;
         if (!existing.org && !existing.organization && (p.org)) existing.organization = p.org;
+        // Fields a person set by hand (contact.locks) are never changed here; the legacy value
+        // becomes a suggestion instead (DESIGN 24.2). Same lock check as the contact-book upsert path.
+        const locksMod = require('../../services/contact-locks');
+        const unionOf = (a, b) => Array.from(new Set([].concat(a || [], b).map(s => String(s).trim().toUpperCase()).filter(Boolean)));
+        const suggestLocked = (field, value) => {
+          existing.suggestedChanges = locksMod.addSuggestion(existing.suggestedChanges, field, value,
+            { source: 'legacy-profile-migration', at, evidence: null }).map;
+        };
         if (!existing.identityType) existing.identityType = permFields.identityType;
-        existing.operators = Array.from(new Set([].concat(existing.operators || [], permFields.operators).map(s => String(s).trim().toUpperCase()).filter(Boolean)));
-        existing.domiciles = Array.from(new Set([].concat(existing.domiciles || [], permFields.domiciles).map(s => String(s).trim().toUpperCase()).filter(Boolean)));
+        else if (locksMod.isManual(existing, 'identityType') && existing.identityType !== permFields.identityType) suggestLocked('identityType', permFields.identityType);
+        for (const f of ['operators', 'domiciles']) {
+          const next = unionOf(existing[f], permFields[f]);
+          if (locksMod.isManual(existing, f)) { if (!locksMod.sameValue(next, existing[f])) suggestLocked(f, next); }
+          else existing[f] = next;
+        }
         if (!Array.isArray(existing.allowedDataCategories) && permFields.allowedDataCategories.length) existing.allowedDataCategories = permFields.allowedDataCategories;
         if (!Array.isArray(existing.permittedRequestTypes) && permFields.permittedRequestTypes.length) existing.permittedRequestTypes = permFields.permittedRequestTypes;
         if (!existing.communicationPreferences && Object.keys(permFields.communicationPreferences).length) existing.communicationPreferences = permFields.communicationPreferences;
         if (existing.enabled === undefined) existing.enabled = true;
-        existing.permissionSource = permFields.permissionSource;
+        if (!/operator|ui-edited|manual/i.test(String(existing.permissionSource || ''))) existing.permissionSource = permFields.permissionSource;
         existing.updatedAt = at;
         result.merged++;
       } else {

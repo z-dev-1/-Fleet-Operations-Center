@@ -144,6 +144,96 @@ function _mergeNoBlank(base, patch) {
   return merged;
 }
 
+const locks = require('./contact-locks');
+
+const OPERATOR_SOURCE_RE = /operator|ui-edited|manual/i;
+// Fields no automatic writer may set (DESIGN 14 step 2).
+const AUTOMATION_BLOCKED = ['coverMe', 'autoReply', 'scopeVersion', 'primaryForTickets', 'phone'];
+// Scope and permission fields that travel with an identity change.
+const IDENTITY_GROUP = ['operators', 'domiciles', 'allowedDataCategories', 'permittedRequestTypes', 'lifecyclePermission', 'createWrPermission'];
+const _has = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+function _setOrDelete(obj, k, v) { if (v === undefined) delete obj[k]; else obj[k] = v; }
+
+/**
+ * _enforceInvariants(merged, base, {operator, via, patch, create, evidence}) — runs inside upsert AFTER
+ * the merge and before persist (DESIGN 14). Mutates `merged` in place and returns {suggested:[fields]}.
+ *  0 system-owned fields: only their owning `via` may change them (a stale editor save cannot drop a lock)
+ *  1 manual locks: an automatic write to a locked field is reverted and kept as a suggestion
+ *  2 automation gate: no automatic write sets coverMe/autoReply/scopeVersion/primaryForTickets/phone,
+ *    trusted_autonomous, or changes an established identity
+ *  3 vendor lock on the merged contact (never lifecycle / create WR / coverMe)
+ *  5 enums (autoReply)
+ * Operator writes stamp locks on the lockable fields they changed.
+ * Steps 4 (covering scope), 6 (MCS overlap) and 7 (retired vendor cards) are separate slices.
+ */
+function _enforceInvariants(merged, base, o) {
+  const b = base || {};
+  const patch = o.patch || {};
+  const via = o.via || 'edit';
+  const operator = o.operator !== false;
+  const at = _now();
+  const suggested = [];
+  const suggest = (field, value) => {
+    const r = locks.addSuggestion(merged.suggestedChanges, field, value, { source: via, at, evidence: o.evidence });
+    merged.suggestedChanges = r.map;
+    if (r.changed) suggested.push(field);
+  };
+
+  // 0. System-owned fields.
+  for (const f of locks.SYSTEM_FIELDS) {
+    const owned = locks.SYSTEM_OWNERS[f].includes(via) && (f !== 'autoAddedAt' || o.create);
+    if (!owned) _setOrDelete(merged, f, b[f]);
+  }
+
+  if (!operator) {
+    // 1. Manual locks.
+    for (const f of locks.LOCKABLE) {
+      if (!_has(patch, f) || !locks.isManual(b, f) || locks.sameValue(merged[f], b[f])) continue;
+      suggest(f, merged[f]);
+      _setOrDelete(merged, f, b[f]);
+    }
+    // 2. Automated-write gate.
+    const prevId = b.identityType;
+    if (_has(patch, 'identityType') && merged.identityType !== prevId && prevId && prevId !== 'unknown') {
+      suggest('identityType', merged.identityType);
+      for (const f of ['identityType'].concat(IDENTITY_GROUP)) _setOrDelete(merged, f, b[f]);
+    }
+    for (const f of AUTOMATION_BLOCKED) {
+      if (!_has(patch, f) || locks.sameValue(merged[f], b[f])) continue;
+      // The roster Phone column still fills an EMPTY phone of a non-carrier contact.
+      if (f === 'phone' && via === 'roster' && !b.phone && merged.identityType !== 'carrier') continue;
+      if (f === 'phone' && merged.phone) suggest('phone', merged.phone);
+      _setOrDelete(merged, f, b[f]);
+    }
+    for (const f of ['lifecyclePermission', 'createWrPermission']) {
+      if (merged[f] === 'trusted_autonomous' && b[f] !== 'trusted_autonomous') merged[f] = 'may_request';
+    }
+    if (OPERATOR_SOURCE_RE.test(String(b.permissionSource || ''))) merged.permissionSource = b.permissionSource;
+  } else if (locks.LOCKING_VIA.includes(via)) {
+    const changed = locks.changedLockable(b, merged, patch);
+    if (changed.length) {
+      merged.locks = locks.stamp(merged.locks, changed, { by: 'operator', at, via });
+      if (changed.some(f => locks.PERMISSION_FIELDS.includes(f))) merged.permissionSource = 'operator-edit';
+      // A hand edit supersedes a pending suggestion for the same field.
+      if (merged.suggestedChanges) {
+        const rest = Object.assign({}, merged.suggestedChanges);
+        changed.forEach(f => { delete rest[f]; });
+        if (Object.keys(rest).length) merged.suggestedChanges = rest; else delete merged.suggestedChanges;
+      }
+    }
+  }
+
+  // 3. Vendor lock on the merged contact.
+  if (merged.identityType === 'vendor') {
+    merged.lifecyclePermission = 'not_allowed';
+    merged.createWrPermission = 'not_allowed';
+    if (merged.coverMe) merged.coverMe = false;
+  }
+  // 5. Enums.
+  if (merged.autoReply !== undefined && merged.autoReply !== 'on' && merged.autoReply !== 'off') delete merged.autoReply;
+  return { suggested };
+}
+
 function _emitUpdated(payload) {
   try {
     const { BrowserWindow } = require('electron');
@@ -190,10 +280,13 @@ function upsert(incoming, opts) {
       if (dup > -1) return { ok: false, error: 'another contact already has Slack ID ' + clean.slackId };
     }
     const merged = opts.mergeNoBlank === false ? { ...all[idx], ...clean } : _mergeNoBlank(all[idx], clean);
+    // An operator can clear a wrong phone; an automated blank never does (DESIGN 14).
+    if (opts.operator !== false) for (const k of ['phone', 'slackPhone']) if (clean[k] === '') merged[k] = '';
+    const inv = _enforceInvariants(merged, all[idx], { operator: opts.operator !== false, via: opts.via, patch: clean, create: false, evidence: opts.evidence });
     merged.updatedAt = _now();
     all[idx] = merged;
     _persist(all, merged);
-    return { ok: true, id: merged.id, linked: !!clean.slackId, contact: merged };
+    return { ok: true, id: merged.id, linked: !!clean.slackId, contact: merged, suggested: inv.suggested };
   }
 
   // Create.
@@ -201,17 +294,18 @@ function upsert(incoming, opts) {
   created.id = clean.id || _genId();
   created.createdAt = created.createdAt || _now();
   created.updatedAt = _now();
+  const invNew = _enforceInvariants(created, {}, { operator: opts.operator !== false, via: opts.via, patch: clean, create: true, evidence: opts.evidence });
   all.push(created);
   _persist(all, created);
-  return { ok: true, id: created.id, linked: false, contact: created };
+  return { ok: true, id: created.id, linked: false, contact: created, suggested: invNew.suggested };
 }
 
-/** update(contact) — edit by id; requires an existing contact. */
-function update(contact) {
+/** update(contact, opts) — edit by id; requires an existing contact. */
+function update(contact, opts) {
   if (!contact || !contact.id) return { ok: false, error: 'contact.id required' };
   const all = _load();
   if (!all.some(c => c.id === contact.id)) return { ok: false, error: 'Contact not found' };
-  return upsert(contact);
+  return upsert(contact, opts);
 }
 
 /** linkSlack({ contactId, slackId, name }) — attach a Slack ID to an existing
@@ -240,11 +334,15 @@ function bulkSave(list) {
   const arr = Array.isArray(list) ? list : [];
   const seen = new Set();
   const out = [];
+  const stored = new Map(_load().map(c => [c.id, c]));
   for (const c of arr) {
     if (!c || typeof c !== 'object') continue;
     if (c.slackId) { const k = _slackKey(c.slackId); if (seen.has(k)) continue; seen.add(k); }
     const clean = sanitize(c);
     if (!clean.id) clean.id = _genId();
+    // Same invariants as upsert, against the stored entry with the same id (system fields come from it).
+    const prior = stored.get(clean.id);
+    _enforceInvariants(clean, prior || {}, { operator: true, via: 'bulk', patch: clean, create: !prior });
     out.push(clean);
   }
   _persist(out, { bulk: true, count: out.length });
@@ -265,7 +363,8 @@ function discoverFromDM({ slackId, name, channelId } = {}) {
   const existing = all.find(c => _slackKey(c.slackId) === key);
   if (existing) {
     let changed = false;
-    if (name && !existing.name) { existing.name = name; changed = true; }
+    // Only fills missing fields, and never a field a person locked (DESIGN 24.2).
+    if (name && !existing.name && !locks.isManual(existing, 'name')) { existing.name = name; changed = true; }
     if (channelId && !existing.channelId) { existing.channelId = channelId; changed = true; }
     if (changed) { existing.updatedAt = _now(); _persist(all, existing); }
     return { ok: true, id: existing.id, existed: true, contact: existing };
@@ -326,7 +425,7 @@ function findBySlackId(slackId) {
 
 module.exports = {
   upsert, update, linkSlack, bulkSave, discoverFromDM, remove, findBySlackId,
-  sanitize, _mergeNoBlank, _slackKey,
+  sanitize, _mergeNoBlank, _enforceInvariants, _slackKey,
   VALID_IDENTITY, DATA_CATS, REQ_TYPES, LIFECYCLE_PERMS, CREATE_WR_PERMS,
   ALL_SCOPE, ALL_DATA_CATS, ALL_REQ_TYPES,
   STORE_KEY,

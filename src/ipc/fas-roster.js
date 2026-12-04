@@ -143,7 +143,9 @@ function registerFasRosterIPC() {
       const match = email ? byEmail.get(email) : null;
       if (match && match.id) contact.id = match.id;
 
-      const res = contactBook.upsert(contact);
+      // The roster applies a sheet to many contacts at once, so it is an AUTOMATIC writer: fields a
+      // person locked stay as they are and the roster value becomes a suggestion (DESIGN 24.2).
+      const res = contactBook.upsert(contact, { operator: false, via: 'roster' });
       if (res && res.ok) { if (match) updated++; else created++; }
       else skipped++;
     }

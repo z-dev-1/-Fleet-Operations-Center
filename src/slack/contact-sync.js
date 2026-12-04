@@ -118,6 +118,13 @@ async function syncSender(slackId, opts) {
 
   // 2) CLASSIFY from the enriched profile + prior record (operator identity wins).
   const classification = idResolver.classify(profile, { existing });
+  // For a person-set identity the classifier defers to the stored one, so also classify the profile
+  // on its own: a different result is offered as a suggestion (the lock keeps the stored identity).
+  let lockedAlt = null;
+  if (existing && existing.locks && existing.locks.identityType) {
+    const raw = idResolver.classify(profile, {});
+    if (raw.identityType !== 'unknown' && raw.identityType !== existing.identityType) lockedAlt = raw;
+  }
 
   // 3) EVALUATE against the deterministic policy (confidence tiers + invariants).
   const verdict = policy.evaluate(classification, { trustedActors: opts.trustedActors });
@@ -173,6 +180,8 @@ async function syncSender(slackId, opts) {
     action = 'suggested';
   }
   // DEFAULT tier: only the SAFE metadata patch (action stays 'metadata').
+  // A locked identity keeps its value; the different automatic result becomes a suggestion.
+  if (lockedAlt) patch.identityType = lockedAlt.identityType;
 
   // 4b) NO-OP GATE: when the fetch changed nothing but the retrieved-at stamp
   //     and the stored stamp is still within TTL (force / high-risk refresh),
@@ -191,13 +200,19 @@ async function syncSender(slackId, opts) {
   // 5) WRITE as an AUTOMATED (non-operator) upsert — the Phase 4 contact-book
   //    gate strips any trusted_autonomous that slipped through (defense in depth).
   let res;
-  try { res = contactBook.upsert(patch, { operator: false }); }
+  try { res = contactBook.upsert(patch, { operator: false, via: 'contact-sync', evidence: classification.evidence }); }
   catch (e) { return { ok: false, error: 'contact write failed: ' + e.message }; }
   if (!res || !res.ok) return { ok: false, error: (res && res.error) || 'contact write not ok' };
 
+  // Fields a person locked are never overwritten; the automatic value was kept as a suggestion.
+  for (const field of (res.suggested || [])) {
+    _logChange({ slackId, change: 'suggested', field, from: existing ? existing[field] : undefined,
+      to: patch[field], source: 'contact-sync', evidence: classification.evidence });
+  }
+
   // 6) Provenance log (spec #16): old identity -> new, evidence, confidence,
   //    tier, what changed.
-  const newIdentity = action === 'applied' ? verdict.profile.identityType : prevIdentity;
+  const newIdentity = action === 'applied' ? ((res.contact && res.contact.identityType) || verdict.profile.identityType) : prevIdentity;
   if (action === 'applied' && prevIdentity !== newIdentity) {
     _logChange({ slackId, change: 'identity', from: prevIdentity, to: newIdentity,
       confidence: classification.confidence, tier: verdict.tier, evidence: classification.evidence, source: 'auto-classified-v1' });

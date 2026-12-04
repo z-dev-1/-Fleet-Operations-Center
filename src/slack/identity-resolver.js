@@ -66,8 +66,10 @@ function classify(profile, opts) {
   // an operator-set identity, classification defers to it with full confidence
   // but NEVER escalates permissions (that's the policy's job).
   const existing = opts.existing || null;
-  if (existing && existing.identityType && existing.permissionSource &&
-      /operator|ui-edited|manual/i.test(String(existing.permissionSource))) {
+  // A per-field manual lock (contact.locks.identityType) counts the same way (DESIGN 24.2).
+  const lockedIdentity = !!(existing && existing.locks && existing.locks.identityType);
+  if (existing && existing.identityType && (lockedIdentity || (existing.permissionSource &&
+      /operator|ui-edited|manual/i.test(String(existing.permissionSource))))) {
     evidence.push('operator-confirmed identity in Contact Book');
     return _result(existing.identityType, {
       role: existing.role, organization: existing.organization || org,
