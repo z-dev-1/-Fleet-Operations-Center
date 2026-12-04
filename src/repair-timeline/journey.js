@@ -19,6 +19,7 @@
  */
 
 const WK = require('../autopilot/wr-kind');
+const DT = require('../autopilot/dealer-trigger');
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -163,7 +164,11 @@ function relink(j, now) {
     const priors = inputs.filter((p, k) => k !== i && (at == null || _ms(p.wrCreatedAt) == null || _ms(p.wrCreatedAt) <= at));
     m.link = WK.linkOf(inputs[i], priors, { sinceMs });
   });
-  const tracked = WK.trackedOf(j.members.map((m, i) => Object.assign({}, inputs[i], { kind: m.kind })));
+  // A released hold's WR is linked to the WR that replaced it (Addition 10, basis 'replaced').
+  for (const m of j.members) if (m.replacedBy) m.link = { to: m.replacedBy, basis: 'replaced' };
+  let tracked = WK.trackedOf(j.members.map((m, i) => Object.assign({}, inputs[i], { kind: m.kind })));
+  // A held WR stays tracked (and the row's primary WR) until a new unplanned WR is created.
+  if (_isObj(j.hold) && j.hold.wrId) tracked = j.hold.wrId;
   for (const m of j.members) m.role = m.kind === 'tow' ? 'tow' : (m.wrId === tracked ? 'tracked' : 'context');
   if (tracked && j.trackedWrId && tracked !== j.trackedWrId) {
     const to = j.members.find((m) => m.wrId === tracked);
@@ -172,6 +177,80 @@ function relink(j, now) {
   }
   if (tracked) j.trackedWrId = tracked;
   return j;
+}
+
+function _isUnplannedRepair(m) { return !WK.isPlanned(m) && m.kind !== 'tow' && !WK.isTow(m); }
+
+/**
+ * updateHold(j, now) — TASK REQUIRED ADDITION 10 as corrected by 10a. An unplanned repair WR that ended Cancelled, Vendor
+ * rejected or Cannot Complete is HELD as the unit's WR: it stays tracked and is not retired. The hold ends ONLY when a NEW
+ * UNPLANNED WR is created (wrCreatedAt later than hold.at, not PLANNED/PM, not a tow). Available / ready / complete, a
+ * PM WR and time passing never release it. The released WR is retired and linked to its replacement. Pure; persists in
+ * journey_json, so it survives restarts and every sync.
+ */
+function updateHold(j, now) {
+  const members = Array.isArray(j.members) ? j.members : [];
+  const replacementFor = (wrId, at) => members
+    .filter((m) => m.wrId !== wrId && _isUnplannedRepair(m) && _ms(m.wrCreatedAt) != null && _ms(m.wrCreatedAt) > at)
+    .sort((a, b) => _ms(a.wrCreatedAt) - _ms(b.wrCreatedAt))[0] || null;
+  if (_isObj(j.hold) && j.hold.wrId) {
+    const h = j.hold;
+    const repl = replacementFor(h.wrId, Number(h.at));
+    if (repl) {
+      const old = members.find((m) => m.wrId === h.wrId);
+      if (old) { old.held = null; old.retiredAt = old.retiredAt || now; old.replacedBy = repl.wrId; }
+      j.hold = null;
+    }
+  }
+  if (_isObj(j.hold) && j.hold.wrId) return j;
+  if ('hold' in j) j.hold = null;
+  let best = null;
+  for (const m of members) {
+    if (m.held || m.replacedBy || !_isUnplannedRepair(m)) continue;
+    const reason = DT.terminalReasonOf(m);
+    if (!reason) continue;
+    const vc = _isObj(m.digest) && _isObj(m.digest.vendorComment) ? m.digest.vendorComment : null;
+    const at = (vc && _ms(vc.at)) || _ms(m.completedAt) || _ms(m.retiredAt) || now;
+    if (replacementFor(m.wrId, at)) continue;
+    if (!best || at > best.at) best = { m, reason, at };
+  }
+  if (best) {
+    const by = _s(best.m.vendorName || best.m.vendor).slice(0, 40);
+    best.m.held = { reason: best.reason, at: best.at, by };
+    best.m.retiredAt = null;
+    j.hold = { wrId: best.m.wrId, reason: best.reason, at: best.at, by };
+  }
+  return j;
+}
+
+/**
+ * applyHold(row, journey) — a held WR stays the row's primary WR: the link, WO/RO #, vendor, title and issue come from it,
+ * never from whatever WR AAP lists first (Addition 10 rule 4). Works on the compact journey (row.journey). Returns true
+ * when the row changed.
+ */
+function applyHold(row, jc) {
+  const h = _isObj(jc) && _isObj(jc.hold) ? jc.hold : null;
+  if (!h || !h.wrId || !_isObj(row)) return false;
+  const m = (Array.isArray(jc.members) ? jc.members : []).find((x) => _isObj(x) && x.wrId === h.wrId);
+  if (!m) return false;
+  const prev = _s(row.workRequestId).trim();
+  row.heldWr = { wrId: h.wrId, reason: h.reason, at: h.at, by: h.by || '', replacedPrimary: prev && prev !== h.wrId ? prev : (_isObj(row.heldWr) ? row.heldWr.replacedPrimary || null : null) };
+  if (prev === h.wrId) return false;
+  const u = _s(row.serviceUrl).trim();
+  row.workRequestId = h.wrId;
+  row.serviceUrl = /\/service\/[^/?#\s]+$/.test(u) ? u.replace(/[^/?#\s]+$/, encodeURIComponent(h.wrId)) : 'https://aap-na.corp.amazon.com/v2/service/' + encodeURIComponent(h.wrId);
+  row.vendorWorkOrderId = _s(m.ro).split(/[;,]/)[0].trim();
+  row.vendor = _s(m.vendorName || m.vendor);
+  row.vendorCode = _s(m.vendor);
+  row.wrTitle = _s(m.title);
+  if (_s(m.issueDetails).trim()) { row.issueSummary = _s(m.issueDetails); row.issueDetails = _s(m.issueDetails); }
+  row.level1 = _s(m.level1);
+  row.level2 = _s(m.level2);
+  row.serviceState = _s(m.status);
+  if (m.category) row.serviceCategory = _s(m.category);
+  if (m.wrCreatedAt) { row.wrCreatedAt = m.wrCreatedAt; row.created = m.wrCreatedAt; }
+  row.completed = m.completedAt || '';
+  return true;
 }
 
 function _aapOf(d) {
@@ -217,6 +296,11 @@ async function refresh(x) {
       const before = JSON.stringify(prev);
       const j = prev && prev.episodeId === ep.episodeId ? JSON.parse(before)
         : { episodeId: ep.episodeId, openedAt: ep.openedAt, trackedWrId: null, members: [], handoffs: [], checked: [] };
+      // A held WR survives the episode closing (the unit went Available): only a new unplanned WR releases it (10a).
+      if (prev && prev.episodeId !== ep.episodeId && _isObj(prev.hold) && prev.hold.wrId) {
+        const hm = (Array.isArray(prev.members) ? prev.members : []).find((m) => _isObj(m) && m.wrId === prev.hold.wrId);
+        if (hm) { j.members.push(JSON.parse(JSON.stringify(hm))); j.hold = JSON.parse(JSON.stringify(prev.hold)); j.trackedWrId = hm.wrId; }
+      }
       if (!Array.isArray(j.members)) j.members = [];
       if (!Array.isArray(j.checked)) j.checked = [];
       const sinceMs = ep.openedAt - BACKFILL_WINDOW_MS;
@@ -233,11 +317,12 @@ async function refresh(x) {
           for (const k of Object.keys(c)) if (c[k] !== '' && c[k] != null) m[k] = c[k];
         }
         m.lastSeenAt = now;
+        if (m.held) continue;   // a held WR stays the unit's WR until a new unplanned WR is created (Addition 10)
         if (_closedNow(m) && !m.retiredAt) m.retiredAt = now;
         else if (!_closedNow(m)) m.retiredAt = null;
       }
       // (2) a member that left the row is retired
-      for (const m of j.members) if (!curIds.has(m.wrId) && !m.retiredAt && !m.backfilled) m.retiredAt = now;
+      for (const m of j.members) if (!curIds.has(m.wrId) && !m.retiredAt && !m.backfilled && !m.held) m.retiredAt = now;
       // (3) one bounded read per retired member (final status + digest)
       for (const m of j.members) {
         if (!m.retiredAt || m.digest || (m.readTries || 0) >= MAX_READ_TRIES) continue;
@@ -276,6 +361,7 @@ async function refresh(x) {
         });
         out.backfilled += 1;
       }
+      updateHold(j, now);
       relink(j, now);
       j.checked = j.checked.slice(-MEMBERS_MAX);
       if (JSON.stringify(j) !== before) {
@@ -298,8 +384,11 @@ function compactOf(j) {
       level1: m.level1 || '', level2: m.level2 || '', wrCreatedAt: m.wrCreatedAt || null, status: m.status || '', completedAt: m.completedAt || null,
       retiredAt: m.retiredAt || null, copiedFrom: m.copiedFrom || '', isRepairComplete: m.isRepairComplete == null ? null : m.isRepairComplete,
       link: m.link || { to: null, basis: 'none' }, digest: m.digest || null, ro: m.ro || '',
+      vendorName: m.vendorName || '', issueDetails: m.issueDetails || '', category: m.category || '',
+      held: m.held || null, replacedBy: m.replacedBy || null,
     })),
     handoffs: (Array.isArray(j.handoffs) ? j.handoffs : []).slice(),
+    hold: _isObj(j.hold) ? j.hold : null,
   };
 }
 
@@ -320,8 +409,9 @@ function _carryForward(rows, prevRows) {
     if (!j) continue;
     const ids = new Set([_s(row.workRequestId).trim()]
       .concat((Array.isArray(row._secondaryWRs) ? row._secondaryWRs : []).map((w) => _s(w && w.workRequestId).trim())).filter(Boolean));
-    if (!j.members.some((m) => _isObj(m) && ids.has(_s(m.wrId).trim()))) continue;
+    if (!j.members.some((m) => _isObj(m) && ids.has(_s(m.wrId).trim())) && !(_isObj(j.hold) && j.hold.wrId)) continue;
     row.journey = JSON.parse(JSON.stringify(j));
+    applyHold(row, row.journey);
     n += 1;
   }
   return n;
@@ -352,6 +442,7 @@ function stampRows(rows, deps) {
       const ep = _openEpisode(S, unitId);
       if (!ep || ep.episodeId !== j.episodeId) continue;
       row.journey = compactOf(j);
+      applyHold(row, row.journey);
       n += 1;
     }
   } catch (e) {
@@ -360,4 +451,4 @@ function stampRows(rows, deps) {
   return n;
 }
 
-module.exports = { MAX_READS, READ_TIMEOUT_MS, refresh, stampRows, relink, digestOf, memberInputOf, compactOf };
+module.exports = { MAX_READS, READ_TIMEOUT_MS, refresh, stampRows, relink, digestOf, memberInputOf, compactOf, updateHold, applyHold };
