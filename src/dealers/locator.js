@@ -19,6 +19,7 @@ const {
   dealerKey, normName, routeOf, networkOf, networkOfMake, unitTypeOf, SITE_PRIMARY_1P_RE,
 } = require('./route');
 const { validGps } = require('./unit-location');
+const { toLegacyVendor, legacyVendors: _legacyVendors } = require('./legacy-adapter');
 const { phonesOf } = require('./phone');
 const { miles, inRange } = require('./geo');
 
@@ -340,6 +341,18 @@ function createLocator(deps) {
       return { dealer: null, ambiguous: hits.slice(0, 5).map((x) => x.name) };
     }
     return none;
+  }
+
+  /** A locator dealer as the legacy vendor-shaped record (pure adapter, DESIGN 8). */
+  function toLegacy(dealer) {
+    if (!state || !dealer) return null;
+    return toLegacyVendor(dealer, { assignments: state.data.assignments, sites: state.data.sites, open: openUnits(dealer.name) });
+  }
+
+  /** Legacy vendor records for the dealers assigned to a site (tow list, VENDOR BOOK). */
+  function legacyVendors(opts) {
+    const view = peek();
+    return view ? _legacyVendors(view, opts) : [];
   }
 
   /** Meta without fetching (loads the disk copy once). */
@@ -673,7 +686,7 @@ function createLocator(deps) {
 
   return {
     ensureFresh, status, peek, listForOrigin, candidatesForPick, dealerByName, siteInfo, onsiteVendor, openUnits,
-    sitesModel, downUnits, fleetFallbackVendor,
+    sitesModel, downUnits, fleetFallbackVendor, toLegacy, legacyVendors,
     _state: () => state,
   };
 }

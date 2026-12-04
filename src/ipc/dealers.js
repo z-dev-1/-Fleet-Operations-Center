@@ -34,7 +34,9 @@ function registerDealersHandlers(ctx, deps) {
   const d = deps || {};
   const locator = d.locator || require('../dealers/locator').getLocator();
   const handle = d.handle || require('./_safe').handle;
-  const adapt = typeof d.adapt === 'function' ? d.adapt : (x) => x;
+  const adapt = typeof d.adapt === 'function'
+    ? d.adapt
+    : (dl) => (typeof locator.toLegacy === 'function' ? locator.toLegacy(dl) : dl);
 
   handle('dealers:status', async (_e, input) => {
     if (input != null && (!_isPlain(input) || Object.keys(input).length)) return bad('input');
@@ -74,6 +76,17 @@ function registerDealersHandlers(ctx, deps) {
     if (!meta || meta.ok === false) return { ok: false, code: 'NO_DATA' };
     const r = locator.dealerByName(input.name, { siteCode: input.siteCode });
     return { ok: true, dealer: r.dealer ? adapt(r.dealer, { siteCode: input.siteCode }) : null, ambiguous: r.ambiguous };
+  });
+
+  handle('dealers:legacy-vendors', async (_e, input) => {
+    if (!_isPlain(input)) return bad('input');
+    const extra = _extraKey(input, ['siteCode', 'unitType']);
+    if (extra) return bad(extra);
+    if (typeof input.siteCode !== 'string' || !SITE_RE.test(input.siteCode)) return bad('siteCode');
+    if (input.unitType !== undefined && !['tractor', 'trailer', 'hostler'].includes(input.unitType)) return bad('unitType');
+    const meta = await locator.ensureFresh();
+    if (!meta || meta.ok === false) return { ok: false, code: 'NO_DATA' };
+    return { ok: true, vendors: locator.legacyVendors({ siteCode: input.siteCode, unitType: input.unitType }) };
   });
 
   handle('dealers:site-info', async (_e, input) => {

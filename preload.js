@@ -697,6 +697,7 @@ expose('dealers', {
   sites:    ()      => ipcRenderer.invoke('dealers:sites'),
   units:    ()      => ipcRenderer.invoke('dealers:units'),
   byName:   (o)     => ipcRenderer.invoke('dealers:by-name', o),
+  legacyVendors: (o) => ipcRenderer.invoke('dealers:legacy-vendors', o),
   siteInfo: (o)     => ipcRenderer.invoke('dealers:site-info', o),
 });
 expose('vendorAssignments', {

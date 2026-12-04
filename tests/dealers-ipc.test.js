@@ -19,6 +19,7 @@ function fakeLocator() {
     onsiteVendor: rec('onsiteVendor', []),
     sitesModel: rec('sitesModel', async () => ({ ok: true, sites: [] })),
     downUnits: rec('downUnits', [{ id: 'T1' }]),
+    legacyVendors: rec('legacyVendors', [{ name: 'V' }]),
   };
 }
 
@@ -35,7 +36,7 @@ beforeEach(() => setup());
 describe('dealers IPC registration', () => {
   it('registers the read-side channels', () => {
     expect(Object.keys(handlers).sort()).toEqual([
-      'dealers:by-name', 'dealers:refresh', 'dealers:search', 'dealers:site-info', 'dealers:sites', 'dealers:status', 'dealers:units',
+      'dealers:by-name', 'dealers:legacy-vendors', 'dealers:refresh', 'dealers:search', 'dealers:site-info', 'dealers:sites', 'dealers:status', 'dealers:units',
     ]);
   });
   it('is registered in src/ipc/index.js next to the contacts handlers', () => {
@@ -95,6 +96,16 @@ describe('dealers:sites and dealers:units', () => {
     expect(await call('dealers:units')).toEqual({ ok: true, units: [{ id: 'T1' }] });
     expect(await call('dealers:sites', { a: 1 })).toMatchObject({ code: 'INVALID_INPUT' });
     expect(await call('dealers:units', [])).toMatchObject({ code: 'INVALID_INPUT' });
+  });
+});
+
+describe('dealers:legacy-vendors', () => {
+  it('validates input and returns the adapter list', async () => {
+    expect(await call('dealers:legacy-vendors', { siteCode: 'bad code' })).toMatchObject({ code: 'INVALID_INPUT', field: 'siteCode' });
+    expect(await call('dealers:legacy-vendors', { siteCode: 'ABE2', unitType: 'boat' })).toMatchObject({ field: 'unitType' });
+    expect(await call('dealers:legacy-vendors', { siteCode: 'ABE2', x: 1 })).toMatchObject({ field: 'x' });
+    expect(await call('dealers:legacy-vendors', { siteCode: 'ABE2', unitType: 'trailer' })).toEqual({ ok: true, vendors: [{ name: 'V' }] });
+    expect(loc.calls.find((c) => c[0] === 'legacyVendors')[1]).toEqual({ siteCode: 'ABE2', unitType: 'trailer' });
   });
 });
 

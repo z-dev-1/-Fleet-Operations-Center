@@ -23,6 +23,7 @@ export const dealerClient = {
   units: () => _call('units'),
   byName: (name, siteCode) => _call('byName', siteCode ? { name, siteCode } : { name }),
   siteInfo: (siteCode) => _call('siteInfo', { siteCode }),
+  legacyVendors: (siteCode, unitType) => _call('legacyVendors', unitType ? { siteCode, unitType } : { siteCode }),
 };
 
 export default dealerClient;
