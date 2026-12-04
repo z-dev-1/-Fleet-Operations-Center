@@ -120,7 +120,7 @@ describe('cluster Stage 4 — event-log sync engine', () => {
   });
 
   it('shares the Contact Book dealer keys (flags, settings, overrides, stored picks) but not the local caches', () => {
-    for (const k of ['dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults']) expect(SHARED_KEYS).toContain(k);
+    for (const k of ['dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults', 'sitePrimaryVendors']) expect(SHARED_KEYS).toContain(k);
     for (const k of ['dealerLocatorCache', 'geocodeCache']) expect(SHARED_KEYS).not.toContain(k);
   });
   it('the shared allowlist and device denylist do not overlap', () => {

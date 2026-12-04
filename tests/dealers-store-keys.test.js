@@ -6,7 +6,7 @@ import fs from 'fs';
 const require = createRequire(import.meta.url);
 const paths = require('../src/config/paths');
 
-const NEW_KEYS = ['dealerLocatorCache', 'geocodeCache', 'dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults', 'vinFuelCache'];
+const NEW_KEYS = ['dealerLocatorCache', 'geocodeCache', 'dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults', 'vinFuelCache', 'sitePrimaryVendors'];
 
 describe('dealer store keys (REGISTRY)', () => {
   beforeEach(() => {
@@ -29,7 +29,7 @@ describe('dealer store keys (REGISTRY)', () => {
 
   it('the shared dealer keys are in SHARED_KEYS; the device-local caches are not', () => {
     const { SHARED_KEYS } = require('../src/cluster/sync-engine');
-    for (const k of ['dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults']) expect(SHARED_KEYS).toContain(k);
+    for (const k of ['dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults', 'sitePrimaryVendors']) expect(SHARED_KEYS).toContain(k);
     for (const k of ['dealerLocatorCache', 'geocodeCache', 'vinFuelCache']) expect(SHARED_KEYS).not.toContain(k);
   });
 });

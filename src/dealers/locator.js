@@ -11,7 +11,8 @@
  *   getLocator()          lazily built singleton with real deps
  *
  * deps: { httpGet, now, store, geocoder:{geocode(address)}, fleetRows(), contacts(), logger, ttlMs,
- *         flags() -> byKey doc, settings() -> {capacity,...}, fuelOf(row) -> {value, source} }
+ *         flags() -> byKey doc, settings() -> {capacity,...}, fuelOf(row) -> {value, source},
+ *         siteVendors: {viewFor(site)} }
  */
 const { fetchJson } = require('./fetch-json');
 const { validateData, validateCounts, SITE_RE } = require('./validate');
@@ -587,6 +588,24 @@ function createLocator(deps) {
     return { name: best.name, source: 'fleet', n: best.n };
   }
 
+  /** Captured VRE primary (read-only) for a site, else the labelled RCA fallback; null when nothing was captured. */
+  function _capturedPrimary(code) {
+    let v = null;
+    try { v = d.siteVendors ? d.siteVendors.viewFor(code) : null; } catch (_) { v = null; }
+    if (!v) return null;
+    const byArea = {};
+    if (v.tires) byArea.tires = v.tires.vendor;
+    if (v.tow) byArea.tow = v.tow.vendor;
+    if (v.primary && v.primary.source === 'VRE') {
+      return { vendor: v.primary.vendor, source: 'VRE', at: v.primary.at || null, unitId: v.primary.unitId || null, byArea };
+    }
+    const rca = v.primary || v.rca;
+    if (rca) {
+      return { vendor: rca.vendor, source: 'RCA', label: 'RCA (assigned vendor)', at: rca.at || null, unitId: rca.unitId || null, byArea };
+    }
+    return null;
+  }
+
   /** Sites model (DESIGN 11.2): fleet domiciles merged with the kept domicile contacts. */
   async function sitesModel() {
     const meta = await ensureFresh();
@@ -605,9 +624,11 @@ function createLocator(deps) {
       const ca = _contactAddress(contact);
       const mine = rows.filter((r) => r && String(r.domicileSite || '').trim().toUpperCase() === code);
       const onsite = info ? onsiteVendor(code) : [];
-      const fleetVendor = onsite.length ? null : fleetFallbackVendor(code);
+      const cap = _capturedPrimary(code);
+      const fleetVendor = cap || onsite.length ? null : fleetFallbackVendor(code);
       let primaryVendor = null;
-      if (onsite.length) primaryVendor = { vendor: onsite[0], source: 'onsite', at: null, unitId: null, byArea: {} };
+      if (cap) primaryVendor = cap;
+      else if (onsite.length) primaryVendor = { vendor: onsite[0], source: 'onsite', at: null, unitId: null, byArea: {} };
       else if (fleetVendor) primaryVendor = { vendor: fleetVendor.name, source: 'fleet', at: null, unitId: null, byArea: {}, n: fleetVendor.n };
       sites.push({
         code,
@@ -704,6 +725,7 @@ function getLocator() {
     geocoder: createGeocoder({ store, logger }),
     contacts: () => store.load('contacts', []),
     fuelOf: (row) => require('./vin-fuel').getVinFuel().resolve(row),
+    siteVendors: require('./site-vendors').getSiteVendors(),
     fleetRows: () => {
       const f = store.load('fleetData', null);
       return f && Array.isArray(f.rows) ? f.rows : [];

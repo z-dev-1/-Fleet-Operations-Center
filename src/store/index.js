@@ -410,6 +410,8 @@ const REGISTRY = {
   dealerPickResults:       () => path.join(P.dataDir, 'dealer_pick_results.json'),
   // Shape: { version:1, byVin:{ [VIN]: {fuel:'CNG'|'Diesel'|'EV'|null, raw, at, src:'AAP'|'VIN'} }, byAaid:{ [aaid]: {...} } } cap 5000 each, never expires (fuel does not change). Device-local.
   vinFuelCache:           () => path.join(P.dataDir, 'vin_fuel_cache.json'),
+  // Shape: { version:1, bySite:{ [SITE]: { primary:{vendor,ruleName,autoAssignable,source:'VRE'|'RCA',unitId,area,at}|null, byArea:{ [AREA]:{vendor,ruleName,source,unitId,at} } } } } caps 500 sites / 20 areas. Shared.
+  sitePrimaryVendors:     () => path.join(P.dataDir, 'site_primary_vendors.json'),
 };
 
 function _resolvePath(name) {

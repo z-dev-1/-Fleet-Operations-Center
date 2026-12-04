@@ -159,6 +159,21 @@ async function _assetDetail(aaid) {
   } catch (e) { logger.warn('[rca] asset fetch failed: ' + e.message); return null; }
 }
 
+// Contact Book: an RCA runs on a WR the app already loaded, so remember its recommendation (VRE-sourced
+// when the WR carries recommendationInfo) or its assigned vendor (weaker RCA source). Passive, never throws.
+function _captureSiteVendor(detail, asset, at) {
+  try {
+    const wr = (detail && detail.workRequest) || {};
+    const ri = wr.recommendationInfo || (detail && detail.recommendationInfo) || null;
+    const items = (detail && detail.suggestedItems) || wr.suggestedItems || [];
+    const area = (Array.isArray(items) && items[0] && (items[0].level1 || items[0].area)) || '';
+    const site = (at && at.domicileSite) || (wr.reportedLocation && wr.reportedLocation.code) || '';
+    const unitId = (asset && asset.asset && asset.asset.displayName) || '';
+    const sv = require('../dealers/site-vendors');
+    if (ri && ri.vendor) sv.note({ site, unitId, area, vendor: ri.vendor, ruleName: ri.ruleName, source: 'VRE' });
+    else if (detail && detail.vendor) sv.note({ site, unitId, area, vendor: detail.vendor, source: 'RCA' });
+  } catch (_) { /* capture is best effort */ }
+}
 function _fuelFromAsset(asset) {
   // One mapping for the whole app (src/dealers/fuel-normalize.js); behavior unchanged.
   const fn = require('../dealers/fuel-normalize');
@@ -322,6 +337,7 @@ async function computePrefill(workOrderId, vendorWorkOrderId) {
   if (!detail) throw new Error('Could not load the WR from AAP');
   const asset = await _assetDetail(detail.aaid);
   const at = (asset && asset.asset && asset.asset.attributesText) || {};
+  _captureSiteVendor(detail, asset, at);
   const wos = Array.isArray(detail.workOrders) ? detail.workOrders : [];
   const workOrders = wos.filter((w) => w && w.vendorWorkOrderId).map((w) => ({ id: w.id, vendorWorkOrderId: String(w.vendorWorkOrderId) }));
   const selected = vendorWorkOrderId && workOrders.some((w) => w.vendorWorkOrderId === String(vendorWorkOrderId))

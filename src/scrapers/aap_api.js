@@ -2239,6 +2239,24 @@ function _readRecommendation(resp) {
   };
 }
 
+// Contact Book: remember each site's recommended vendor (passive; reads only what this call already
+// received, never makes a VRE call, never throws, never blocks the caller).
+function _captureSiteVendor(assetFull, opts, rec) {
+  try {
+    const at = (assetFull && assetFull.asset && assetFull.asset.attributesText) || {};
+    const o = opts || {};
+    const area = (Array.isArray(o.areaPairs) && o.areaPairs[0] && o.areaPairs[0].area) || '';
+    require('../dealers/site-vendors').note({
+      site: at.domicileSite || o.domicile || o.site || '',
+      unitId: (assetFull && assetFull.asset && assetFull.asset.displayName) || o.unitNumber || o.equipmentId || '',
+      area,
+      vendor: rec && rec.vendor,
+      ruleName: rec && rec.ruleName,
+      autoAssignable: !!(rec && rec.autoAssignable),
+      source: 'VRE',
+    });
+  } catch (_) { /* capture is best effort */ }
+}
 /**
  * createWorkOrder(opts) — build + submit an UNPLANNED/ACTIVE work order.
  *
@@ -2317,6 +2335,7 @@ async function createWorkOrder(opts = {}) {
     const body = _buildWoBody({ ...opts, aaid }, assetFull, 'UNASSIGNED');
     const resp = await apiPut(CREATE_WO_PATH, body);
     const recommendation = _readRecommendation(resp);
+    _captureSiteVendor(assetFull, opts, recommendation);
     logger.info('createWorkOrder Phase 1 (recommend) aaid=' + aaid +
       ' vendor=' + recommendation.vendor + ' rule=' + recommendation.ruleName +
       ' autoAssignable=' + recommendation.autoAssignable);
@@ -2384,6 +2403,7 @@ async function _commitWorkOrder(opts, aaid, assetFull, vendorCode) {
   // /createRepair body requires to link the recommendation to the created WR.
   const recoResp = await apiPut(CREATE_WO_PATH, _buildWoBody({ ...opts, aaid }, assetFull, 'UNASSIGNED'));
   const recommendation = _readRecommendation(recoResp);
+  _captureSiteVendor(assetFull, opts, recommendation);
 
   // STEP B: build + POST the REAL create body to /createRepair, with a bounded
   // SELF-HEALING loop: if AAP rejects a specific field (its 400s name the field
