@@ -30,7 +30,7 @@ const TIER_PER_MIN = Object.freeze({
   'conversations.history': 50, 'conversations.replies': 50, 'conversations.info': 50,
   'conversations.list': 20,
   'conversations.members': 100, 'users.info': 100,
-  'users.lookupByEmail': 50,
+  'users.lookupByEmail': 50, 'team.info': 20, 'team.profile.get': 50,
   'client.counts': 50, 'auth.test': 100, 'search.modules': 20, 'files.info': 100,
 });
 const DEFAULT_BUDGET_PER_MIN = 50;
@@ -40,7 +40,7 @@ const DEFAULT_BUDGET_METHODS = Object.freeze(['chat.postMessage', 'conversations
 const READ_METHODS = Object.freeze(new Set([
   'conversations.history', 'conversations.replies', 'conversations.info', 'conversations.list',
   'conversations.members', 'client.counts', 'users.info', 'users.lookupByEmail', 'auth.test',
-  'search.modules', 'files.info',
+  'search.modules', 'files.info', 'team.info', 'team.profile.get',
 ]));
 const WINDOW_MS = 60000;
 

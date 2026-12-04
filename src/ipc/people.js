@@ -78,6 +78,31 @@ function registerPeopleHandlers(ctx, deps) {
     return { ok: true, contact: findContact(input.id) };
   });
 
+  // "Refresh from Slack" (DESIGN 12.3): metadata only, one pass at a time. Progress goes out on people:backfill-progress.
+  let backfillRun = null;
+  const backfill = d.backfill || require('../slack/contact-backfill');
+  handle('people:backfill', async (_e, input) => {
+    if (input !== undefined && input !== null) {
+      if (!_isPlain(input)) return bad('input');
+      for (const k of Object.keys(input)) if (k !== 'force') return bad(k);
+      if (input.force !== undefined && typeof input.force !== 'boolean') return bad('force');
+    }
+    if (backfillRun) return { ok: false, code: 'BUSY' };
+    backfillRun = backfill.backfillContacts({ force: !!(input && input.force) }, d.backfillDeps);
+    try { return await backfillRun; } catch (_) { return { ok: false, code: 'BACKFILL_FAILED' }; } finally { backfillRun = null; }
+  });
+  handle('people:backfill-status', async () => {
+    const s = store.load('slackBackfillState', null);
+    return { ok: true, running: !!backfillRun, state: s && typeof s === 'object' ? s : null };
+  });
+  // Production only (no injected deps): one automatic pass shortly after startup, guarded by doneVersion.
+  if (!deps) {
+    const t = setTimeout(() => {
+      backfill.autoRun().catch(() => { /* logged inside; never blocks startup */ });
+    }, 45000);
+    if (t && typeof t.unref === 'function') t.unref();
+  }
+
   handle('contacts:unlock', async (_e, input) => {
     const v = _validate(input);
     if (v) return v;

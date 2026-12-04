@@ -141,8 +141,8 @@ describe('tier budget method coverage', () => {
     for (const m of src.matchAll(/slackWebApi\(\s*['"]([\w.]+)['"]/g)) found.add(m[1]);
     expect([...found].sort()).toEqual(['auth.test', 'chat.postMessage', 'client.counts', 'conversations.history',
       'conversations.info', 'conversations.list', 'conversations.members', 'conversations.open', 'conversations.replies',
-      'files.completeUploadExternal', 'files.getUploadURLExternal', 'files.info', 'search.modules', 'users.info',
-      'users.lookupByEmail'].sort());
+      'files.completeUploadExternal', 'files.getUploadURLExternal', 'files.info', 'search.modules', 'team.info',
+      'team.profile.get', 'users.info', 'users.lookupByEmail'].sort());
     for (const m of found) expect(m in TIER_PER_MIN || DEFAULT_BUDGET_METHODS.includes(m)).toBe(true);
     for (const m of Object.keys(TIER_PER_MIN)) expect(READ_METHODS.has(m)).toBe(true);
     for (const m of DEFAULT_BUDGET_METHODS) expect(READ_METHODS.has(m)).toBe(false);

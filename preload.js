@@ -714,6 +714,9 @@ expose('people', {
   acceptSuggestion:  (o) => ipcRenderer.invoke('contacts:accept-suggestion', o),
   dismissSuggestion: (o) => ipcRenderer.invoke('contacts:dismiss-suggestion', o),
   unlock:            (o) => ipcRenderer.invoke('contacts:unlock', o),
+  backfill:          (o) => ipcRenderer.invoke('people:backfill', o),
+  backfillStatus:    ()  => ipcRenderer.invoke('people:backfill-status'),
+  onBackfillProgress:(cb) => on('people:backfill-progress', cb),
 });
 expose('vendorAssignments', {
   getAll: ()      => ipcRenderer.invoke('vendor-assignments:get-all'),

@@ -144,6 +144,10 @@ async function syncSender(slackId, opts) {
     timezone: profile.timezone || undefined,
     imageUrl: profile.imageUrl || undefined,
     customFields: (profile.customFields && Object.keys(profile.customFields).length) ? profile.customFields : undefined,
+    // Extra SAFE metadata (DESIGN 12.2): timezone label, photo URLs, team id, flags, lookup state, Slack phone.
+    // slackPhone is a suggestion source only; it is never copied into `phone`.
+    ...(({ timezoneLabel, photoUrls, slackTeamId, slackFlags, slackLookup, slackPhone }) =>
+      ({ timezoneLabel, photoUrls, slackTeamId, slackFlags, slackLookup, slackPhone }))(enrichMod.safeMetadataPatch(profile)),
     slackProfileRetrievedAt: profile.retrievedAt,
     identityEvidence: classification.evidence,
     identityConfidence: classification.confidence,

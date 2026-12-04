@@ -44,7 +44,7 @@ async function checkLiveAuth() {
       // own previous messages when polling channel history (loop
       // prevention). `user` alone isn't reliably comparable to a message's
       // author ID field.
-      return { authenticated: true, user: res.user || '', userId: res.user_id || '', team: res.team || '' };
+      return { authenticated: true, user: res.user || '', userId: res.user_id || '', team: res.team || '', teamId: res.team_id || '' };
     }
     return { authenticated: false, reason: res && res.error ? res.error : 'unknown' };
   } catch (e) {
@@ -671,25 +671,53 @@ async function resolveUserName(userId) {
 // on any failure (the caller falls back to the existing Contact Book record).
 // NOTE: deliberately a SEPARATE function from resolveUserName (which only needs
 // a display name + caches aggressively) so enrichment can run on its own TTL.
-async function fetchUserProfile(userId) {
-  if (!userId) return null;
+async function fetchUserProfile(userId, opts) {
+  const r = await fetchUserProfileDetailed(userId, opts);
+  return r.ok ? r.profile : null;
+}
+
+// Contact Book redesign (DESIGN 12.2): the visible workspace custom fields worth keeping.
+const _CUSTOM_FIELD_ALLOW = new Set(['title', 'department', 'role', 'city', 'time zone', 'what i do', 'start date']);
+const _PHONE_RE = /^[0-9+().\-\s]{1,30}$/;
+// A validated https URL string (<= 500 chars) or '' (photo URLs are untrusted input).
+function _cleanPhotoUrl(v) {
+  if (typeof v !== 'string' || v.length === 0 || v.length > 500) return '';
+  try { return new URL(v).protocol === 'https:' ? v : ''; } catch (_) { return ''; }
+}
+
+/**
+ * fetchUserProfileDetailed(userId, opts) -> {ok:true, profile} | {ok:false, error}
+ * Same single users.info call as before. `error` is 'user_not_found' / 'account_inactive' (Slack's own
+ * answer) or 'transport' for anything else, so callers can tell a gone person from a failed request.
+ * opts.schema: optional {[fieldId]: label} from team-cache to label custom fields.
+ */
+async function fetchUserProfileDetailed(userId, opts) {
+  if (!userId) return { ok: false, error: 'userId required' };
   let u;
   try { u = await slackWebApi('users.info', { user: userId }); }
-  catch (_) { return null; }
-  if (!u || !u.ok || !u.user) return null;
+  catch (_) { return { ok: false, error: 'transport' }; }
+  if (!u || !u.ok || !u.user) {
+    const code = u && typeof u.error === 'string' ? u.error : '';
+    return { ok: false, error: (code === 'user_not_found' || code === 'account_inactive') ? code : 'transport' };
+  }
   const user = u.user;
   const p = user.profile || {};
-  // Custom profile fields (users.profile.fields) come back keyed by field id;
-  // surface them by label when present, else by id. Never fabricated.
+  const schema = opts && opts.schema && typeof opts.schema === 'object' ? opts.schema : {};
+  // Custom profile fields (users.profile.fields) come back keyed by field id; label them through the cached
+  // team.profile.get schema, keep only the allow-listed labels, clamp values. Never fabricated.
   const customFields = {};
   try {
     const fields = p.fields && typeof p.fields === 'object' ? p.fields : {};
     for (const k of Object.keys(fields)) {
       const f = fields[k];
-      if (f && (f.value != null && String(f.value).trim())) customFields[f.label || k] = f.value;
+      if (!f || f.value == null || !String(f.value).trim()) continue;
+      const label = String(f.label || schema[k] || '').trim();
+      if (!_CUSTOM_FIELD_ALLOW.has(label.toLowerCase())) continue;
+      customFields[label] = String(f.value).slice(0, 200);
     }
   } catch (_) { /* fields optional */ }
-  return {
+  const rawPhone = typeof p.phone === 'string' ? p.phone.trim() : '';
+  const profile = {
     slackId: user.id || userId,
     realName: p.real_name || user.real_name || '',
     displayName: p.display_name || user.name || '',
@@ -709,10 +737,47 @@ async function fetchUserProfile(userId) {
     isRestricted: !!user.is_restricted,          // single-channel/multi-channel guest
     isUltraRestricted: !!user.is_ultra_restricted,
     deleted: !!user.deleted,                      // deactivated account
+    isStranger: !!user.is_stranger,
+    isEnterpriseUser: !!user.is_enterprise_user,
+    photoUrls: { p72: _cleanPhotoUrl(p.image_72), p192: _cleanPhotoUrl(p.image_192) },
+    slackPhone: _PHONE_RE.test(rawPhone) ? rawPhone : '',
     customFields,
     retrievedAt: new Date().toISOString(),
     source: 'slack.users.info',
   };
+  return { ok: true, profile };
+}
+
+/**
+ * fetchTeamInfo(teamId) -> {ok:true, team:{id,name,domain}} | {ok:false, error}
+ * One team.info call (through the lane). The response is validated before use.
+ */
+async function fetchTeamInfo(teamId) {
+  if (typeof teamId !== 'string' || !/^[A-Z0-9]{1,32}$/.test(teamId)) return { ok: false, error: 'teamId invalid' };
+  let r;
+  try { r = await slackWebApi('team.info', { team: teamId }); }
+  catch (_) { return { ok: false, error: 'transport' }; }
+  const t = r && r.ok && r.team;
+  if (!t || typeof t.name !== 'string' || !t.name.trim() || t.name.length > 120) {
+    return { ok: false, error: (r && typeof r.error === 'string' && r.error) || 'bad_response' };
+  }
+  const domain = typeof t.domain === 'string' && t.domain.length <= 80 ? t.domain : '';
+  return { ok: true, team: { id: teamId, name: t.name.trim(), domain } };
+}
+
+/**
+ * fetchTeamProfileSchema() -> {ok:true, fields:[{id,label}]} | {ok:false, error}
+ * One team.profile.get call: the visible workspace custom fields, used to label users.info fields.
+ */
+async function fetchTeamProfileSchema() {
+  let r;
+  try { r = await slackWebApi('team.profile.get', {}); }
+  catch (_) { return { ok: false, error: 'transport' }; }
+  const list = r && r.ok && r.profile && r.profile.fields;
+  if (!Array.isArray(list)) return { ok: false, error: (r && typeof r.error === 'string' && r.error) || 'bad_response' };
+  const fields = list.filter(f => f && typeof f.id === 'string' && typeof f.label === 'string' && f.id.length <= 40 && f.label.length <= 80)
+    .map(f => ({ id: f.id, label: f.label })).slice(0, 100);
+  return { ok: true, fields };
 }
 
 // Own userId (Z), fetched lazily via auth.test and cached for the process
@@ -1372,6 +1437,6 @@ function _resetForTests() {
   _imPeerCache.clear();
 }
 
-module.exports = { isAuthenticated, checkLiveAuth, logout, sendSlackMessage, sendToChannel, sendBlocksToChannel, slackSaveConfig, getConfig, getChannels, readMessages, readThreadReplies, readDMs, listOpenDMs, findChannelByName, processAutoReplies, searchDirectory, openConversation, checkChannelMembership, resolveUserName, fetchUserProfile, downloadFileContent, downloadFileBuffer, getFileInfo, downloadFileBounded, uploadFileToChannel, SELF_REPLY_MARKER, getLaneStats, _setRawRequestForTests, _resetForTests };
+module.exports = { isAuthenticated, checkLiveAuth, logout, sendSlackMessage, sendToChannel, sendBlocksToChannel, slackSaveConfig, getConfig, getChannels, readMessages, readThreadReplies, readDMs, listOpenDMs, findChannelByName, processAutoReplies, searchDirectory, openConversation, checkChannelMembership, resolveUserName, fetchUserProfile, fetchUserProfileDetailed, fetchTeamInfo, fetchTeamProfileSchema, downloadFileContent, downloadFileBuffer, getFileInfo, downloadFileBounded, uploadFileToChannel, SELF_REPLY_MARKER, getLaneStats, _setRawRequestForTests, _resetForTests };
 // Test-only handles (never used by src/): slackWebApi is otherwise module-private.
 module.exports.__test__ = { resetSpeedup: _resetSpeedupForTests, slackWebApi };

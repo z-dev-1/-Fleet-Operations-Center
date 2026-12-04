@@ -414,6 +414,10 @@ const REGISTRY = {
   sitePrimaryVendors:     () => path.join(P.dataDir, 'site_primary_vendors.json'),
   // Shape: { version:1, legacyProfiles:{done,at,result}, manualLocks:{done,at,locked}, vendorWipe:{done,at,backupDir,removed,keptSlackIdVendors,kept:{slack,domicile,other}} }. One marker per one-time Contact Book migration step. Device-local (each host runs and verifies its own migration).
   contactsMigrationState: () => path.join(P.dataDir, 'contacts_migration_state.json'),
+  // Shape: { version:1, ownTeamId, schema:{fetchedAt, ok, fields:[{id,label}]}, byTeam:{ [teamId]: {ok, name, domain, at} } } cap 300 teams. Device-local (each host asks Slack itself).
+  slackTeamCache:         () => path.join(P.dataDir, 'slack_team_cache.json'),
+  // Shape: { version:1, doneVersion, lastRunAt, lastResult:{total,done,failed,skipped} }. Guards the one automatic metadata backfill. Device-local.
+  slackBackfillState:     () => path.join(P.dataDir, 'slack_backfill_state.json'),
 };
 
 function _resolvePath(name) {

@@ -90,7 +90,7 @@ async function enrich(slackId, opts) {
     return { ok: false, skipped: false, reason: decision.reason, error: 'slack profile fetch unavailable (non-app context)' };
   }
   let profile;
-  try { profile = await ss.fetchUserProfile(slackId); }
+  try { profile = opts.schema ? await ss.fetchUserProfile(slackId, { schema: opts.schema }) : await ss.fetchUserProfile(slackId); }
   catch (e) { return { ok: false, reason: decision.reason, error: 'users.info failed: ' + e.message }; }
   if (!profile) return { ok: false, reason: decision.reason, error: 'no profile returned' };
   logger.info('[profile-enrich] enriched ' + slackId + ' (' + decision.reason + ')' + (profile.email ? ' email=' + profile.email : ''));
@@ -106,4 +106,40 @@ function _findContact(slackId) {
   } catch (_) { return null; }
 }
 
-module.exports = { enrich, shouldEnrich, freshnessOf, DEFAULT_TTL_MS, CRITICAL_FIELDS };
+// Contact fields an automatic Slack write may set (DESIGN 12.2): SAFE metadata only. Never identity,
+// scope, permissions, covering, auto-reply, phone, primaryForTickets or scopeVersion.
+const SAFE_FIELDS = Object.freeze(['email', 'title', 'timezone', 'timezoneLabel', 'customFields', 'imageUrl',
+  'photoUrls', 'slackTeamId', 'slackTeamName', 'slackFlags', 'slackLookup', 'slackPhone', 'slackProfileRetrievedAt']);
+
+/**
+ * safeMetadataPatch(profile, {company}) -> patch limited to SAFE_FIELDS. Undefined values are omitted so
+ * the contact-book no-blank merge never sees a blank for a field Slack did not return.
+ * `slackPhone` is Slack's own phone value; it never goes into `phone` (that is written only by a person).
+ */
+function safeMetadataPatch(profile, ctx) {
+  const p = profile || {};
+  const out = {};
+  const put = (k, v) => { if (v !== undefined && v !== null && v !== '') out[k] = v; };
+  put('email', p.email);
+  put('title', p.title);
+  put('timezone', p.timezone);
+  put('timezoneLabel', p.timezoneLabel);
+  if (p.customFields && Object.keys(p.customFields).length) out.customFields = p.customFields;
+  put('imageUrl', p.imageUrl);
+  if (p.photoUrls && (p.photoUrls.p72 || p.photoUrls.p192)) out.photoUrls = { p72: p.photoUrls.p72 || '', p192: p.photoUrls.p192 || '' };
+  put('slackTeamId', p.team);
+  put('slackTeamName', ctx && ctx.company);
+  if (['isBot', 'deleted', 'isRestricted', 'isUltraRestricted', 'isStranger'].some(k => k in p)) {
+    out.slackFlags = {
+      bot: !!(p.isBot || p.isAppUser), deleted: !!p.deleted, guest: !!p.isRestricted,
+      ultraGuest: !!p.isUltraRestricted, stranger: !!p.isStranger,
+      connect: !!(p.isStranger || (p.team && ctx && ctx.ownTeamId && p.team !== ctx.ownTeamId)),
+    };
+  }
+  put('slackPhone', p.slackPhone);
+  put('slackProfileRetrievedAt', p.retrievedAt);
+  if (p.source) out.slackLookup = p.deleted ? 'inactive' : 'ok';
+  return out;
+}
+
+module.exports = { enrich, shouldEnrich, freshnessOf, safeMetadataPatch, SAFE_FIELDS, DEFAULT_TTL_MS, CRITICAL_FIELDS };
