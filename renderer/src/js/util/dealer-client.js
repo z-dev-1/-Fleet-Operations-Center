@@ -1,0 +1,26 @@
+// dealer-client.js — thin wrapper over window.dealers (preload expose('dealers')).
+// Every call resolves to {ok:false, code} instead of throwing, so views can render a message.
+
+function _api() {
+  return typeof window !== 'undefined' && window.dealers ? window.dealers : null;
+}
+
+async function _call(name, arg) {
+  const api = _api();
+  if (!api || typeof api[name] !== 'function') return { ok: false, code: 'UNAVAILABLE' };
+  try {
+    return await api[name](arg);
+  } catch (e) {
+    return { ok: false, code: 'IPC_ERROR' };
+  }
+}
+
+export const dealerClient = {
+  status: () => _call('status'),
+  refresh: (force) => _call('refresh', { force: force === true }),
+  search: (query) => _call('search', query),
+  byName: (name, siteCode) => _call('byName', siteCode ? { name, siteCode } : { name }),
+  siteInfo: (siteCode) => _call('siteInfo', { siteCode }),
+};
+
+export default dealerClient;

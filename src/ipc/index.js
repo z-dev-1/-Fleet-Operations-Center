@@ -87,6 +87,7 @@ function registerAllIPC(ctx) {
   registerRelayWritesIPC(ctx);  // Relay write-approval gate (addComment / WR commits)
   const { registerContactsHandlers } = require('./contacts');
   registerContactsHandlers();
+  try { require('./dealers').registerDealersHandlers(ctx); } catch (e) { logger.warn('Dealers IPC registration failed: ' + (e && e.message)); }
   registerAuthHealthIPC(ctx);
   registerRepairIntelIPC(ctx);
   try { require('./autopilot').registerAutopilotIPC(ctx); } catch (e) { logger.warn('Autopilot IPC registration failed: ' + e.message); }

@@ -688,6 +688,15 @@ expose('contacts', {
   migrateSenderProfiles: () => ipcRenderer.invoke('contacts:migrate-sender-profiles'),
 });
 
+// Contact Book redesign: live OEM Dealer Locator (src/ipc/dealers.js). Used directly as
+// window.dealers; renderer/src/js/bridge.js is not involved (it has no contacts entry either).
+expose('dealers', {
+  status:   ()      => ipcRenderer.invoke('dealers:status'),
+  refresh:  (o)     => ipcRenderer.invoke('dealers:refresh', o),
+  search:   (q)     => ipcRenderer.invoke('dealers:search', q),
+  byName:   (o)     => ipcRenderer.invoke('dealers:by-name', o),
+  siteInfo: (o)     => ipcRenderer.invoke('dealers:site-info', o),
+});
 expose('vendorAssignments', {
   getAll: ()      => ipcRenderer.invoke('vendor-assignments:get-all'),
   upsert: (entry) => ipcRenderer.invoke('vendor-assignments:upsert', entry),

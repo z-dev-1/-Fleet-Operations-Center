@@ -339,6 +339,12 @@ function createLocator(deps) {
     return none;
   }
 
+  /** Meta without fetching (loads the disk copy once). */
+  function status() {
+    _loadDisk();
+    return _meta();
+  }
+
   function _snapshotView() {
     if (!state) return null;
     return {
@@ -506,7 +512,7 @@ function createLocator(deps) {
   }
 
   return {
-    ensureFresh, peek, listForOrigin, candidatesForPick, dealerByName, siteInfo, onsiteVendor, openUnits,
+    ensureFresh, status, peek, listForOrigin, candidatesForPick, dealerByName, siteInfo, onsiteVendor, openUnits,
     _state: () => state,
   };
 }
