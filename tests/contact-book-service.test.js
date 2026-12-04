@@ -154,6 +154,27 @@ describe('Contact Book hardened write service', () => {
     expect(c.makes).toEqual(['VOLVO', 'MACK']);      // still there
   });
 
+  it('no longer dedupes or union-merges vendor cards by name (the live dealer source replaced them)', () => {
+    const a = cb.upsert({ type: 'vendor', name: 'Bergeys', domiciles: ['ABE40'] });
+    const b = cb.upsert({ type: 'vendor', name: "Bergey's", domiciles: ['PHL40'] });
+    expect(b.id).not.toBe(a.id);
+    expect(store.load('contacts', []).length).toBe(2);
+    expect(cb._findVendorMatch).toBeUndefined();
+    expect(cb._vendorUnionMerge).toBeUndefined();
+    expect(cb._vendorNameKey).toBeUndefined();
+    // Updating by id replaces the multi-value field, it never unions.
+    cb.update({ id: a.id, domiciles: ['PHL40'] });
+    expect(store.load('contacts', []).find(x => x.id === a.id).domiciles).toEqual(['PHL40']);
+  });
+
+  it('keeps identityType vendor locked (no lifecycle, no create WR, no coverMe)', () => {
+    const r = cb.upsert({ slackId: 'U9', identityType: 'vendor', lifecyclePermission: 'may_request', createWrPermission: 'may_request', coverMe: true });
+    const c = store.load('contacts', []).find(x => x.id === r.id);
+    expect(c.lifecyclePermission).toBe('not_allowed');
+    expect(c.createWrPermission).toBe('not_allowed');
+    expect(c.coverMe).toBe(false);
+  });
+
   it('preserves a domicile contact address through the write service', () => {
     const d = cb.upsert({ type: 'domicile', name: 'ABE40', street: '1 Yard Rd', city: 'Allentown', state: 'PA', zip: '18109' });
     const c = store.load('contacts', []).find(x => x.id === d.id);

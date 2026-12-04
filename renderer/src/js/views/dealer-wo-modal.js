@@ -25,9 +25,10 @@
  *     final safety net before anything actually submits.
  */
 
-import state from '../state.js';
 import { files } from '../bridge.js';
 import { readFileAsAttachment } from './wr-modal.js';
+import { dealerClient } from '../util/dealer-client.js';
+import { resolveDealerForUnit } from '../util/dealer-consumers.js';
 
 let _overlay    = null;
 let _unit       = null;
@@ -137,10 +138,9 @@ async function _resolveDefaults(unit, vendorKey) {
   const { first, last } = _splitName(profile.name);
 
   let domicile = null, vendorContact = null;
-  const MAX_UNITS_PER_VENDOR = 3; // route to next preference once a vendor hits this many active units
   try {
     const contacts = (window.contacts && await window.contacts.getAll()) || [];
-    // Match the unit's domicile against the Contact Book "Domiciles" tab.
+    // Match the unit's domicile against the Contact Book "Sites" (domicile) contacts.
     // Case-insensitive + trimmed on BOTH sides — Contact Book entries and the
     // scraped domicileSite can differ in case/whitespace ("PHL40 " vs "phl40"),
     // and an exact === match would silently leave Location blank.
@@ -148,51 +148,19 @@ async function _resolveDefaults(unit, vendorKey) {
     const siteU = site.toUpperCase();
     domicile = contacts.find(c => c.type === 'domicile' && site &&
       String(c.name || '').trim().toUpperCase() === siteU) || null;
-
-    const make = String(unit.manufacturer || unit.make || '').toUpperCase();
-    // A vendor's rank can differ per domicile it serves (e.g. #1 at AVP40 but
-    // #2 at ABE40) -- preferenceByDomicile[site] overrides the vendor's
-    // shared `preference` default for that one site only.
-    const rankFor = (c) => {
-      const overrides = c.preferenceByDomicile || {};
-      if (site && overrides[site] != null) return overrides[site];
-      return c.preference != null ? c.preference : Infinity;
-    };
-    const byPreference = (a, b) => rankFor(a) - rankFor(b);
-    // Many dealers service multiple makes -- check the `makes` array first,
-    // falling back to the legacy single `make` field for older entries.
-    const servesMake = (c) => Array.isArray(c.makes) && c.makes.length
-      ? c.makes.map(m => String(m).toUpperCase()).includes(make)
-      : String(c.make || '').toUpperCase() === make;
-    // Vendor must serve this unit's make AND cover this domicile. Domicile
-    // codes compared case-insensitively/trimmed (same reason as above).
-    const servesSite = (c) => Array.isArray(c.domiciles) &&
-      c.domiciles.some(d => String(d || '').trim().toUpperCase() === siteU);
-    let candidates = contacts.filter(c => c.type === 'vendor' && servesMake(c)
-      && site && servesSite(c)).sort(byPreference);
-    if (!candidates.length) {
-      // No vendor scoped to this domicile — fall back to any vendor for the make.
-      candidates = contacts.filter(c => c.type === 'vendor' && servesMake(c)).sort(byPreference);
-    }
-
-    if (candidates.length) {
-      // Preference 1, 2, 3... -- walk in rank order and skip any vendor that
-      // already has MAX_UNITS_PER_VENDOR+ units actively assigned to it.
-      try {
-        const assignments = (window.vendorAssignments && await window.vendorAssignments.getAll()) || [];
-        const liveRows = (state.slice('fleet').rows) || [];
-        const activeIds = new Set(
-          liveRows
-            .filter(u => String(u.lifecycleState || '').toLowerCase() !== 'available')
-            .map(u => u.equipmentId || u.id)
-        );
-        const activeCountFor = (vendorId) =>
-          assignments.filter(a => a.vendorId === vendorId && activeIds.has(a.unitId)).length;
-        vendorContact = candidates.find(c => activeCountFor(c.id) < MAX_UNITS_PER_VENDOR) || candidates[0];
-      } catch (_) {
-        vendorContact = candidates[0]; // tracking unavailable -- fall back to top preference
-      }
-    }
+  } catch (_) {}
+  // Dealer: the same pure pick the Autopilot uses (stored pick of a pending MCS follow-up when
+  // there is one, else the live pick), returned as a legacy vendor-shaped record.
+  let _dealerReason = '';
+  try {
+    let followups = [];
+    try {
+      const b = window.autopilot && typeof window.autopilot.followups === 'function' ? await window.autopilot.followups() : null;
+      followups = (b && Array.isArray(b.items)) ? b.items : [];
+    } catch (_) {}
+    const picked = await resolveDealerForUnit(dealerClient, unit, followups);
+    vendorContact = picked.vendor;
+    _dealerReason = picked.vendor ? '' : (picked.reason || '');
   } catch (_) {}
 
   _lastResolvedVendor = vendorContact ? {
@@ -263,6 +231,7 @@ async function _resolveDefaults(unit, vendorKey) {
           .filter(Boolean).join(', ')
       : '',
     dealer:    vendorContact ? (vendorContact.company || vendorContact.name || '') : '',
+    dealerReason: _dealerReason,
     firstName: first,
     lastName:  last,
     phone:     profile.phone || '',
@@ -297,7 +266,8 @@ function _buildHTML(unit, vendorKey, d) {
         </label>
         <label class="settings-label">Dealer
           <input id="dwo-dealer" class="settings__input" type="text"
-            placeholder="From Contact Book vendor" value="${_attr(d.dealer)}" />
+            placeholder="From the live dealer list" value="${_attr(d.dealer)}" />
+          ${d.dealerReason ? `<span id="dwo-dealer-reason" style="display:block;font-size:11px;opacity:.7;margin-top:2px">${_esc(d.dealerReason)}</span>` : ''}
         </label>
       </div>
       <div class="wr-two-col" style="margin-top:6px">

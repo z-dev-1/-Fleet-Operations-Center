@@ -228,12 +228,67 @@ function _buildGroupSummary(group, allRows, opts) {
 //      POC / contact / who / where) but nothing matched by name, inject a
 //      compact directory of ALL vendors + sites (small: <15 entries) so the AI
 //      can still find e.g. "Horwith" even if it isn't a fleet-data vendor token.
+const _DEALER_STOP = new Set(['ADDRESS', 'LOCATION', 'WHERE', 'CONTACT', 'PHONE', 'NUMBER', 'EMAIL', 'INFO', 'WHAT', 'WHICH', 'THAT', 'THIS', 'WITH', 'FROM', 'HAVE', 'FOR', 'THE', 'AND', 'TRUCK', 'TRUCKS', 'CENTER', 'CENTERS', 'SERVICE', 'REPAIR', 'UNIT', 'UNITS', 'SHOP', 'PLEASE', 'WORK']);
+let _dealerRefreshing = false;
+
+// Live locator, sync. Never fetches in the request path: with no snapshot loaded
+// it fires one background refresh and returns null so this turn omits dealers.
+function _dealerLocator() {
+  try {
+    const loc = require('../dealers/locator').getLocator();
+    if (loc && typeof loc.peek === 'function' && loc.peek()) return loc;
+    if (loc && typeof loc.ensureFresh === 'function' && !_dealerRefreshing) {
+      _dealerRefreshing = true;
+      Promise.resolve().then(() => loc.ensureFresh()).catch(() => {}).then(() => { _dealerRefreshing = false; });
+    }
+  } catch (_) { /* dealer data is optional */ }
+  return null;
+}
+
+// Dealers named in the message: word n-grams resolved through the locator's
+// deterministic dealerByName (unique match only, never guesses).
+function _matchDealers(messageText) {
+  const loc = _dealerLocator();
+  if (!loc) return [];
+  const snap = loc.peek();
+  const words = String(messageText || '').replace(/['\u2019]s\b/gi, '').split(/[^A-Za-z0-9]+/).filter(Boolean);
+  const out = [];
+  const seen = new Set();
+  for (let n = Math.min(3, words.length); n >= 1 && out.length < 3; n--) {
+    for (let i = 0; i + n <= words.length && out.length < 3; i++) {
+      const g = words.slice(i, i + n);
+      if (g.every(w => w.length < 4 || _DEALER_STOP.has(w.toUpperCase()))) continue;
+      let r = null;
+      try { r = snap.dealerByName(g.join(' ')); } catch (_) { r = null; }
+      if (r && r.dealer && !seen.has(r.dealer.key)) {
+        seen.add(r.dealer.key);
+        const v = loc.toLegacy(r.dealer);
+        if (v) out.push(v);
+      }
+    }
+  }
+  return out;
+}
+
+function _siteCodesIn(rawUpper) {
+  const m = String(rawUpper || '').match(/\b[A-Z]{3}\d{2}\b/g) || [];
+  return Array.from(new Set(m)).slice(0, 3);
+}
+
+function _topDealersFor(sites) {
+  const loc = sites.length ? _dealerLocator() : null;
+  if (!loc) return [];
+  let out = [];
+  sites.forEach(code => { try { out = out.concat((loc.legacyVendors({ siteCode: code }) || []).slice(0, 5)); } catch (_) {} });
+  return out;
+}
+
 function _buildContactContext(messageText, rows, ctxOpts = {}) {
   const _internal = !!ctxOpts.internal;   // gate sensitive site fields
   if (!messageText) return '';
   let contacts = [];
   try { contacts = store.load('contacts', []) || []; } catch (_) { contacts = []; }
-  if (!Array.isArray(contacts) || !contacts.length) return '';
+  if (!Array.isArray(contacts)) contacts = [];
 
   const upper = ' ' + messageText.toUpperCase().replace(/[^A-Z0-9]+/g, ' ') + ' ';
   const rawUpper = (messageText || '').toUpperCase();
@@ -255,33 +310,43 @@ function _buildContactContext(messageText, rows, ctxOpts = {}) {
     if (hit) matched.push(c);
   });
 
+  // Vendor cards no longer exist: dealers come from the live locator snapshot
+  // (sync peek, never fetches). With no snapshot loaded one background refresh
+  // is fired and the dealer part is omitted this turn.
+  const dealerMatches = _matchDealers(messageText);
+  const dealerSites = refQuestion ? _siteCodesIn(rawUpper) : [];
+
   // Nothing to add and not a reference question — stay silent (no noise).
-  if (!matched.length && !refQuestion) return '';
+  if (!matched.length && !dealerMatches.length && !refQuestion) return '';
 
   const fmtContact = (c) => {
     const bits = [];
     const label = c.name || c.company || '(unnamed)';
-    const typeTag = c.type === 'vendor' ? 'Vendor' : c.type === 'domicile' ? 'Site' : c.type === 'slack' ? 'Person' : (c.type || 'Contact');
+    const isDealer = c.source === 'dealer-locator';
+    const typeTag = isDealer ? 'Dealer' : c.type === 'vendor' ? 'Vendor' : c.type === 'domicile' ? 'Site' : c.type === 'slack' ? 'Person' : (c.type || 'Contact');
     bits.push('• [' + typeTag + '] ' + label);
     const addr = [c.street, c.city, c.state, c.zip].map(x => (x || '').toString().trim()).filter(Boolean).join(', ');
     if (addr) bits.push('    Address: ' + addr);
-    if (c.phone) bits.push('    Phone: ' + c.phone);
+    // A phone is a business line only for a locator dealer or a site; a people
+    // contact's phone is personal data and never goes into a prompt.
+    if (c.phone && (isDealer || c.type === 'domicile')) bits.push('    Phone: ' + c.phone);
     if (c.email) bits.push('    Email: ' + c.email);
     // Gate code + key location are SENSITIVE site-access facts — surface them
     // ONLY to internal/MCS audiences (so the AI can fill an MCS buddy's
-    // dealer-send template), NEVER to an external carrier/vendor.
-    if (_internal && c.gateCode) bits.push('    Gate code: ' + c.gateCode);
-    if (_internal && c.keyLocation) bits.push('    Key location: ' + c.keyLocation);
-    if (c.domiciles) bits.push('    Serves: ' + c.domiciles);
-    if (c.makes || c.make) bits.push('    Makes: ' + (c.makes || c.make));
+    // dealer-send template), NEVER to an external carrier/vendor. Only site
+    // (domicile) contacts carry them; dealers never do.
+    if (_internal && c.type === 'domicile' && c.gateCode) bits.push('    Gate code: ' + c.gateCode);
+    if (_internal && c.type === 'domicile' && c.keyLocation) bits.push('    Key location: ' + c.keyLocation);
+    if (c.domiciles && c.domiciles.length) bits.push('    Serves: ' + c.domiciles);
+    if ((c.makes && c.makes.length) || c.make) bits.push('    Makes: ' + ((c.makes && c.makes.length && c.makes) || c.make));
     return bits.join('\n');
   };
 
   let s = '\n--- CONTACTS / REFERENCE DATA ---\n';
-  if (matched.length) {
+  if (matched.length || dealerMatches.length) {
     // De-dup by id/name and cap so a broad word-match can't flood the prompt.
     const seen = new Set();
-    const uniq = matched.filter(c => {
+    const uniq = matched.concat(dealerMatches).filter(c => {
       const k = c.id || (c.name || c.company || '');
       if (seen.has(k)) return false;
       seen.add(k); return true;
@@ -289,10 +354,12 @@ function _buildContactContext(messageText, rows, ctxOpts = {}) {
     s += uniq.map(fmtContact).join('\n') + '\n';
   } else {
     // Reference question, no name match → give the compact directory so the AI
-    // can locate a vendor/site the message referred to loosely.
+    // can locate a dealer/site the message referred to loosely: site contacts
+    // plus the top 5 dealers for each site code named in the message.
     const dir = contacts
-      .filter(c => c.type === 'vendor' || c.type === 'domicile')
+      .filter(c => c.type === 'domicile')
       .slice(0, 20)
+      .concat(_topDealersFor(dealerSites))
       .map(fmtContact)
       .join('\n');
     if (dir) {

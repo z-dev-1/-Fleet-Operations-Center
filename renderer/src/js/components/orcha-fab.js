@@ -14,6 +14,8 @@ import { ai, slack, aap, assistant } from '../bridge.js';
 import state from '../state.js';
 import toast from '../components/toast.js';
 import { verifyBadge } from '../views/verify-badge.js';
+import { dealerClient } from '../util/dealer-client.js';
+import { fabDealerEmailFallback } from '../util/dealer-consumers.js';
 import {
   shouldArm, reducePollResult, applySteps, createPollModeLoader, planModeChange, createDmNotifyStarter,
 } from './orcha-fab-poll-logic.js';
@@ -1758,7 +1760,11 @@ async function _send() {
       }
       if (matches.length === 1) { inp.value = ''; inp.style.height = 'auto'; _openEmailCompose(matches[0], body); return; }
       if (matches.length > 1)  { inp.value = ''; inp.style.height = 'auto'; _showEmailPicker(matches, body); return; }
-      // 0 matches
+      // 0 contact matches: dealers are no longer contact cards, so try the live dealer list.
+      // Only a UNIQUE dealer with an email is offered; it opens the usual compose bubble,
+      // which still needs the user's Send click.
+      const _dealerHit = await fabDealerEmailFallback(dealerClient, words);
+      if (_dealerHit) { inp.value = ''; inp.style.height = 'auto'; _openEmailCompose(_dealerHit.contact, _dealerHit.body); return; }
       const _eNameGuess = words.slice(0, Math.min(words.length, 2)).join(' ');
       inp.value = ''; inp.style.height = 'auto';
       _appendMsg('oc-msg--user', val);

@@ -24,6 +24,8 @@ import toast           from '../components/toast.js';
 import { open as openDealerWOModal } from './dealer-wo-modal.js';
 import { extractJsonObject } from '../util/ai-json.js';
 import { formatAvmLabel } from '../util/avm-label.js';
+import { dealerClient } from '../util/dealer-client.js';
+import { buildVendorBookText, lookupTowDealer } from '../util/dealer-consumers.js';
 
 // ── Vendor list (mirrors aap_create_wr.js VENDOR_IDS) ─────────────────────
 const VENDORS = [
@@ -859,7 +861,7 @@ function _makeVendorFor(unit) {
   return hit ? hit.vendor : '';
 }
 function _isRgIntegrated(dealer) {
-  return !!(dealer && /relay\s*garage|reach/i.test(String(dealer.affiliation || '')));
+  return !!(dealer && (dealer.reach === true || /relay\s*garage|reach/i.test(String(dealer.affiliation || ''))));
 }
 
 // Case B: open the Dealer WO modal pre-filled (shared by both paths).
@@ -1879,7 +1881,13 @@ async function _wireTow() {
 
   // Load contacts that have addresses
   const all = await window.contacts.getAll();
-  const vendors = all.filter(c => c.type === 'vendor' && c.street);
+  // Dealers come from the live locator (vendor cards are retired): the ones assigned to the unit's site.
+  const _siteForDealers = ((_unit && (_unit.domicileSite || _unit.site)) || '').toUpperCase();
+  let vendors = [];
+  if (_siteForDealers) {
+    const lv = await dealerClient.legacyVendors(_siteForDealers);
+    vendors = (lv && lv.ok && Array.isArray(lv.vendors)) ? lv.vendors.filter(v => v && v.street) : [];
+  }
   const domiciles = all.filter(c => c.type === 'domicile' && c.street);
 
   // Option 2: prioritize vendors near the unit's domicile (nearest-first) at
@@ -2049,14 +2057,13 @@ async function _runAIAssist() {
   if (window.contacts) {
     try {
       const allContacts = await window.contacts.getAll();
-      const vendors = allContacts.filter(v => v.type === 'vendor' && v.street);
-      if (vendors.length) {
-        vendorBookCtx = '\nVENDOR BOOK (pick dealer by unit domicile + make; "miles" = distance from that site):\n' +
-          vendors.map(v => {
-            const miStr = v.mileageByDomicile ? Object.entries(v.mileageByDomicile).map(([s, m]) => s + ':' + m + 'mi').join(' ') : '';
-            return v.name + ' | Make: ' + ((Array.isArray(v.makes) && v.makes.length ? v.makes.join('/') : v.make) || 'ANY') + ' | Domiciles: ' + (v.domiciles || []).join(',') + (miStr ? ' | ' + miStr : '') + ' | ' + v.street + ', ' + (v.city||'') + ' ' + (v.state||'') + ' ' + (v.zip||'');
-          }).join('\n') +
-          '\nWhen user names a dealer (e.g. "gabriellis", "to the pete store"): match it to the closest-named vendor in this book that serves the unit domicile. If user says "send to dealer" with no name, pick the vendor matching unit make AND domicile (nearest first). If no match, leave vendor empty.\n';
+      const _vbSite = String(site || '').toUpperCase();
+      const _vbList = _vbSite ? await dealerClient.legacyVendors(_vbSite) : null;
+      const vendors = (_vbList && _vbList.ok && Array.isArray(_vbList.vendors)) ? _vbList.vendors : [];
+      const _vbText = buildVendorBookText(vendors, _vbSite, 8);
+      if (_vbText) {
+        vendorBookCtx = _vbText +
+          'When user names a dealer (e.g. "gabriellis", "to the pete store"): match it to the closest-named vendor in this book that serves the unit domicile. If user says "send to dealer" with no name, pick the vendor matching unit make AND domicile (nearest first). If no match, leave vendor empty.\n';
       }
       const domiciles = allContacts.filter(d => d.type === 'domicile' && d.street);
       if (domiciles.length) {
@@ -2345,11 +2352,11 @@ async function _runAIAssist() {
           : ((ai.towDestination && ai.towDestination.name) || ai.vendor || '');
         let dealer = null;
         if (dealerName && window.contacts) {
-          const all = await window.contacts.getAll();
-          const key = String(dealerName).trim().toLowerCase();
-          dealer = all.find(c => c.type === 'vendor' && (c.name || '').trim().toLowerCase() === key)
-                || all.find(c => c.type === 'vendor' && (c.name || '').trim().toLowerCase().includes(key))
-                || all.find(c => c.type === 'vendor' && key.includes((c.name || '').trim().toLowerCase()) && (c.name || '').length > 4);
+          const found = await lookupTowDealer(dealerClient, dealerName, (_unit && (_unit.domicileSite || _unit.site)) || '');
+          dealer = found.dealer;
+          if (!dealer && found.ambiguous.length) {
+            toast.show('info', 'Several dealers match "' + dealerName + '": ' + found.ambiguous.join(', ') + '. Pick one in the tow fields.', 6000);
+          }
         }
         _towPlan = { isTow: true, hasRepair: ai.hasRepair !== false, towDirection: ai.towDirection || 'to-dealer', dealer, dealerName,
           towPickupName: (ai.towPickup && ai.towPickup.name) || '', towDestName: (ai.towDestination && ai.towDestination.name) || '' };

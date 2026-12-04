@@ -114,9 +114,21 @@ describe('FAS tool-registry authorization (code-enforced)', () => {
   it('GET_VENDOR_CONTACT denied without vendor_contact category', async () => {
     const denied = await tools.runTool('GET_VENDOR_CONTACT', { vendor: 'Amerit' }, { profile: carrierTUZR() });
     expect(denied.denied).toBe(true);
-    const ok = await tools.runTool('GET_VENDOR_CONTACT', { vendor: 'Amerit' }, { profile: internal() });
-    // internal has vendor_contact; ok may be true or "not found" but never denied
-    expect(ok.denied).toBeFalsy();
+    // The vendor lookup reads the live dealer locator (injected fake, no network).
+    const locMod = require('../src/dealers/locator');
+    const realGet = locMod.getLocator;
+    const dealer = { key: 'amerit fleet solutions', name: 'Amerit Fleet Solutions' };
+    locMod.getLocator = () => ({
+      peek: () => ({ dealerByName: (n) => (/amerit/i.test(n) ? { dealer, ambiguous: [] } : { dealer: null, ambiguous: [] }) }),
+      toLegacy: (d) => ({ name: d.name, phone: '555', email: 'a@b.c', street: '1 Main', city: 'X', state: 'PA', zip: '1', domiciles: ['ABE40'] }),
+      ensureFresh: async () => ({ ok: true }),
+    });
+    try {
+      const ok = await tools.runTool('GET_VENDOR_CONTACT', { vendor: 'Amerit' }, { profile: internal() });
+      expect(ok.denied).toBeFalsy();
+      expect(ok.ok).toBe(true);
+      expect(ok.verifiedFacts.every(f => f.source === 'dealer-locator')).toBe(true);
+    } finally { locMod.getLocator = realGet; }
   });
 
   it('ASK_INTERNAL restricted to internal users', async () => {

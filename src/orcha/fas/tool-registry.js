@@ -412,15 +412,26 @@ function GET_VENDOR_CONTACT(args, ctx) {
   }
   const name = String((args && args.vendor) || '').trim().toLowerCase();
   if (!name) return { ok: false, error: 'vendor required' };
-  const contacts = store.load('contacts', []) || [];
-  const v = contacts.find(c => c.type === 'vendor' && ((c.name || c.company || '').toLowerCase().includes(name)));
+  // Vendor cards are retired: the live dealer locator is the source. peek() is
+  // synchronous and never fetches; with no snapshot we start one background refresh.
+  let loc = null;
+  try { loc = require('../../dealers/locator').getLocator(); } catch (_) { loc = null; }
+  const snap = loc && typeof loc.peek === 'function' ? loc.peek() : null;
+  if (!snap) {
+    try { if (loc && typeof loc.ensureFresh === 'function') Promise.resolve(loc.ensureFresh()).catch(() => {}); } catch (_) { /* best effort */ }
+    return { ok: false, error: 'dealer data not loaded yet' };
+  }
+  const r = snap.dealerByName(name);
+  if (!r || !r.dealer) return { ok: false, error: 'vendor not found: ' + name };
+  const v = loc.toLegacy(r.dealer);
   if (!v) return { ok: false, error: 'vendor not found: ' + name };
+  const src = 'dealer-locator';
   return { ok: true, verifiedFacts: [
-    _fact('vendorName', v.name || v.company, 'contacts'),
-    _fact('phone', v.phone || '', 'contacts'),
-    _fact('email', v.email || '', 'contacts'),
-    _fact('address', [v.street, v.city, v.state, v.zip].filter(Boolean).join(', '), 'contacts'),
-    _fact('serves', v.domiciles || '', 'contacts'),
+    _fact('vendorName', v.name || v.company, src),
+    _fact('phone', v.phone || '', src),
+    _fact('email', v.email || '', src),
+    _fact('address', [v.street, v.city, v.state, v.zip].filter(Boolean).join(', '), src),
+    _fact('serves', v.domiciles || '', src),
   ] };
 }
 
