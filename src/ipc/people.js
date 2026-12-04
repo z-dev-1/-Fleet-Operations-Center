@@ -333,6 +333,37 @@ function registerPeopleHandlers(ctx, deps) {
     return { ok: true, contact: findContact(c.id) };
   });
 
+  // ── New inbox (DESIGN 13): role suggestions for unclassified contacts. Read only, nothing is written. ──
+  handle('people:suggestions', async () => {
+    const suggest = d.suggestRole || require('../slack/role-suggestion').suggestRole;
+    const tc = store.load('slackTeamCache', {});
+    const mappings = store.load('slackIdentityMappings', {});
+    const sctx = { ownTeamId: (tc && tc.ownTeamId) || '', mappings: _isPlain(mappings) ? mappings : {}, fleetOperators: [], fleetDomiciles: [], mentions: { operators: [], domiciles: [] } };
+    const suggestions = {};
+    for (const c of loadAll()) {
+      if (!c || !c.slackId || c.archived || c.hidden) continue;
+      if (c.identityType && c.identityType !== 'unknown') continue;
+      const s = suggest(c, sctx);
+      if (!s) continue;
+      if (c.roleSuggestionDismissed && c.roleSuggestionDismissed.role === s.role) continue;
+      suggestions[c.id] = s;
+    }
+    return { ok: true, suggestions };
+  });
+
+  // "Not now": remembers the dismissed suggestion so it is not shown again (system field, owner via 'dismiss-suggestion').
+  handle('people:dismiss-role-suggestion', async (_e, input) => {
+    if (!_isPlain(input)) return bad('input');
+    for (const k of Object.keys(input)) if (k !== 'id' && k !== 'role') return bad(k);
+    if (typeof input.id !== 'string' || !ID_RE.test(input.id)) return bad('id');
+    if (typeof input.role !== 'string' || !/^[a-z]{2,16}$/.test(input.role)) return bad('role');
+    const c = findContact(input.id);
+    if (!c) return { ok: false, code: 'NOT_FOUND' };
+    const r = contactBook.upsert({ id: c.id, roleSuggestionDismissed: { role: input.role, at: now() } }, { operator: true, via: 'dismiss-suggestion' });
+    if (!r || !r.ok) return { ok: false, code: 'WRITE_FAILED' };
+    return { ok: true };
+  });
+
   handle('contacts:unlock', async (_e, input) => {
     const v = _validate(input);
     if (v) return v;
