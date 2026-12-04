@@ -1,0 +1,68 @@
+/* Contact Book redesign: Dealers, Sites, People tabs and the gear drawer. Class prefixes: cbd- cbs- cbp- cbg- */
+.cbd, .cbs, .cbp, .cbg { color: var(--txt); font-size: 12px; }
+.cbd-bar { display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--bdr); }
+.cbd-dot { width: 8px; height: 8px; border-radius: 50%; background: #3fb950; }
+.cbd-dot.amber { background: #d29922; }
+.cbd-live { flex: 1; color: var(--txt2); font-size: 11px; }
+.cbd-live.offline { color: #d29922; }
+.cbd-cols { display: grid; grid-template-columns: 240px minmax(320px, 1fr) minmax(280px, 40%); height: calc(100vh - 150px); }
+.cbd-rail { padding: 10px; border-right: 1px solid var(--bdr); overflow-y: auto; }
+.cbd-center { padding: 10px; overflow-y: auto; }
+.cbd-map { min-height: 300px; background: var(--panel); }
+.cbd-map-fallback, .cbd-empty { padding: 16px; color: var(--mut); text-align: center; }
+.cbd-label { font-size: 9px; color: var(--mut); text-transform: uppercase; margin: 10px 0 3px; }
+.cbd-segs, .cbd-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.cbd-seg, .cbd-chip, .cbd-btn, .cbd-star, .cbd-switch { background: var(--panel); border: 1px solid var(--bdr); color: var(--txt2); border-radius: 4px; padding: 3px 8px; font-size: 11px; cursor: pointer; text-decoration: none; }
+.cbd-seg.on, .cbd-chip.on, .cbd-btn.on, .cbd-switch.on { background: rgba(88, 166, 255, 0.15); border-color: #58a6ff; color: var(--txt); }
+.cbd-star { padding: 0 2px; border: none; background: none; }
+.cbd-star.on { color: #d29922; }
+.cbd-input { width: 100%; box-sizing: border-box; background: var(--panel); border: 1px solid var(--bdr); color: var(--txt); border-radius: 4px; padding: 4px 6px; }
+.cbd-card { display: flex; gap: 8px; padding: 8px; margin-bottom: 8px; border: 1px solid var(--bdr); border-radius: 6px; background: var(--panel); }
+.cbd-card.selected { border-color: #58a6ff; }
+.cbd-card.excluded { opacity: 0.7; }
+.cbd-card.full { border-left: 3px solid #f85149; }
+.cbd-miles { min-width: 44px; text-align: center; } .cbd-miles b { display: block; font-size: 16px; }
+.cbd-body { flex: 1; min-width: 0; }
+.cbd-name { font-weight: 600; }
+.cbd-why { color: var(--mut); font-size: 11px; }
+.cbd-addr, .cbd-meta { color: var(--txt2); font-size: 11px; }
+.cbd-badge { font-size: 9px; padding: 1px 5px; border-radius: 8px; background: rgba(139, 148, 158, 0.2); }
+.cbd-badge--nearest { background: rgba(63, 185, 80, 0.2); color: #3fb950; }
+.cbd-badge--full, .cbd-badge--dnu { background: rgba(248, 81, 73, 0.2); color: #f85149; }
+.cbd-badge--autopick { background: rgba(137, 87, 229, 0.25); color: #a371f7; }
+.cbd-badge--yourpick { background: rgba(88, 166, 255, 0.2); color: #58a6ff; }
+.cbd-badge--last { background: rgba(210, 153, 34, 0.2); color: #d29922; }
+.cbd-tag { font-size: 9px; margin-right: 4px; color: var(--mut); }
+.cbd-flags, .cbd-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 4px; }
+.cbd-note { flex: 1; min-width: 80px; background: var(--bg); border: 1px solid var(--bdr); color: var(--txt); border-radius: 4px; padding: 2px 5px; font-size: 11px; }
+.cbd-pick { border: 1px solid #8957e5; border-radius: 6px; padding: 8px; margin-bottom: 10px; background: rgba(137, 87, 229, 0.08); }
+.cbd-pick--review { border-color: #d29922; background: rgba(210, 153, 34, 0.08); }
+.cbd-pick-head { font-weight: 600; }
+.cbd-steps, .cbd-notes { margin: 4px 0 4px 16px; padding: 0; color: var(--txt2); font-size: 11px; }
+.cbd-reason, .cbd-approve-note { font-size: 11px; color: var(--txt2); margin-top: 4px; }
+.cbd-pick-actions, .cbd-ticket-actions { display: flex; gap: 6px; margin-top: 6px; }
+.cbd-ticket { border: 1px dashed var(--bdr); border-radius: 6px; padding: 8px; margin-bottom: 10px; white-space: pre-wrap; }
+.cbd-ticket-label.transient { color: #d29922; font-weight: 600; }
+.cbd-onsite, .cbd-hint { font-size: 11px; margin-bottom: 4px; } .cbd-hint.ok { color: #3fb950; } .cbd-hint.warn { color: #d29922; }
+.cbd-resheader { font-size: 10px; color: var(--mut); margin: 6px 0; }
+.cbd-link { background: none; border: none; color: #58a6ff; cursor: pointer; }
+
+.cbs-grid, .cbp-list { padding: 10px; }
+.cbs-card, .cbp-row { border: 1px solid var(--bdr); border-radius: 6px; padding: 8px; margin-bottom: 8px; background: var(--panel); }
+.cbs-name { font-weight: 600; }
+.cbs-meta, .cbp-meta { color: var(--txt2); font-size: 11px; }
+.cbs-bar { height: 4px; background: rgba(139, 148, 158, 0.25); border-radius: 2px; margin: 4px 0; }
+.cbs-bar > span { display: block; height: 4px; background: #f85149; border-radius: 2px; }
+.cbs-btn, .cbp-btn, .cbg-btn, .cbp-chip { background: var(--panel); border: 1px solid var(--bdr); color: var(--txt2); border-radius: 4px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
+.cbp-chip.on { background: rgba(88, 166, 255, 0.15); border-color: #58a6ff; color: var(--txt); }
+.cbp-layout { display: grid; grid-template-columns: minmax(360px, 1fr) minmax(320px, 40%); }
+.cbp-avatar { display: inline-block; width: 28px; height: 28px; border-radius: 50%; background: #30363d; color: #fff; text-align: center; line-height: 28px; font-size: 11px; vertical-align: middle; overflow: hidden; }
+.cbp-avatar img { width: 28px; height: 28px; }
+.cbp-detail { padding: 10px; border-left: 1px solid var(--bdr); overflow-y: auto; }
+.cbp-box { border: 1px solid var(--bdr); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
+.cbp-lock { cursor: pointer; }
+.cbp-table { width: 100%; border-collapse: collapse; } .cbp-table td, .cbp-table th { border: 1px solid var(--bdr); padding: 3px 6px; font-size: 11px; }
+.cbp-modal { border: 1px solid #58a6ff; border-radius: 6px; padding: 10px; margin: 10px; background: var(--panel); }
+.cbg-drawer { position: absolute; top: 0; right: 0; bottom: 0; width: 420px; background: var(--bg); border-left: 1px solid var(--bdr); overflow-y: auto; padding: 12px; z-index: 5; }
+.cbg-box { border: 1px solid var(--bdr); border-radius: 6px; padding: 8px; margin-bottom: 10px; }
+.cbg-title { font-weight: 600; margin-bottom: 4px; }

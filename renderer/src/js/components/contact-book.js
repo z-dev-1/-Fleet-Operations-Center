@@ -12,10 +12,15 @@
 
 import bus from '../bus.js';
 import state from '../state.js';
+import defaultToast from './toast.js';
+import dealerClient from '../util/dealer-client.js';
+import { createDealersView, loadLeafletLazy } from './contact-book-dealers.js';
 
 let _el = null;
 let _open = false;
-let _tab = 'vendors'; // 'vendors' | 'domiciles' | 'slack'
+let _tab = 'dealers'; // 'dealers' | 'domiciles' | 'slack' (Sites and People replace the last two in later slices)
+let _dealers = null;  // Dealers tab view (contact-book-dealers.js)
+let _dealersRoot = null;
 let _contacts = [];
 // Vendor filter state (Vendors tab). domicile: site code or '' (all);
 // cng: show only CNG-accepting; make: make code or '' (all);
@@ -789,7 +794,7 @@ function _render() {
 
   const tabsHtml = `
     <div class="cb-tabs">
-      <button class="cb-tab ${_tab === 'vendors' ? 'active' : ''}" data-tab="vendors">🏢 Vendors</button>
+      <button class="cb-tab ${_tab === 'dealers' ? 'active' : ''}" data-tab="dealers">🏢 Dealers</button>
       <button class="cb-tab ${_tab === 'domiciles' ? 'active' : ''}" data-tab="domiciles">🏠 Domiciles</button>
       <button class="cb-tab ${_tab === 'slack' ? 'active' : ''}" data-tab="slack">💬 Slack</button>
     </div>`;
@@ -797,7 +802,15 @@ function _render() {
   let listHtml = '';
   let filterBarHtml = '';
   let gridClass = '';
-  if (_tab === 'vendors') {
+  if (_tab === 'dealers') {
+    // The Dealers tab owns its own root (persistent, one delegated listener); the shell only hosts it.
+    const body = _el.querySelector('.cb-body');
+    body.innerHTML = tabsHtml;
+    body.appendChild(_dealersRoot);
+    _dealers.activate();
+    return;
+  }
+  if (_tab === 'vendors') { // legacy vendor list: unreachable from the tabs, removed with the People tab slice
     const filtered = _applyVendorFilters(vendors);
     filterBarHtml = _vendorFilterBarHtml(vendors.length, filtered.length) + _pasteBoxHtml();
     gridClass = ' cb-grid';
@@ -1240,6 +1253,14 @@ export function init() {
     <div class="cb-body"></div>
   `;
   document.body.appendChild(_el);
+
+  _dealersRoot = document.createElement('div');
+  _dealersRoot.className = 'cb-dealers-root';
+  _dealers = createDealersView(_dealersRoot, {
+    api: dealerClient, loadLeaflet: loadLeafletLazy, bus,
+    copy: (t) => (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.resolve()),
+    toast: defaultToast,
+  });
 
   _el.querySelector('#cb-close').addEventListener('click', _toggle);
 
