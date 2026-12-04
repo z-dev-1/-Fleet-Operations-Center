@@ -420,6 +420,8 @@ const REGISTRY = {
   slackBackfillState:     () => path.join(P.dataDir, 'slack_backfill_state.json'),
   // Shape: { version:1, lastTickAt, lastResult:{due,checked,failed} }. Informational state of the 7-day re-check. Device-local.
   contactRecheckState:    () => path.join(P.dataDir, 'contact_recheck_state.json'),
+  // Shape: { version:1, byId:{ [SLACKID]: { [72|192]: {url,hash,file,bytes,fetchedAt} | {url,failedAt,failCount} | {rejectedHost,url,failedAt,failCount} } } } cap 5000 ids. Photo files live in <dataDir>/avatars. Device-local.
+  slackAvatarIndex:       () => path.join(P.dataDir, 'slack_avatar_index.json'),
 };
 
 function _resolvePath(name) {

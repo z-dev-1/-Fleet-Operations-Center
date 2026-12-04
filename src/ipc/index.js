@@ -89,6 +89,7 @@ function registerAllIPC(ctx) {
   registerContactsHandlers();
   try { require('./dealers').registerDealersHandlers(ctx); } catch (e) { logger.warn('Dealers IPC registration failed: ' + (e && e.message)); }
 try { require('./people').registerPeopleHandlers(ctx); } catch (e) { logger.warn('People IPC registration failed: ' + (e && e.message)); }
+  try { require('./avatars').registerAvatarsHandlers(ctx); } catch (e) { logger.warn('Avatars IPC registration failed: ' + (e && e.message)); }
   registerAuthHealthIPC(ctx);
   registerRepairIntelIPC(ctx);
   try { require('./autopilot').registerAutopilotIPC(ctx); } catch (e) { logger.warn('Autopilot IPC registration failed: ' + e.message); }

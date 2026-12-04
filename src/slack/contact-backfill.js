@@ -34,6 +34,8 @@ function _deps(o) {
     logger,
     emit: d.emit || _emitToWindows,
     cluster: d.cluster,
+    // Row-size photos are fetched as people are filled in. Production only: with an injected `slack` (tests) none is used unless passed.
+    avatars: d.avatars !== undefined ? d.avatars : (d.slack ? null : (() => { try { return require('./avatars').defaultService(); } catch (_) { return null; } })()),
     isAuthenticated: d.isAuthenticated || (() => (typeof slack.isAuthenticated === 'function' ? slack.isAuthenticated() : false)),
   };
 }
@@ -104,6 +106,7 @@ async function backfillContacts(opts, deps) {
       }
       const w = d.contactBook.upsert(Object.assign({ id: c.id, slackId: c.slackId }, patch), { operator: false, via: 'backfill' });
       if (!w || !w.ok) { result.failed++; if (patch.slackLookup) result.gone--; else result.done--; d.logger.warn('[contact-backfill] write failed for ' + c.slackId); }
+      else if (d.avatars && patch.photoUrls) await d.avatars.ensureAvatar(c.slackId, 72);
     } catch (e) {
       result.failed++;
       d.logger.warn('[contact-backfill] error for ' + c.slackId + ': ' + (e && e.code ? e.code : 'error'));

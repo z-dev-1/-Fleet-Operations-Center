@@ -69,7 +69,7 @@ function _deps(o) {
     sync: d.sync || require('./contact-sync'),
     cluster: d.cluster,
     isAuthenticated: d.isAuthenticated || (() => { const s = slackSend(); return !!(s && s.isAuthenticated && s.isAuthenticated()); }),
-    avatars: d.avatars === undefined ? (() => { try { return require('./avatars'); } catch (_) { return null; } })() : d.avatars,
+    avatars: d.avatars === undefined ? (() => { try { return require('./avatars').defaultService(); } catch (_) { return null; } })() : d.avatars,
     now: d.now || Date.now,
     logger,
     setInterval: d.setInterval || setInterval,

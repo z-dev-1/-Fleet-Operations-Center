@@ -718,6 +718,10 @@ expose('people', {
   backfillStatus:    ()  => ipcRenderer.invoke('people:backfill-status'),
   onBackfillProgress:(cb) => on('people:backfill-progress', cb),
 });
+// Slack profile photos as data: URLs (fetched and validated in main; src/ipc/avatars.js)
+expose('avatars', {
+  getMany: (o) => ipcRenderer.invoke('avatars:get-many', o),
+});
 expose('vendorAssignments', {
   getAll: ()      => ipcRenderer.invoke('vendor-assignments:get-all'),
   upsert: (entry) => ipcRenderer.invoke('vendor-assignments:upsert', entry),
