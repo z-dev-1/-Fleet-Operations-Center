@@ -698,6 +698,15 @@ expose('dealers', {
   units:    ()      => ipcRenderer.invoke('dealers:units'),
   byName:   (o)     => ipcRenderer.invoke('dealers:by-name', o),
   legacyVendors: (o) => ipcRenderer.invoke('dealers:legacy-vendors', o),
+  setFlag:      (o) => ipcRenderer.invoke('dealers:set-flag', o),
+  getFlags:     ()  => ipcRenderer.invoke('dealers:get-flags'),
+  getSettings:  ()  => ipcRenderer.invoke('dealers:get-settings'),
+  saveSettings: (o) => ipcRenderer.invoke('dealers:save-settings', o),
+  pickForUnit:  (o) => ipcRenderer.invoke('dealers:pick-for-unit', o),
+  pickResult:   (o) => ipcRenderer.invoke('dealers:pick-result', o),
+  recomputePick:(o) => ipcRenderer.invoke('dealers:recompute-pick', o),
+  setPick:      (o) => ipcRenderer.invoke('dealers:set-pick', o),
+  clearPick:    (o) => ipcRenderer.invoke('dealers:clear-pick', o),
   siteInfo: (o)     => ipcRenderer.invoke('dealers:site-info', o),
 });
 expose('vendorAssignments', {

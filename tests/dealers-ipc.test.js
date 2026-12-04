@@ -36,7 +36,8 @@ beforeEach(() => setup());
 describe('dealers IPC registration', () => {
   it('registers the read-side channels', () => {
     expect(Object.keys(handlers).sort()).toEqual([
-      'dealers:by-name', 'dealers:legacy-vendors', 'dealers:refresh', 'dealers:search', 'dealers:site-info', 'dealers:sites', 'dealers:status', 'dealers:units',
+      'dealers:by-name', 'dealers:clear-pick', 'dealers:get-flags', 'dealers:get-settings', 'dealers:legacy-vendors', 'dealers:pick-for-unit', 'dealers:pick-result',
+      'dealers:recompute-pick', 'dealers:refresh', 'dealers:save-settings', 'dealers:search', 'dealers:set-flag', 'dealers:set-pick', 'dealers:site-info', 'dealers:sites', 'dealers:status', 'dealers:units',
     ]);
   });
   it('is registered in src/ipc/index.js next to the contacts handlers', () => {
@@ -96,6 +97,67 @@ describe('dealers:sites and dealers:units', () => {
     expect(await call('dealers:units')).toEqual({ ok: true, units: [{ id: 'T1' }] });
     expect(await call('dealers:sites', { a: 1 })).toMatchObject({ code: 'INVALID_INPUT' });
     expect(await call('dealers:units', [])).toMatchObject({ code: 'INVALID_INPUT' });
+  });
+});
+
+describe('slice 7 handlers (flags, settings, picks)', () => {
+  function withFakes() {
+    const flagCalls = [];
+    const flags = {
+      setFlag: (x) => { flagCalls.push(x); return { ok: true, flag: x }; },
+      getFlags: () => ({ byKey: { 'wichita kenworth': { name: 'Wichita Kenworth', stars: 4 }, gone: { name: 'Gone Dealer' } } }),
+      getSettings: () => ({ capacity: 4 }),
+      saveSettings: (x) => ({ ok: true, settings: x }),
+    };
+    const picks = [];
+    const autoPick = {
+      pickForUnit: async (x) => ({ ok: true, status: 'picked', x }),
+      getResult: (id) => (id === 'fu1' ? { followupId: 'fu1' } : null),
+      isStale: () => false,
+      recompute: async (x) => { picks.push(x.item.id); return { ok: true }; },
+      setOverride: async (x) => ({ ok: true, x }),
+      clearOverride: (x) => ({ ok: true, x }),
+    };
+    const ap = { followUpBoard: () => ({ ok: true, items: [{ id: 'fu1' }] }) };
+    setup({ flags, autoPick, ap });
+    loc.peek = () => ({ dealers: [{ key: 'wichita kenworth' }] });
+    return { flagCalls, picks };
+  }
+  it('set-flag resolves the dealer by name, validates, and refuses unknown or ambiguous names', async () => {
+    const { flagCalls } = withFakes();
+    expect(await call('dealers:set-flag', { name: 'Wichita', stars: 5 })).toMatchObject({ ok: true });
+    expect(flagCalls[0]).toEqual({ key: undefined, name: 'Wichita', stars: 5 });
+    expect(await call('dealers:set-flag', { name: 'Amb' })).toMatchObject({ code: 'AMBIGUOUS', ambiguous: ['A', 'B'] });
+    expect(await call('dealers:set-flag', { name: '' })).toMatchObject({ field: 'name' });
+    expect(await call('dealers:set-flag', { name: 'X', zzz: 1 })).toMatchObject({ field: 'zzz' });
+    loc.dealerByName = () => ({ dealer: null, ambiguous: [] });
+    expect(await call('dealers:set-flag', { name: 'Nope' })).toMatchObject({ code: 'DEALER_NOT_LISTED' });
+  });
+  it('get-flags lists orphans (flags for dealers no longer in the locator)', async () => {
+    withFakes();
+    const r = await call('dealers:get-flags');
+    expect(r.orphans).toEqual([{ key: 'gone', name: 'Gone Dealer' }]);
+    expect(Object.keys(r.flags)).toHaveLength(2);
+  });
+  it('settings, pick-for-unit, pick-result, set-pick, clear-pick validate input and delegate', async () => {
+    withFakes();
+    expect(await call('dealers:get-settings')).toEqual({ ok: true, settings: { capacity: 4 } });
+    expect(await call('dealers:save-settings', { capacity: 5 })).toEqual({ ok: true, settings: { capacity: 5 } });
+    expect(await call('dealers:pick-for-unit', { unitId: 'bad id' })).toMatchObject({ field: 'unitId' });
+    expect(await call('dealers:pick-for-unit', { unitId: 'T1' })).toMatchObject({ ok: true, status: 'picked' });
+    expect(await call('dealers:pick-result', { followupId: 'fu1' })).toEqual({ ok: true, record: { followupId: 'fu1' }, stale: false });
+    expect(await call('dealers:pick-result', { followupId: 'zz' })).toMatchObject({ code: 'NOT_COMPUTED' });
+    expect(await call('dealers:pick-result', { followupId: 'a b' })).toMatchObject({ field: 'followupId' });
+    expect(await call('dealers:set-pick', { unitId: 'T1', dealerName: 'W' })).toMatchObject({ ok: true });
+    expect(await call('dealers:set-pick', { unitId: 'T1' })).toMatchObject({ field: 'dealerName' });
+    expect(await call('dealers:clear-pick', { unitId: 'T1' })).toMatchObject({ ok: true });
+    expect(await call('dealers:clear-pick', {})).toMatchObject({ field: 'unitId' });
+  });
+  it('recompute-pick finds the board row, and NOT_FOUND otherwise', async () => {
+    const { picks } = withFakes();
+    expect(await call('dealers:recompute-pick', { followupId: 'fu1' })).toEqual({ ok: true });
+    expect(picks).toEqual(['fu1']);
+    expect(await call('dealers:recompute-pick', { followupId: 'nope' })).toMatchObject({ code: 'NOT_FOUND' });
   });
 });
 

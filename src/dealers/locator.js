@@ -509,6 +509,15 @@ function createLocator(deps) {
     return Object.assign({}, r, { unit, unitType: unit.type });
   }
 
+  /** resolveOrigin(query) -> {ok, origin, unit?} | {ok:false, code}: the origin auto-detect alone (used by the pick). */
+  async function resolveOrigin(rawQuery) {
+    const v = validateQuery(rawQuery);
+    if (!v.ok) return v;
+    const r = await _resolveOrigin(v.query);
+    if (r.error) return { ok: false, code: r.error.code };
+    return { ok: true, origin: r.origin, unit: r.unit || null };
+  }
+
   /** listForOrigin(query) -> Result (DESIGN 3.1). */
   async function listForOrigin(rawQuery) {
     const v = validateQuery(rawQuery);
@@ -707,7 +716,7 @@ function createLocator(deps) {
 
   return {
     ensureFresh, status, peek, listForOrigin, candidatesForPick, dealerByName, siteInfo, onsiteVendor, openUnits,
-    sitesModel, downUnits, fleetFallbackVendor, toLegacy, legacyVendors,
+    sitesModel, downUnits, fleetFallbackVendor, toLegacy, legacyVendors, resolveOrigin,
     _state: () => state,
   };
 }
@@ -719,8 +728,11 @@ function getLocator() {
   let logger = null;
   try { logger = require('../utils/logger')('dealers'); } catch (_) { logger = null; }
   const { createGeocoder } = require('./geocode');
+  const flagsStore = require('./flags-store').createFlagsStore({ store });
   _singleton = createLocator({
     store,
+    flags: () => flagsStore.getFlags(),
+    settings: () => flagsStore.getSettings(),
     logger,
     geocoder: createGeocoder({ store, logger }),
     contacts: () => store.load('contacts', []),
