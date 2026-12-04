@@ -1,0 +1,758 @@
+{
+ "header": {
+  "fetched": "2026-12-04",
+  "dealers": 894,
+  "assignments": 940,
+  "sites": 233,
+  "countsDealers": 103,
+  "countsLastUpdated": "2026-12-03T12:48:04.965044+00:00",
+  "totalOpen": 315,
+  "lastUpdated": "2026-12-03T13:59:58.181Z"
+ },
+ "data": {
+  "dealers": {
+   "Cummins - Hodgkins": {
+    "name": "Cummins - Hodgkins",
+    "address": "6140 River Road, Hodgkins, Illinois 60525",
+    "city": "Hodgkins",
+    "state": "Illinois",
+    "geo": "41.777922389208705, -87.84237200281773",
+    "phone": "(708) 579-9222",
+    "email": "",
+    "poc": "",
+    "hours": "",
+    "capabilities": "Capacity issue - Do NOT use. VM recommends re-direct to OEM (CIT Kenworth - Wood Dale)",
+    "franchise": "Cummins",
+    "unitTypes": "",
+    "rating": "0",
+    "tags": [
+     "cummins",
+     "cng"
+    ]
+   },
+   "M&K Truck Centers - Scranton": {
+    "name": "M&K Truck Centers - Scranton",
+    "address": "125 Monahan Ave, Dunmore, PA 18512",
+    "city": "Dunmore",
+    "state": "PA",
+    "geo": "41.431836427087504, -75.61235800283215",
+    "phone": "",
+    "email": "",
+    "poc": "",
+    "hours": "",
+    "capabilities": "Rating based on poor perf. particularly with transmissions",
+    "franchise": "Volvo, Mack, Hino",
+    "unitTypes": "",
+    "rating": "1",
+    "tags": [
+     "mobile"
+    ]
+   },
+   "MHC Kenworth - Olathe": {
+    "name": "MHC Kenworth - Olathe",
+    "address": "1301 S Hamilton Cir, Olathe, KS 66061",
+    "city": "Olathe",
+    "state": "KS",
+    "geo": "38.864095, -94.812133",
+    "phone": "(913) 971-1516",
+    "email": "ray.pollard@mhc.com",
+    "poc": "Ray Pollard",
+    "hours": "24/7",
+    "capabilities": "Open 24/7 and prioritize Amazon units. Reach/RG integration is NOW LIVE!! Can work on Ottawa hostlers. All makes/models.",
+    "franchise": "Kenworth",
+    "unitTypes": "",
+    "rating": "",
+    "tags": [
+     "alignments",
+     "apu",
+     "partner-paccar",
+     "integration-reach"
+    ]
+   },
+   "Premier Truck Group Of Salt Lake City": {
+    "name": "Premier Truck Group Of Salt Lake City",
+    "address": "2240 SOUTH 5370 WEST, SALT LAKE CITY, UT 84120",
+    "city": "Salt Lake City",
+    "state": "UT",
+    "geo": "40.722, -112.0195",
+    "phone": "(801) 978-8000",
+    "email": "",
+    "poc": "",
+    "hours": "",
+    "capabilities": "Full Service; Uptime Pro; Body Shop; Roadside Repair",
+    "franchise": "Freightliner/Western Star",
+    "tags": [
+     "bodyshop"
+    ]
+   },
+   "Premier Truck Group of Salt Lake City": {
+    "name": "Premier Truck Group of Salt Lake City",
+    "address": "2240 S 5370 W, West Valley, UT 84120",
+    "city": "West Valley",
+    "state": "UT",
+    "geo": "40.723054077388085, -112.02038745767081",
+    "phone": "",
+    "email": "",
+    "poc": "",
+    "hours": "Mon-Fri: 6am-Midnight | Sat & Sun: 6am-6pm",
+    "capabilities": "",
+    "franchise": "Freightliner",
+    "unitTypes": "",
+    "rating": "",
+    "tags": [
+     "partner-dtna",
+     "bodyshop",
+     "mobile"
+    ]
+   },
+   "Wichita Kenworth": {
+    "name": "Wichita Kenworth",
+    "address": "5115 N Broadway St, Park City, KS 67219",
+    "city": "Park City",
+    "state": "KS",
+    "geo": "37.776606, -97.335898",
+    "phone": "(316) 838-0867",
+    "email": "",
+    "poc": "",
+    "hours": "0700 - 0000 M-F / Sat 0700-1500",
+    "capabilities": "",
+    "franchise": "Kenworth",
+    "tags": [
+     "partner-paccar"
+    ]
+   },
+   "Coopersburg Kenworth": {
+    "name": "Coopersburg Kenworth",
+    "address": "1930 PA-309, Coopersburg, PA 18036",
+    "city": "Coopersburg",
+    "state": "PA",
+    "geo": "40.50034247767627, -75.38619382430737",
+    "phone": "(609)802-6535; (610) 282-4500",
+    "email": "ttrembler@coopskw.com",
+    "poc": "Mobile Tech Manager Matthew Agati; Tracy Trembler, Service Manager",
+    "hours": "M-F 7am-11pm Saturday 7am-12pm",
+    "capabilities": "Mobile Maint. Kenworth/Peterbilt, Cummins, PACCAR certified. Eaton trans and body shop",
+    "franchise": "Kenworth",
+    "tags": [
+     "bodyshop",
+     "cummins",
+     "mobile",
+     "partner-paccar"
+    ]
+   },
+   "Bergey's Truck Centers - New Castle": {
+    "name": "Bergey's Truck Centers - New Castle",
+    "address": "29 Commons Blvd, New Castle, DE 19720",
+    "city": "New Castle",
+    "state": "DE",
+    "geo": "39.6955216167767, -75.59699904232917",
+    "phone": "(302) 324-8340",
+    "email": "",
+    "poc": "",
+    "hours": "Mon-Fri: 7:00 AM - 8:00 PM, Sat: 7:00 AM - 12:00 PM",
+    "capabilities": "Officicial: Volvo/Mack/Cummins/Autocar: Mobile Service; CNG Certified; EV: Eaton/Meritor transmission certified- Dealer can do everything",
+    "franchise": "Volvo/Mack/Cummins/Autocar",
+    "tags": [
+     "cng",
+     "cummins",
+     "mobile"
+    ]
+   },
+   "Transedge Truck Centers - Allentown": {
+    "name": "Transedge Truck Centers - Allentown",
+    "address": "1407 Bulldog Drive, Allentown, PA 18104",
+    "city": "Allentown",
+    "state": "PA",
+    "geo": "40.604210, -75.562152",
+    "phone": "(610) 395-6801",
+    "email": "tom.epting@transedgetruck.com",
+    "poc": "Service Manager: Matt Gerecht",
+    "hours": "Mon – Fri: 7:00am – 08:00pm Sat: 8AM–12PM",
+    "capabilities": "Makes: Volvo/Mack/Hino (Rating based on poor perf.)",
+    "franchise": "Volvo/Mack/Hino",
+    "unitTypes": "",
+    "rating": "1",
+    "tags": []
+   },
+   "Liberty Kenworth of South Jersey": {
+    "name": "Liberty Kenworth of South Jersey",
+    "address": "2160 US-322, Swedesboro, NJ 08085",
+    "city": "Swedesboro",
+    "state": "NJ",
+    "geo": "39.76977501182807, -75.31937506538453",
+    "phone": "",
+    "email": "",
+    "poc": "",
+    "hours": "M-F: 7- 11p / Sat: 8-12p",
+    "capabilities": "",
+    "franchise": "",
+    "tags": []
+   },
+   "Horwith Trucks Inc": {
+    "name": "Horwith Trucks Inc",
+    "address": "1449 Nor Bath Blvd, Northampton, PA 18067",
+    "city": "Northampton",
+    "state": "PA",
+    "geo": "40.6974, -75.4678",
+    "phone": "(610) 261-2220",
+    "email": "",
+    "poc": "",
+    "hours": "Mon – Fri: 7:00am – 11:30pm / 7AM–12PM",
+    "capabilities": "freightliner",
+    "franchise": "Freightliner",
+    "tags": []
+   },
+   "Penske - East Windsor": {
+    "name": "Penske - East Windsor",
+    "address": "2682 US-130, Cranbury, NJ 08512",
+    "city": "Cranbury",
+    "state": "NJ",
+    "geo": "40.314836, -74.508804",
+    "phone": "(732) 438-0120",
+    "email": "Daniel.Garrido@penske.com",
+    "poc": "Daniel Garillo",
+    "hours": "M-F, 8am - 5pm",
+    "capabilities": "Penske Units",
+    "franchise": "",
+    "tags": []
+   },
+   "Treat's Garage": {
+    "name": "Treat's Garage",
+    "address": "1310 US-130, Windsor, NJ 08561",
+    "city": "Windsor",
+    "state": "NJ",
+    "geo": "40.2443, -74.5678",
+    "phone": "(609) 448-1123",
+    "email": "treats.mackeys@gmail.com",
+    "poc": "Shanon",
+    "hours": "M- F, 7am - 5pm",
+    "capabilities": "Power Units (Critical) | Towing (All Units)",
+    "franchise": "",
+    "tags": []
+   },
+   "Bergey's Truck Centers - Pennsauken": {
+    "name": "Bergey's Truck Centers - Pennsauken",
+    "address": "7255 N Crescent Blvd, Pennsauken, NJ 08110",
+    "city": "Pennsauken",
+    "state": "NJ",
+    "geo": "39.968863805368215, -75.0456671846584",
+    "phone": "(856) 662-7601",
+    "email": "",
+    "poc": "Jeff Corey, Service mgr",
+    "hours": "M-F: 7- 7 | Sat: 8-12p | Roadside: 24hr",
+    "capabilities": "Volvo, Mack, Autocar, Cummins and Wabash. Cert: Uptime, CNG Cummins, Eaton. Tire Hours: M-F 7:00 AM-4:00 PM",
+    "franchise": "Volvo, Mack, Autocar, Wabash",
+    "unitTypes": "",
+    "rating": "1",
+    "tags": [
+     "cummins",
+     "partner-volvo-uptime",
+     "cng",
+     "mobile"
+    ]
+   },
+   "Hunter Truck - Pennsville": {
+    "name": "Hunter Truck - Pennsville",
+    "address": "454 N Broadway, Pennsville, NJ 08070",
+    "city": "Pennsville",
+    "state": "NJ",
+    "geo": "39.67752312159706, -75.4931157288354",
+    "phone": "",
+    "email": "",
+    "poc": "",
+    "hours": "",
+    "capabilities": "",
+    "franchise": "Peterbilt",
+    "tags": [
+     "partner-paccar"
+    ]
+   },
+   "Doctor Diesel. PA": {
+    "name": "Doctor Diesel. PA",
+    "address": "4822 Kernsville Rd, Orefield, PA 18069",
+    "city": "Orefield",
+    "state": "PA",
+    "geo": "40.634058, -75.590602",
+    "phone": "(929) 398-8928",
+    "email": "joey@docdiesel.com",
+    "poc": "John Tluczek",
+    "hours": "M-F, 8AM - 7PM",
+    "capabilities": "Everything needed to repair daycabs to OEM spec",
+    "franchise": "",
+    "tags": []
+   }
+  },
+  "assignments": [
+   {
+    "site": "FOE1",
+    "dealer": "MHC Kenworth - Olathe",
+    "preference": "3"
+   },
+   {
+    "site": "ICT2",
+    "dealer": "Wichita Kenworth",
+    "preference": "3"
+   },
+   {
+    "site": "ABE2",
+    "dealer": "Coopersburg Kenworth",
+    "preference": "1"
+   },
+   {
+    "site": "ABE2",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "ABE2",
+    "dealer": "Transedge Truck Centers - Allentown",
+    "preference": "2"
+   },
+   {
+    "site": "ABE2",
+    "dealer": "Liberty Kenworth of South Jersey",
+    "preference": "3"
+   },
+   {
+    "site": "ABE3",
+    "dealer": "Coopersburg Kenworth",
+    "preference": "2"
+   },
+   {
+    "site": "ABE3",
+    "dealer": "Horwith Trucks Inc",
+    "preference": "3"
+   },
+   {
+    "site": "ABE4",
+    "dealer": "Transedge Truck Centers - Allentown",
+    "preference": "3"
+   },
+   {
+    "site": "ABE8",
+    "dealer": "Penske - East Windsor",
+    "preference": "2"
+   },
+   {
+    "site": "ABE8",
+    "dealer": "Treat's Garage",
+    "preference": "3"
+   },
+   {
+    "site": "ACY1",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "3"
+   },
+   {
+    "site": "ACY1",
+    "dealer": "Hunter Truck - Pennsville",
+    "preference": "2"
+   },
+   {
+    "site": "ACY2",
+    "dealer": "Doctor Diesel. PA",
+    "preference": "2"
+   },
+   {
+    "site": "ACY2",
+    "dealer": "Treat's Garage",
+    "preference": "3"
+   },
+   {
+    "site": "ACY5",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "ACY5",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "2"
+   },
+   {
+    "site": "ACY8",
+    "dealer": "Doctor Diesel. PA",
+    "preference": "2"
+   },
+   {
+    "site": "ACY8",
+    "dealer": "Treat's Garage",
+    "preference": "3"
+   },
+   {
+    "site": "ACY9",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "ACY9",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "2"
+   },
+   {
+    "site": "HDC3",
+    "dealer": "Transedge Truck Centers - Allentown",
+    "preference": "3"
+   },
+   {
+    "site": "ILG1",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "3"
+   },
+   {
+    "site": "MTN1",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "MTN1",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "2"
+   },
+   {
+    "site": "MTN1",
+    "dealer": "Liberty Kenworth of South Jersey",
+    "preference": "3"
+   },
+   {
+    "site": "PNE5",
+    "dealer": "Penske - East Windsor",
+    "preference": "2"
+   },
+   {
+    "site": "PNE5",
+    "dealer": "Treat's Garage",
+    "preference": "3"
+   },
+   {
+    "site": "RDG1",
+    "dealer": "Coopersburg Kenworth",
+    "preference": "2"
+   },
+   {
+    "site": "RDG1",
+    "dealer": "Transedge Truck Centers - Allentown",
+    "preference": "3"
+   },
+   {
+    "site": "TEB3",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "TEB3",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "2"
+   },
+   {
+    "site": "TEB4",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "TEB4",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "2"
+   },
+   {
+    "site": "TTN2",
+    "dealer": "Penske - East Windsor",
+    "preference": "2"
+   },
+   {
+    "site": "TTN2",
+    "dealer": "Treat's Garage",
+    "preference": "3"
+   },
+   {
+    "site": "MDW40",
+    "dealer": "Cummins - Hodgkins",
+    "preference": "C"
+   },
+   {
+    "site": "MDW41",
+    "dealer": "Cummins - Hodgkins",
+    "preference": "C"
+   },
+   {
+    "site": "ABE3",
+    "dealer": "Coopersburg Kenworth",
+    "preference": "2"
+   },
+   {
+    "site": "EWR4",
+    "dealer": "M&K Truck Centers - Scranton",
+    "preference": "1"
+   },
+   {
+    "site": "ABE40",
+    "dealer": "Transedge Truck Centers - Allentown",
+    "preference": "3"
+   },
+   {
+    "site": "AVP40",
+    "dealer": "M&K Truck Centers - Scranton",
+    "preference": "3"
+   },
+   {
+    "site": "AIOZO01",
+    "dealer": "Premier Truck Group of Salt Lake City",
+    "preference": "1"
+   },
+   {
+    "site": "MKC40",
+    "dealer": "MHC Kenworth - Olathe",
+    "preference": "1"
+   },
+   {
+    "site": "PHL40",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "",
+    "dealer": "Premier Truck Group Of Salt Lake City",
+    "preference": ""
+   },
+   {
+    "site": "BWI40",
+    "dealer": "Bergey's Truck Centers - New Castle",
+    "preference": "1"
+   },
+   {
+    "site": "PHL40",
+    "dealer": "Bergey's Truck Centers - Pennsauken",
+    "preference": "1"
+   },
+   {
+    "site": "CHA40",
+    "dealer": "MHC Kenworth - Olathe",
+    "preference": "1"
+   },
+   {
+    "site": "PHL40",
+    "dealer": "Hunter Truck - Pennsville",
+    "preference": "2"
+   }
+  ],
+  "sites": {
+   "FOE1": {
+    "code": "FOE1",
+    "address": "9400 Leavenworth Rd  Kansas City, KS 66109",
+    "geo": "39.14538, -94.797697",
+    "fasName": "Greg Adling",
+    "region": ""
+   },
+   "ICT2": {
+    "code": "ICT2",
+    "address": "7130 N BROADWAY AVE  Park City, KS 67219",
+    "geo": "37.811778, -97.332253",
+    "fasName": "Nathaniel Young",
+    "region": ""
+   },
+   "ABE2": {
+    "code": "ABE2",
+    "address": "705 BOULDER DR  BREINIGSVILLE, PA 18031",
+    "geo": "40.558086, -75.615266",
+    "fasName": "DJ Garcia",
+    "region": "Eastern Seaboard",
+    "notes": ""
+   },
+   "ABE3": {
+    "code": "ABE3",
+    "address": "650 BOULDER DR, BREINIGSVILLE, PA 18031",
+    "geo": "40.55526107530028, -75.62137692473544",
+    "fasName": "DJ Garcia",
+    "region": "Eastern Seaboard"
+   },
+   "ABE4": {
+    "code": "ABE4",
+    "address": "1610 Van Buren Rd, Palmer, PA 18045",
+    "geo": "40.7178, -75.2635",
+    "fasName": "DJ Garcia",
+    "region": "Eastern Seaboard"
+   },
+   "ABE8": {
+    "code": "ABE8",
+    "address": "401 Independence Rd, Florence, NJ 08518",
+    "geo": "40.0975, -74.7890",
+    "fasName": "Atef Aziz",
+    "region": "Eastern Seaboard"
+   },
+   "ACY1": {
+    "code": "ACY1",
+    "address": "240 Mantua Grove Rd, West Deptford, NJ 08066",
+    "geo": "39.8530, -75.1840",
+    "fasName": "Felipe Arredondo",
+    "region": "Eastern Seaboard"
+   },
+   "ACY2": {
+    "code": "ACY2",
+    "address": "1101 E Pearl St, Burlington, NJ 08016",
+    "geo": "40.0590, -74.8310",
+    "fasName": "Parveen Sharma",
+    "region": "Eastern Seaboard"
+   },
+   "ACY5": {
+    "code": "ACY5",
+    "address": "Swedesboro, NJ",
+    "geo": "39.7476, -75.3105",
+    "fasName": "Felipe Arredondo",
+    "region": "Eastern Seaboard"
+   },
+   "ACY8": {
+    "code": "ACY8",
+    "address": "Swedesboro, NJ area",
+    "geo": "39.7476, -75.3105",
+    "fasName": "Parveen Sharma",
+    "region": "Eastern Seaboard"
+   },
+   "ACY9": {
+    "code": "ACY9",
+    "address": "1150 Commerce Blvd, Swedesboro, NJ 08085",
+    "geo": "39.767457, -75.382244",
+    "fasName": "Felipe Arredondo",
+    "region": "Eastern Seaboard"
+   },
+   "HDC3": {
+    "code": "HDC3",
+    "address": "Bethel, PA",
+    "geo": "40.4735, -76.2935",
+    "fasName": "Vicky Graham",
+    "region": "Eastern Seaboard"
+   },
+   "ILG1": {
+    "code": "ILG1",
+    "address": "820 Federal School Ln, New Castle, DE 19720",
+    "geo": "39.62678785936239, -75.63129718683399",
+    "fasName": "Ameera Malik-Kahn",
+    "region": "Eastern Seaboard"
+   },
+   "MTN1": {
+    "code": "MTN1",
+    "address": "1025 Boxwood Rd, Wilmington, DE 19804",
+    "geo": "39.7370, -75.5960",
+    "fasName": "Ameera Malik-Kahn",
+    "region": "Eastern Seaboard"
+   },
+   "PNE5": {
+    "code": "PNE5",
+    "address": "18 Applegate Dr, Robbinsville, NJ 08691",
+    "geo": "40.201353, -74.578706",
+    "fasName": "Nelson Rodriguez",
+    "region": "Eastern Seaboard"
+   },
+   "RDG1": {
+    "code": "RDG1",
+    "address": "Hamburg, PA",
+    "geo": "40.5556, -75.9821",
+    "fasName": "DJ Garcia",
+    "region": "Eastern Seaboard"
+   },
+   "TEB3": {
+    "code": "TEB3",
+    "address": "Logan, NJ",
+    "geo": "39.7890, -75.3740",
+    "fasName": "Felipe Arredondo",
+    "region": "Eastern Seaboard"
+   },
+   "TEB4": {
+    "code": "TEB4",
+    "address": "747 Courses Landing Rd, Penns Grove, NJ 08069",
+    "geo": "39.686824, -75.433454",
+    "fasName": "Steven Pawley",
+    "region": "Eastern Seaboard"
+   },
+   "TTN2": {
+    "code": "TTN2",
+    "address": "Cranbury, NJ",
+    "geo": "40.3120, -74.5140",
+    "fasName": "Felipe Arredondo",
+    "region": "Eastern Seaboard"
+   },
+   "MDW40": {
+    "code": "MDW40",
+    "address": "Chicago, IL",
+    "geo": "41.8781, -87.6298",
+    "fasName": "Stephanie Metille",
+    "region": "Great Lakes"
+   },
+   "MDW41": {
+    "code": "MDW41",
+    "address": "Chicago, IL",
+    "geo": "41.8781, -87.6298",
+    "fasName": "Eric Gunty",
+    "region": "Great Lakes"
+   },
+   "EWR4": {
+    "code": "EWR4",
+    "address": "50 New Canton Way, Robbinsville, NJ 08691",
+    "geo": "40.2180, -74.6150",
+    "fasName": "Nelson Rodriguez",
+    "region": "Eastern Seaboard"
+   },
+   "ABE40": {
+    "code": "ABE40",
+    "address": "1132 North Irving Street Allentown PA",
+    "geo": "40.6267424, -75.4444720",
+    "fasName": "Z Santiago",
+    "region": "Eastern Seaboard",
+    "notes": ""
+   },
+   "AVP40": {
+    "code": "AVP40",
+    "address": "98 Grove St, Dupont, PA, 18641",
+    "geo": "41.3305400, -75.7423140",
+    "fasName": "Z Santiago",
+    "region": ""
+   },
+   "AIOZO01": {
+    "code": "AIOZO01",
+    "address": "991 W 2100 S Expy,",
+    "geo": "40.7674316, -111.9050750",
+    "fasName": "Alex",
+    "region": ""
+   },
+   "MKC40": {
+    "code": "MKC40",
+    "address": "6580 Kansas Ave., Kansas City, KS, 66111",
+    "geo": "39.0876742, -94.7301521",
+    "fasName": "Matt Nation",
+    "region": ""
+   },
+   "PHL40": {
+    "code": "PHL40",
+    "address": "5 Central Schoolhouse Road, Carneys Point Township, NJ, 08069",
+    "geo": "39.7071940, -75.4426940",
+    "fasName": "Melissa McClain",
+    "region": ""
+   },
+   "BWI40": {
+    "code": "BWI40",
+    "address": "2950 Dundalk Avenue, Baltimore, MD 21222",
+    "geo": "39.2547244, -76.5242444",
+    "fasName": "Nick McCauley (mccaulen) & Naomi Alford (naomitop)",
+    "region": "",
+    "notes": "Do not list the FAS as the POC. Use Salesforce to find the carrier POC information to share or do not create the dealer case."
+   },
+   "CHA40": {
+    "code": "CHA40",
+    "address": "7422 Bonnyshire Drive, Chattanooga TN 37416",
+    "geo": "35.0699691, -85.1629937",
+    "fasName": "Donei G",
+    "region": ""
+   }
+  },
+  "lastUpdated": "2026-12-03T13:59:58.181Z"
+ },
+ "counts": {
+  "counts": {
+   "MHC Kenworth - Olathe": 17,
+   "Bergey's Truck Centers - Pennsauken": 4,
+   "Transedge Truck Centers - Allentown": 3
+  },
+  "lastUpdated": "2026-12-03T12:48:04.965044+00:00",
+  "totalOpen": 315,
+  "totalMatched": 261,
+  "source": "UMDB"
+ }
+}

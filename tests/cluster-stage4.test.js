@@ -119,6 +119,10 @@ describe('cluster Stage 4 — event-log sync engine', () => {
     expect(storeB.load('reminders', null)[0].unit).toBe('100');
   });
 
+  it('shares the Contact Book dealer keys (flags, settings, overrides, stored picks) but not the local caches', () => {
+    for (const k of ['dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults']) expect(SHARED_KEYS).toContain(k);
+    for (const k of ['dealerLocatorCache', 'geocodeCache']) expect(SHARED_KEYS).not.toContain(k);
+  });
   it('the shared allowlist and device denylist do not overlap', () => {
     const shared = new Set(SHARED_KEYS);
     for (const d of DEVICE_KEYS) expect(shared.has(d)).toBe(false);

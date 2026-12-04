@@ -395,6 +395,19 @@ const REGISTRY = {
   zoomStudioConfig:        () => path.join(P.dataDir, 'zoom_studio_config.json'),
   // Shape: { version:1, host, port, exePath:null|string, hintShown, owned:{ sceneUuid, inputUuid, createdByFleet }, recovery:null|{ prevScene, vcamByFleet, at } } (never a password)
   zoomStudioObs:           () => path.join(P.dataDir, 'zoom_studio_obs.json'),
+  // Contact Book redesign: live OEM Dealer Locator (src/dealers/*).
+  // Shape: { version:1, fetchedAt, data:{dealers,assignments,sites,lastUpdated}, counts:{map,lastUpdated,totalOpen,fetchedAt}|null } (validated copy, offline fallback). Device-local.
+  dealerLocatorCache:      () => path.join(P.dataDir, 'dealer_locator_cache.json'),
+  // Shape: { version:1, entries:{ [normAddr]: {lat,lng,label,at} | {miss:true,at} } } cap 500. Device-local.
+  geocodeCache:            () => path.join(P.dataDir, 'geocode_cache.json'),
+  // Shape: { version:1, picks:{ [unitId]: {dealerKey,name,setAt,journeyKey} } } cap 2000. Shared.
+  dealerPicks:             () => path.join(P.dataDir, 'dealer_picks.json'),
+  // Shape: { version:1, byKey:{ [dealerKey]: {on,st,stars,note,name,setAt} } } cap 2000. Shared.
+  dealerFlags:             () => path.join(P.dataDir, 'dealer_flags.json'),
+  // Shape: { version:1, capacity, lessBy, starsUp, tieMi, pickMaxAgeMin }. Shared.
+  dealerSettings:          () => path.join(P.dataDir, 'dealer_settings.json'),
+  // Shape: { version:1, byFollowup:{ [id]: record } } cap 500. Shared.
+  dealerPickResults:       () => path.join(P.dataDir, 'dealer_pick_results.json'),
 };
 
 function _resolvePath(name) {

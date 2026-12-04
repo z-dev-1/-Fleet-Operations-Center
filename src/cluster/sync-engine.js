@@ -82,6 +82,10 @@ const SHARED_KEYS = [
   // connection info, local model settings, local caches) stays LOCAL via the
   // DEVICE_KEYS / orchaConfig / credentials paths and is never synced.
   'aiMemory', 'aiTraceLog', 'aiActionReceipts',
+  // Contact Book redesign: the user's own dealer flags/ratings/settings, per-journey
+  // overrides, and the stored autopilot dealer pick (the leader computes it, a promoted
+  // standby must send the SAME dealer). The locator cache and geocode cache stay local.
+  'dealerPicks', 'dealerFlags', 'dealerSettings', 'dealerPickResults',
 ];
 const SHARED_SET = new Set(SHARED_KEYS);
 
