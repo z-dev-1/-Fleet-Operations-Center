@@ -148,17 +148,21 @@ function _commentsText(detail) {
 //     service.workOrders[]{vendorWorkOrderId, estimate.totalCost}
 async function _assetDetail(aaid) {
   if (!aaid) return null;
-  try { return await require('../scrapers/aap_api').getAsset(aaid); }
-  catch (e) { logger.warn('[rca] asset fetch failed: ' + e.message); return null; }
+  try {
+    const asset = await require('../scrapers/aap_api').getAsset(aaid);
+    // Every asset record the app already loads feeds the fuel cache (never throws, no extra call).
+    try {
+      const at = (asset && asset.asset && asset.asset.attributesText) || {};
+      require('../dealers/vin-fuel').getVinFuel().noteAsset(aaid, at.vin, at.fuelType);
+    } catch (_) { /* best effort */ }
+    return asset;
+  } catch (e) { logger.warn('[rca] asset fetch failed: ' + e.message); return null; }
 }
 
 function _fuelFromAsset(asset) {
-  const f = String((asset && asset.asset && asset.asset.attributesText && asset.asset.attributesText.fuelType) || '').toUpperCase();
-  if (!f) return null;
-  if (/CNG|NATURAL|LNG|RNG/.test(f)) return 'CNG';
-  if (/ELECTRIC|BEV|\bEV\b|BATTERY/.test(f)) return 'EV';
-  if (/DIESEL|GAS|RD\b|RENEWABLE/.test(f)) return 'Diesel';
-  return null;
+  // One mapping for the whole app (src/dealers/fuel-normalize.js); behavior unchanged.
+  const fn = require('../dealers/fuel-normalize');
+  return fn.normalizeFuel(fn.rawFuelOfAsset(asset));
 }
 
 function _assetTypeFromAsset(asset) {

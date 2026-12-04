@@ -703,6 +703,7 @@ function getLocator() {
     logger,
     geocoder: createGeocoder({ store, logger }),
     contacts: () => store.load('contacts', []),
+    fuelOf: (row) => require('./vin-fuel').getVinFuel().resolve(row),
     fleetRows: () => {
       const f = store.load('fleetData', null);
       return f && Array.isArray(f.rows) ? f.rows : [];

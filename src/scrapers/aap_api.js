@@ -1392,6 +1392,9 @@ async function buildFleetDataset(opts = {}) {
     if (at.vin)          row.vin = at.vin;
     if (at.manufacturerName) row.manufacturer = at.manufacturerName;
     if (at.engineManufacturerName) row.engineManufacturer = at.engineManufacturerName;
+    // FUEL (Contact Book dealer pick): live AAP value when the search carries it, else the
+    // fuel cache (AAP/VIN decode), else a model-text CNG hint. No extra call, never throws.
+    try { require('../dealers/vin-fuel').getVinFuel().applyToRow(row, { aaid, raw: at.fuelType }); } catch (_) { /* fuel is best effort */ }
 
     // PM due dates — from the asset's maintenanceScheduleStatuses[] if the bulk
     // search returned it (requested via BULK_FIELDS). Sets raw pm*Due fields +
@@ -1445,6 +1448,9 @@ async function buildFleetDataset(opts = {}) {
   logger.info('buildFleetDataset: ' + rows.length + ' units ('
     + 'unavailable: ' + unavailableCount + ', filter: [' + filterVals.join(',') + '], '
     + 'comments: ' + (opts.withComments !== false) + ', vin: ' + (opts.withVin !== false) + ')');
+  // Down units still without a fuel type: one vPIC VIN-decode batch (<= 50 VINs), fire and forget.
+  // The answer lands in the vinFuelCache and reaches the rows on the next sync; never blocks this one.
+  try { Promise.resolve(require('../dealers/vin-fuel').getVinFuel().afterSync(rows)).catch(() => {}); } catch (_) { /* fuel is best effort */ }
   return { rows, count: rows.length, unavailableCount, filter: filterVals, syncedAt: new Date().toISOString(), source: 'aap-api', plannedPassOk };
 }
 
@@ -1632,6 +1638,7 @@ async function refreshUnit(unitNumber) {
     row.manufacturer = d.manufacturer || row.manufacturer;
     row.engineManufacturer = d.engineManufacturer || row.engineManufacturer || '';
     row.modelYear = d.modelYear || row.modelYear || '';
+    try { require('../dealers/vin-fuel').getVinFuel().applyToRow(row, { aaid, raw: d.fuelRaw }); } catch (_) { /* fuel is best effort */ }
     if (d.operator)     row.operator = d.operator;
     if (d.owner)        row.owner = d.owner;
     if (d.domicileSite) row.domicileSite = d.domicileSite;
@@ -2269,6 +2276,10 @@ async function createWorkOrder(opts = {}) {
   try { assetFull = await getAsset(aaid); } catch (e) {
     logger.warn('createWorkOrder: getAsset failed, using fallback location: ' + e.message);
   }
+  try {
+    const _at = (assetFull && assetFull.asset && assetFull.asset.attributesText) || {};
+    require('../dealers/vin-fuel').getVinFuel().noteAsset(aaid, _at.vin, _at.fuelType);
+  } catch (_) { /* fuel is best effort */ }
   // Fetch the live latest GPS location (same source the wizard uses) so the VRE
   // currentLocation carries real coordinates — VRE rejects null/zero coords.
   if (opts.locationLatest == null) {
@@ -2359,6 +2370,10 @@ async function _commitApprovedWorkOrder(opts, token) {
   try { assetFull = await getAsset(aaid); } catch (e) {
     logger.warn('createWorkOrder: getAsset failed, using fallback location: ' + e.message);
   }
+  try {
+    const _at = (assetFull && assetFull.asset && assetFull.asset.attributesText) || {};
+    require('../dealers/vin-fuel').getVinFuel().noteAsset(aaid, _at.vin, _at.fuelType);
+  } catch (_) { /* fuel is best effort */ }
   const vendorCode = opts.vendorCode || await _resolveVendorCode(opts.vendor);
   return _commitWorkOrder(opts, aaid, assetFull, vendorCode);
 }

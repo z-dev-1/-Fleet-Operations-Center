@@ -408,6 +408,8 @@ const REGISTRY = {
   dealerSettings:          () => path.join(P.dataDir, 'dealer_settings.json'),
   // Shape: { version:1, byFollowup:{ [id]: record } } cap 500. Shared.
   dealerPickResults:       () => path.join(P.dataDir, 'dealer_pick_results.json'),
+  // Shape: { version:1, byVin:{ [VIN]: {fuel:'CNG'|'Diesel'|'EV'|null, raw, at, src:'AAP'|'VIN'} }, byAaid:{ [aaid]: {...} } } cap 5000 each, never expires (fuel does not change). Device-local.
+  vinFuelCache:           () => path.join(P.dataDir, 'vin_fuel_cache.json'),
 };
 
 function _resolvePath(name) {

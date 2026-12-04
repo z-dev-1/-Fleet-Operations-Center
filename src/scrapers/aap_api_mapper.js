@@ -390,6 +390,9 @@ function assetDetailFields(full) {
     owner:        at.owner || '',
     domicileSite: at.domicileSite || '',
     bodyType:     mapBodyType(at.bodyType, a.assetType),
+    // AAP asset.attributesText.fuelType (raw text) and its CNG/EV/Diesel form; '' when absent.
+    fuelRaw:      at.fuelType || '',
+    fuelType:     require('../dealers/fuel-normalize').normalizeFuel(at.fuelType) || '',
     odometerMiles: loc.odometerInMiles != null ? Math.round(Number(loc.odometerInMiles))
       : (loc.odometerInKm != null ? Math.round(Number(loc.odometerInKm) * 0.621371) : ''),
     engineHours: loc.engineHours != null ? loc.engineHours : '',
