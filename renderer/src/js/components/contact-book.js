@@ -15,12 +15,15 @@ import state from '../state.js';
 import defaultToast from './toast.js';
 import dealerClient from '../util/dealer-client.js';
 import { createDealersView, loadLeafletLazy } from './contact-book-dealers.js';
+import { createSitesView } from './contact-book-sites.js';
 
 let _el = null;
 let _open = false;
-let _tab = 'dealers'; // 'dealers' | 'domiciles' | 'slack' (Sites and People replace the last two in later slices)
+let _tab = 'dealers'; // 'dealers' | 'sites' | 'slack' (People replaces slack in a later slice)
 let _dealers = null;  // Dealers tab view (contact-book-dealers.js)
 let _dealersRoot = null;
+let _sites = null;    // Sites tab view (contact-book-sites.js)
+let _sitesRoot = null;
 let _contacts = [];
 // Vendor filter state (Vendors tab). domicile: site code or '' (all);
 // cng: show only CNG-accepting; make: make code or '' (all);
@@ -795,7 +798,7 @@ function _render() {
   const tabsHtml = `
     <div class="cb-tabs">
       <button class="cb-tab ${_tab === 'dealers' ? 'active' : ''}" data-tab="dealers">🏢 Dealers</button>
-      <button class="cb-tab ${_tab === 'domiciles' ? 'active' : ''}" data-tab="domiciles">🏠 Domiciles</button>
+      <button class="cb-tab ${_tab === 'sites' ? 'active' : ''}" data-tab="sites">🏠 Sites</button>
       <button class="cb-tab ${_tab === 'slack' ? 'active' : ''}" data-tab="slack">💬 Slack</button>
     </div>`;
 
@@ -808,6 +811,13 @@ function _render() {
     body.innerHTML = tabsHtml;
     body.appendChild(_dealersRoot);
     _dealers.activate();
+    return;
+  }
+  if (_tab === 'sites') {
+    const body = _el.querySelector('.cb-body');
+    body.innerHTML = tabsHtml;
+    body.appendChild(_sitesRoot);
+    _sites.activate();
     return;
   }
   if (_tab === 'vendors') { // legacy vendor list: unreachable from the tabs, removed with the People tab slice
@@ -1260,6 +1270,19 @@ export function init() {
     api: dealerClient, loadLeaflet: loadLeafletLazy, bus,
     copy: (t) => (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.resolve()),
     toast: defaultToast,
+  });
+
+  _sitesRoot = document.createElement('div');
+  _sitesRoot.className = 'cb-sites-root';
+  _sites = createSitesView(_sitesRoot, {
+    api: {
+      sites: () => dealerClient.sites(),
+      getContacts: () => window.contacts.getAll(),
+      addContact: (c) => window.contacts.add(c),
+      updateContact: (c) => window.contacts.update(c),
+    },
+    toast: defaultToast,
+    onFindDealers: (code) => { _dealers.findNearSite(code); _tab = 'dealers'; _render(); },
   });
 
   _el.querySelector('#cb-close').addEventListener('click', _toggle);

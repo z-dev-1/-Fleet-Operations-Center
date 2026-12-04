@@ -196,7 +196,7 @@ export function createDealersView(root, deps) {
   return {
     root, state, data, activate, search, render, onClick, onChange,
     /** "Find dealers near here" from the Sites tab. */
-    findNearSite(code) { state.mode = 'site'; state.siteCode = String(code || '').toUpperCase(); return activate(); },
+    findNearSite(code) { state.mode = 'site'; state.siteCode = String(code || '').toUpperCase(); data.result = null; data.pick = null; data.ticket = null; },
     destroy() { if (map && typeof map.remove === 'function') { try { map.remove(); } catch (_e) { /* ignore */ } } map = null; },
   };
 }
