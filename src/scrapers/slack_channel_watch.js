@@ -47,6 +47,8 @@ let _gateway; try { _gateway = require('../slack/gateway'); } catch (_) { _gatew
 // (default OFF). Same ledger + key as the DM engine (fasInboundClaims). With the
 // flag off the ledger is never touched and the send path is the raw function.
 let _inboundClaim; try { _inboundClaim = require('../orcha/fas/inbound-claim'); } catch (_) { _inboundClaim = null; }
+// Per-contact auto-reply switch (DESIGN 10.6): an Off contact is read and logged, never answered.
+let _autoReplyOff; try { _autoReplyOff = require('../orcha/fas/auto-reply-off'); } catch (_) { _autoReplyOff = null; }
 function _aiInbound(input, deps) {
   if (_aiCore && typeof _aiCore.handleInbound === 'function') return _aiCore.handleInbound(input, deps);
   if (_fasRunner && typeof _fasRunner.handleInbound === 'function') return _fasRunner.handleInbound(input, deps);
@@ -839,6 +841,13 @@ async function _pollPmAlertChannel(ch, myUserId, deps, doLog, opts) {
     // handler itself re-checks and falls back to the thread root for data.
     const parsableHere = pmAlert.looksLikeAlert(msg.text) || (msg.threadTs && msg.threadTs !== msg.ts);
     if (!parsableHere) continue;
+    // Per-contact auto-reply Off (DESIGN 10.6): the poster is read and logged for a manual reply, never answered.
+    if (_autoReplyOff && _autoReplyOff.blocked(msg.userId)) {
+      if (!replyLog.some(e => e.id === ch.id + ':' + msg.ts)) {
+        _appendReplyLog(_autoReplyOff.logEntry({ channelId: ch.id, ts: msg.ts, text: msg.text, senderId: msg.userId }, { channelName: ch.name, wasMentioned: true }));
+      }
+      continue;
+    }
 
     try {
       const r = await pmAlert.handleTaggedPmAlert(
@@ -1184,6 +1193,9 @@ async function pollChannelsOnce(log) {
         if (_disc.created) doLog(`[SlackWatch] ${ch.name}: discovered ${_disc.created} new contact(s) from ${_disc.discovered} sender(s)`);
       } catch (_e) { doLog(`[SlackWatch] ${ch.name}: discovery pass error (non-fatal): ${_e.message}`); }
 
+      // The operator's own reply in a thread clears "Needs reply" for an auto-reply-off contact (DESIGN 10.6).
+      if (_autoReplyOff) _autoReplyOff.noteOwnReplies(messages, { channelId: ch.id, myUserId, mode: 'channel' });
+
       // FIRST-EVER poll of this channel: baseline only, do not reply to
       // pre-existing history (see file header safety note). Discovery above
       // already ran, so first-seen still saves senders.
@@ -1428,6 +1440,19 @@ async function pollChannelsOnce(log) {
               continue;
             }
           }
+        }
+
+        // ── PER-CONTACT AUTO-REPLY OFF (DESIGN 10.6) ──────────────────────
+        // Only a message that would have been answered gets here (mention / thread / directed-at-me gates and the
+        // claim are behind us). Log it for a manual reply, end the claim as terminal silence, advance the
+        // watermark. Before the FAS gate and the legacy classify, so no AI call is made.
+        if (_autoReplyOff && _autoReplyOff.blocked(msg.userId)) {
+          doLog(`[SlackWatch] ${ch.name}: auto-reply is off for this contact — ${msg.ts} left for a manual reply`);
+          _appendReplyLog(_autoReplyOff.logEntry({ channelId: ch.id, ts: msg.ts, text: msg.text, senderId: msg.userId }, { channelName: ch.name, wasMentioned: mentioned }));
+          _mark('markDelivered', _autoReplyOff.NO_REPLY_MARK);
+          inbound.lifecycle({ engine: 'channel', channelId: ch.id, ts: msg.ts, senderId: msg.userId, stage: 'skipped', reason: inbound.REASON.AUTO_REPLY_OFF });
+          _saveChannelLastSeen(ch.id, msg.ts);
+          continue;
         }
 
         // Post-acquire body. The try is unconditional so the body is not

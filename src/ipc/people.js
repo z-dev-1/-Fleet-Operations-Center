@@ -11,6 +11,8 @@
  *   contacts:bulk-apply {ids, change, expectHash}
  *   people:history {contactId?, limit?}                            audit log + automatic identity log, merged
  *   people:overview                                                "who can do what" counts per role
+ *   people:needs-reply                                             {contactId: n} messages left for a manual reply
+ *   people:mark-handled {contactId}                                clears "Needs reply" (operator write, audited)
  *
  * Every handler validates its input, rejects extra keys, returns {ok:false, code} instead of throwing,
  * writes through the one contact-book service, and appends an audit entry (no field values in logs).
@@ -301,6 +303,34 @@ function registerPeopleHandlers(ctx, deps) {
       if (allScope) row.scopeAll++; else row.scopeLimited++;
     }
     return { ok: true, roles };
+  });
+
+  // ── Per-contact auto-reply: "Needs reply" count and "Mark handled" (DESIGN 10.6) ──
+  handle('people:needs-reply', async () => {
+    const off = require('../orcha/fas/auto-reply-off');
+    const logs = [store.load(off.DM_LOG_KEY, []), store.load(off.CHANNEL_LOG_KEY, [])];
+    const counts = {};
+    for (const c of loadAll()) {
+      if (!c || !c.slackId) continue;
+      const n = off.needsReplyCount(c, logs);
+      if (n > 0) counts[c.id] = n;
+    }
+    return { ok: true, counts };
+  });
+
+  handle('people:mark-handled', async (_e, input) => {
+    if (!_isPlain(input)) return bad('input');
+    for (const k of Object.keys(input)) if (k !== 'contactId') return bad(k);
+    if (typeof input.contactId !== 'string' || !ID_RE.test(input.contactId)) return bad('contactId');
+    const c = findContact(input.contactId);
+    if (!c) return { ok: false, code: 'NOT_FOUND' };
+    const off = require('../orcha/fas/auto-reply-off');
+    const ts = off.slackTsNow(Date.parse(now()));
+    // 'reply-seen' is the owning writer of lastManualReplyAt; this is an operator click, so it is audited here.
+    const r = contactBook.upsert({ id: c.id, lastManualReplyAt: ts }, { operator: true, via: 'reply-seen' });
+    if (!r || !r.ok) return { ok: false, code: 'WRITE_FAILED' };
+    contactAudit.appendAudit(store, [{ at: now(), actor: 'operator', via: 'mark-handled', contactId: c.id, slackId: c.slackId || '', field: 'lastManualReplyAt', from: String(c.lastManualReplyAt || ''), to: ts }]);
+    return { ok: true, contact: findContact(c.id) };
   });
 
   handle('contacts:unlock', async (_e, input) => {

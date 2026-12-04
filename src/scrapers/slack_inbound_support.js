@@ -232,6 +232,7 @@ function manualReplyByOperator(candidateMessages, opts) {
 const REASON = {
   DUPLICATE: 'duplicate-already-logged',
   MANUAL_REPLY: 'operator-already-replied',
+  AUTO_REPLY_OFF: 'auto_reply_off',
   FIRST_SEEN_BASELINE: 'first-seen-baseline-no-reply',
   OLD_HISTORY: 'old-history-no-reply',
   AI_HELD: 'ai-held',

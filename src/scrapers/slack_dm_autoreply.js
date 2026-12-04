@@ -81,6 +81,8 @@ function _aiInbound(input, deps) {
 // to legacy safely. Optional-safe: if unavailable, processing proceeds (the
 // existing reply-log + watermark still dedupe).
 let _inboundClaim; try { _inboundClaim = require('../orcha/fas/inbound-claim'); } catch (_) { _inboundClaim = null; }
+// Per-contact auto-reply switch (DESIGN 10.6): an Off contact is read and logged, never answered.
+let _autoReplyOff; try { _autoReplyOff = require('../orcha/fas/auto-reply-off'); } catch (_) { _autoReplyOff = null; }
 // AITeammate is the INTERNAL AI agent we consult via ASK_INTERNAL. Its DM must
 // NEVER be treated as an ordinary human DM — otherwise the auto-reply engine
 // would answer AITeammate's messages, which could ping-pong into a loop.
@@ -1146,6 +1148,9 @@ async function pollDMAutoReplyOnce(log) {
     try {
       if (!messages || !messages.length) continue;
 
+      // The operator's own later message in this DM clears "Needs reply" for contacts whose auto-reply is off (DESIGN 10.6).
+      if (_autoReplyOff) _autoReplyOff.noteOwnReplies(messages, { channelId: dm.channelId, myUserId, mode: 'dm' });
+
       // ── CONTACT DISCOVERY (decoupled from every reply decision) ──────────
       // Save EVERY external top-level sender BEFORE first-seen baseline, age
       // checks, manual-reply detection, AI, permission resolution, or any
@@ -1284,6 +1289,19 @@ async function pollDMAutoReplyOnce(log) {
             continue;
           }
           _claimKey = acq.key;
+        }
+
+        // ── PER-CONTACT AUTO-REPLY OFF (DESIGN 10.6) ──────────────────────
+        // After the global switch and the durable claim, before the FAS gate and every legacy
+        // classify/reply: log "needs a manual reply", end the claim as terminal silence so no retry or
+        // legacy path can take it, advance the watermark and move on.
+        if (_autoReplyOff && _autoReplyOff.blocked(msg.userId)) {
+          doLog(`[SlackDM] ${dm.name}: auto-reply is off for this contact — ${msg.ts} left for a manual reply`);
+          _appendReplyLog(_autoReplyOff.logEntry({ channelId: dm.channelId, ts: msg.ts, text: msg.text, senderId: msg.userId }, { channelName: dm.name }));
+          if (_inboundClaim && _claimKey) { try { _inboundClaim.markDelivered(_claimKey, _autoReplyOff.NO_REPLY_MARK); } catch (_) {} }
+          inbound.lifecycle({ engine: 'dm', channelId: dm.channelId, ts: msg.ts, senderId: msg.userId, stage: 'skipped', reason: inbound.REASON.AUTO_REPLY_OFF });
+          _saveThreadSeen(dm.channelId, dm.name, msg.ts, !!dm.isGroup);
+          continue;
         }
 
         // Build conversation context: at least the 10 most recent prior messages
@@ -1777,6 +1795,15 @@ async function pollDMAutoReplyOnce(log) {
             if (zAlreadyRepliedInThread) {
               doLog(`[SlackDM] ${dm.name}: Z already replied manually in thread after ${reply.ts} — skipping auto-reply`);
               // Advance so lastSeenTs catches up.
+              if (!latestThreadReplyTs || parseFloat(reply.ts) > parseFloat(latestThreadReplyTs)) latestThreadReplyTs = reply.ts;
+              continue;
+            }
+
+            // Per-contact auto-reply Off (DESIGN 10.6): same branch as the top-level loop, before any AI or legacy reply.
+            if (_autoReplyOff && _autoReplyOff.blocked(reply.userId)) {
+              doLog(`[SlackDM] ${dm.name}: auto-reply is off for this contact — thread reply ${reply.ts} left for a manual reply`);
+              _appendReplyLog(_autoReplyOff.logEntry({ channelId: dm.channelId, ts: reply.ts, text: reply.text, senderId: reply.userId }, { channelName: dm.name, threadTs: parentMsg.ts }));
+              inbound.lifecycle({ engine: 'dm-thread', channelId: dm.channelId, ts: reply.ts, threadTs: parentMsg.ts, senderId: reply.userId, stage: 'skipped', reason: inbound.REASON.AUTO_REPLY_OFF });
               if (!latestThreadReplyTs || parseFloat(reply.ts) > parseFloat(latestThreadReplyTs)) latestThreadReplyTs = reply.ts;
               continue;
             }

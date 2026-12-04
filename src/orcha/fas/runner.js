@@ -129,6 +129,12 @@ async function handleInbound(input, deps) {
   // Disabled: FAS does nothing at all; legacy owns the reply.
   if (mode === 'disabled') return { mode, letLegacyReply: true, decision: null, outcome: 'disabled' };
 
+  // Per-contact auto-reply Off (DESIGN 10.6), defense in depth: the engines check first. Reuses the existing
+  // 'no-reply' outcome (terminal silence, no legacy), so no caller falls into the generic queued branch.
+  if (input && input.slackId && require('./sender-profiles').autoReplyBlocked(input.slackId)) {
+    return { mode, letLegacyReply: false, outcome: 'no-reply', decision: { reasonCode: 'AUTO_REPLY_OFF' }, actionOutcomes: [] };
+  }
+
   let decision = null;
   const actionOutcomes = [];
   try {

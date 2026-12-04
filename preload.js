@@ -723,6 +723,8 @@ expose('people', {
   bulkApply:         (o) => ipcRenderer.invoke('contacts:bulk-apply', o),
   history:           (o) => ipcRenderer.invoke('people:history', o),
   overview:          ()  => ipcRenderer.invoke('people:overview'),
+  needsReply:        ()  => ipcRenderer.invoke('people:needs-reply'),
+  markHandled:       (o) => ipcRenderer.invoke('people:mark-handled', o),
 });
 // Slack profile photos as data: URLs (fetched and validated in main; src/ipc/avatars.js)
 expose('avatars', {

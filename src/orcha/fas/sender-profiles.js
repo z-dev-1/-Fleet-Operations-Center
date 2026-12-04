@@ -241,6 +241,23 @@ function resolveSender(slackId, fallbackName) {
   return _limitedDefaults(slackId, fallbackName);
 }
 
+/**
+ * autoReplyBlocked(slackId) -> true only for an EXISTING contact whose autoReply is 'off' (DESIGN 10.6).
+ * A lookup error returns false (today's behavior: the engine replies) and logs a warning.
+ */
+function autoReplyBlocked(slackId) {
+  if (!slackId) return false;
+  try {
+    const key = String(slackId).trim().toUpperCase();
+    const list = store.load('contacts', []);
+    const c = (Array.isArray(list) ? list : []).find((x) => x && x.slackId && String(x.slackId).trim().toUpperCase() === key);
+    return !!c && c.autoReply === 'off';
+  } catch (e) {
+    logger.warn('[fas-profiles] autoReply lookup failed: ' + e.message);
+    return false;
+  }
+}
+
 /** Can this sender view a given data category at all? */
 function canViewCategory(profile, category) {
   if (!profile) return false;
@@ -460,6 +477,7 @@ function migrateSenderProfilesToContacts(opts) {
 
 module.exports = {
   profileFromContact: _fromContact,
+  autoReplyBlocked,
   DATA_CATEGORIES,
   REQUEST_TYPES,
   resolveSender,
