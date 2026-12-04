@@ -17,8 +17,27 @@ const { handle } = require('./_safe');
 // no-blank-overwrite, contacts:updated event) — Part: hardened write paths.
 const contactBook = require('../services/contact-book');
 
+const partner = require('../dealers/partner-contact');
+
 const STORE_KEY      = 'contacts';
 const ASSIGN_KEY     = 'vendorAssignments';
+
+// Carrier partner-contact fields (DESIGN 19): phone is optional and stored as E.164 (7..16 digits), primaryForTickets
+// is a boolean that only a carrier can hold. Returns {contact} (phone normalized) or {error:{ok:false, code, field}}.
+function validateCarrierFields(incoming, stored) {
+  const type = incoming.identityType !== undefined ? incoming.identityType : (stored && stored.identityType);
+  const bad = (field) => ({ error: { ok: false, code: 'INVALID_INPUT', field } });
+  if (incoming.primaryForTickets !== undefined) {
+    if (typeof incoming.primaryForTickets !== 'boolean') return bad('primaryForTickets');
+    if (incoming.primaryForTickets && type !== 'carrier') return bad('primaryForTickets');
+  }
+  if (type !== 'carrier' || incoming.phone === undefined || incoming.phone === null) return { contact: incoming };
+  if (typeof incoming.phone !== 'string') return bad('phone');
+  if (incoming.phone.trim() === '') return { contact: Object.assign({}, incoming, { phone: '' }) };
+  const n = partner.normalizePhone(incoming.phone);
+  if (!n.ok) return bad('phone');
+  return { contact: Object.assign({}, incoming, { phone: n.e164 }) };
+}
 
 function registerContactsHandlers() {
   handle('contacts:get-all', async () => {
@@ -29,10 +48,19 @@ function registerContactsHandlers() {
 
   handle('contacts:add', async (_e, contact) => {
     if (!contact || typeof contact !== 'object') return { ok: false, error: 'contact object required' };
-    return contactBook.upsert(contact);
+    const v = validateCarrierFields(contact, null);
+    if (v.error) return v.error;
+    return contactBook.upsert(v.contact);
   });
 
-  handle('contacts:update', async (_e, contact) => contactBook.update(contact));
+  handle('contacts:update', async (_e, contact) => {
+    if (!contact || typeof contact !== 'object') return contactBook.update(contact);
+    const all = store.load(STORE_KEY, []);
+    const stored = (Array.isArray(all) ? all : []).find((c) => c && c.id === contact.id) || null;
+    const v = validateCarrierFields(contact, stored);
+    if (v.error) return v.error;
+    return contactBook.update(v.contact);
+  });
 
   // Resolve a name/email to Slack directory candidates (never guesses). The
   // caller selects one, then links it to an existing contact via contacts:link-slack
@@ -117,4 +145,4 @@ function registerContactsHandlers() {
   });
 }
 
-module.exports = { registerContactsHandlers };
+module.exports = { registerContactsHandlers, validateCarrierFields };

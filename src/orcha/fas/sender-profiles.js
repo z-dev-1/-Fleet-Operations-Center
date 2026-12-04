@@ -14,6 +14,7 @@
  */
 
 const store = require('../../store');
+const scopeV2 = require('./scope');
 let logger; try { logger = require('../../utils/logger').createLogger('fas-profiles'); } catch (_) { logger = { info(){}, warn(){} }; }
 
 // Data categories a profile may be allowed to see.
@@ -118,8 +119,9 @@ function _fromContact(c) {
     .concat(c.operator ? [c.operator] : []));
   // If the resolved scope is empty, apply the identity's default scope.
   // internal/unknown default to all-scope ('*'); carrier/vendor stay empty
-  // (= no data until explicitly scoped).
-  if (!operators.length && !domiciles.length) {
+  // (= no data until explicitly scoped). Scope v2 contacts never get a default: an empty dimension is nothing.
+  const scopeVersion = c.scopeVersion === 2 ? 2 : 1;
+  if (scopeVersion !== 2 && !operators.length && !domiciles.length) {
     const def = _defaultScopeFor(type);
     operators = def.slice(); domiciles = def.slice();
   }
@@ -150,6 +152,9 @@ function _fromContact(c) {
     // non-vendor contact.
     lifecyclePermission: (disabled || isVendor) ? 'not_allowed' : three(c.lifecyclePermission),
     createWrPermission: (disabled || isVendor) ? 'not_allowed' : three(c.createWrPermission),
+    scopeVersion,
+    coverMe: !!c.coverMe,
+    autoReply: c.autoReply === 'off' ? 'off' : 'on',
     commPreferences: (c.communicationPreferences && typeof c.communicationPreferences === 'object') ? c.communicationPreferences : (c.commPreferences || {}),
     source: 'contact-book',
   };
@@ -265,6 +270,8 @@ function canRequest(profile, requestType) {
  */
 function scopeUnitForSender(profile, unitRow) {
   if (!profile || !unitRow) return false;
+  // Scope v2 (DESIGN 10.2): operator AND domicile must both match; a disabled contact gets nothing.
+  if (profile.scopeVersion === 2) return profile.enabled !== false && scopeV2.unitInScope(profile, unitRow);
   const ops = (profile.operators || []).map(s => String(s).toUpperCase());
   const doms = (profile.domiciles || []).map(s => String(s).toUpperCase());
   // All-scope wildcard: an operator OR domicile of '*' matches every unit
@@ -452,6 +459,7 @@ function migrateSenderProfilesToContacts(opts) {
 }
 
 module.exports = {
+  profileFromContact: _fromContact,
   DATA_CATEGORIES,
   REQUEST_TYPES,
   resolveSender,

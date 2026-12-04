@@ -231,6 +231,7 @@ const REGISTRY = {
   slackSenderProfilesBackup: () => path.join(P.dataDir, 'slack_sender_profiles_backup.json'),
   fasMigrationBackup_v1:   () => path.join(P.dataDir, 'fas_migration_backup_v1.json'),
   contactsTombstones:      () => path.join(P.dataDir, 'contacts_tombstones.json'),
+  contactAuditLog:         () => path.join(P.dataDir, 'contact_audit_log.json'),         // permission-relevant contact changes, ring 1000, newest first (device-local)
   emailLastSnapshot:       () => path.join(P.dataDir, 'email_last_snapshot.json'),
   proactiveAlertHistory:  () => path.join(P.dataDir, 'proactive_alert_history.json'),
   proactiveLastScores:   () => path.join(P.dataDir, 'proactive_last_scores.json'),

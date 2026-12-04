@@ -514,18 +514,25 @@ function _hveText(spec) {
   return body.length > DM_TEXT_MAX ? body.slice(0, DM_TEXT_MAX - 1) + '\u2026' : body;
 }
 
-/** mcsBuddiesOf(contacts) -> the Contact Book MCS Buddies: identityType 'mcs', enabled !== false, with a Slack id. */
-function mcsBuddiesOf(list) {
-  return (Array.isArray(list) ? list : []).filter((c) => _isObj(c) && c.identityType === 'mcs' && c.enabled !== false
+/**
+ * mcsBuddiesOf(contacts, unitCtx?) -> the Contact Book MCS Buddies: identityType 'mcs', enabled !== false, with a Slack id.
+ * With unitCtx = {operator, domicileSite} only the buddies whose effective scope covers that unit are kept
+ * (DESIGN 10.3): scopeUnitForSender over the contact's resolved profile, so legacy buddies (All/All) still match.
+ */
+function mcsBuddiesOf(list, unitCtx) {
+  const all = (Array.isArray(list) ? list : []).filter((c) => _isObj(c) && c.identityType === 'mcs' && c.enabled !== false
     && typeof c.slackId === 'string' && c.slackId.trim() !== '');
+  if (!_isObj(unitCtx)) return all;
+  const sp = require('../orcha/fas/sender-profiles');
+  return all.filter((c) => sp.scopeUnitForSender(sp.profileFromContact(c), unitCtx));
 }
 
 /**
  * sendMcsBuddy(ap, followupId, deps) -> { ok:true, status:'sent_dm', channel:'slack_mcs' } | { ok:false, code }.
  * Production only, on the user's "Send to MCS Buddy" click (src/ipc/followup-mcs.js). Skipped when not the
  * production leader (NOT_LEADER) or in shadow (SHADOW). The recipient is a hard rule: exactly one Contact Book
- * contact with identityType 'mcs', enabled and a Slack id. Zero -> NO_MCS_BUDDY and more than one ->
- * MULTIPLE_MCS_BUDDIES, both before any Slack call and with no fallback of any kind (no sender-profile inference,
+ * contact with identityType 'mcs', enabled, with a Slack id and a scope that covers the unit. None at all -> NO_MCS_BUDDY,
+ * some but none covering the unit -> NO_MCS_BUDDY_FOR_SCOPE and more than one covering -> MULTIPLE_MCS_BUDDIES, all before any Slack call and with no fallback of any kind (no sender-profile inference,
  * no Slack search, no Just Me channel). Delivery is recorded with markFollowUpDelivered(id, { channel:'slack_mcs' }).
  */
 // At most one MCS Buddy DM per follow-up id in this process: _mcsInFlight refuses a second call while one runs
@@ -567,8 +574,16 @@ async function _sendMcsOnce(ap, followupId, deps) {
     const store = _dep(d, 'store', () => require('../store'));
     let contacts = [];
     try { contacts = store.load(MCS_CONTACTS_KEY, []) || []; } catch (_) { contacts = []; }
-    const buddies = mcsBuddiesOf(contacts);
-    if (buddies.length === 0) { log.info('[followup-assist] no MCS Buddy assigned in Contact Book — not sent'); return { ok: false, code: 'NO_MCS_BUDDY' }; }
+    if (mcsBuddiesOf(contacts).length === 0) { log.info('[followup-assist] no MCS Buddy assigned in Contact Book — not sent'); return { ok: false, code: 'NO_MCS_BUDDY' }; }
+    // Scope: the live fleet row wins over the staging-time facts (DESIGN 10.3). A missing row falls back to facts.domicile
+    // with an empty operator, which only an operator-All buddy matches.
+    const uf = _isObj(it.item.facts) ? it.item.facts : {};
+    let row = null;
+    try { const u = typeof ap.unitRow === 'function' ? ap.unitRow(_s(it.item.unit_id || uf.unit)) : null; row = u && u.ok && _isObj(u.row) ? u.row : null; } catch (_) { row = null; }
+    const unitCtx = { operator: row ? _s(row.operator) : '', domicileSite: row ? _s(row.domicileSite) : _s(uf.domicile) };
+    if (row && _s(uf.domicile) && _s(uf.domicile).toUpperCase() !== unitCtx.domicileSite.toUpperCase()) log.info('[followup-assist] domicile changed since staging');
+    const buddies = mcsBuddiesOf(contacts, unitCtx);
+    if (buddies.length === 0) { log.info('[followup-assist] no MCS Buddy covers this unit scope — not sent'); return { ok: false, code: 'NO_MCS_BUDDY_FOR_SCOPE' }; }
     if (buddies.length > 1) { log.info('[followup-assist] multiple MCS Buddies assigned — not sent'); return { ok: false, code: 'MULTIPLE_MCS_BUDDIES' }; }
     const slack = _dep(d, 'slack', () => require('./slack_send'));
     let auth;

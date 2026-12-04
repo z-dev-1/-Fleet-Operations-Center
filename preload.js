@@ -717,6 +717,12 @@ expose('people', {
   backfill:          (o) => ipcRenderer.invoke('people:backfill', o),
   backfillStatus:    ()  => ipcRenderer.invoke('people:backfill-status'),
   onBackfillProgress:(cb) => on('people:backfill-progress', cb),
+  rolePreview:       (o) => ipcRenderer.invoke('contacts:role-preview', o),
+  roleApply:         (o) => ipcRenderer.invoke('contacts:role-apply', o),
+  bulkPreview:       (o) => ipcRenderer.invoke('contacts:bulk-preview', o),
+  bulkApply:         (o) => ipcRenderer.invoke('contacts:bulk-apply', o),
+  history:           (o) => ipcRenderer.invoke('people:history', o),
+  overview:          ()  => ipcRenderer.invoke('people:overview'),
 });
 // Slack profile photos as data: URLs (fetched and validated in main; src/ipc/avatars.js)
 expose('avatars', {

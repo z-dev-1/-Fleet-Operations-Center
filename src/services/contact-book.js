@@ -145,6 +145,7 @@ function _mergeNoBlank(base, patch) {
 }
 
 const locks = require('./contact-locks');
+const contactAudit = require('./contact-audit');
 
 // Lazy so contact-book and contact-migrations (which reads contacts) never load each other at require time.
 function _vendorCardsRetired() {
@@ -167,10 +168,35 @@ function _setOrDelete(obj, k, v) { if (v === undefined) delete obj[k]; else obj[
  *  2 automation gate: no automatic write sets coverMe/autoReply/scopeVersion/primaryForTickets/phone,
  *    trusted_autonomous, or changes an established identity
  *  3 vendor lock on the merged contact (never lifecycle / create WR / coverMe)
+ *  4 covering needs All/All scope (or an internal / MCS Buddy); a save that narrows it clears coverMe
  *  5 enums (autoReply)
  * Operator writes stamp locks on the lockable fields they changed.
- * Steps 4 (covering scope), 6 (MCS overlap) and 7 (retired vendor cards) are separate slices.
+ * Step 6 (MCS overlap) runs in upsert (it can refuse the write); step 7 (retired vendor cards) is in upsert and bulkSave.
  */
+// Lazy so contact-book and sender-profiles (which reads contacts) never load each other at require time.
+function _profiles() { return require('../orcha/fas/sender-profiles'); }
+
+// Covering is kept only for an internal / MCS Buddy, or when the effective scope is All/All (legacy contacts: all-scope in either dimension).
+function _coverAllowed(c) {
+  if (c.identityType === 'vendor') return false;
+  let p; try { p = _profiles().profileFromContact(c); } catch (_) { return false; }
+  if (p.type === 'internal' || p.type === 'mcs') return true;
+  const all = (l) => (l || []).includes(ALL_SCOPE);
+  return p.scopeVersion === 2 ? all(p.operators) && all(p.domiciles) : all(p.operators) || all(p.domiciles);
+}
+
+const _hasSlack = (c) => !!c && typeof c.slackId === 'string' && c.slackId.trim() !== '';
+
+/** mcsConflicts(candidate, all) -> [{id, name}] other enabled MCS Buddies whose effective scope overlaps the candidate's (DESIGN 10.3). */
+function mcsConflicts(candidate, all) {
+  if (!candidate || candidate.identityType !== 'mcs' || candidate.enabled === false || !_hasSlack(candidate)) return [];
+  let sp; let sc;
+  try { sp = _profiles(); sc = require('../orcha/fas/scope'); } catch (_) { return []; }
+  const mine = sp.profileFromContact(candidate);
+  return (Array.isArray(all) ? all : []).filter((c) => c && c.id !== candidate.id && c.identityType === 'mcs' && c.enabled !== false
+    && _hasSlack(c) && sc.scopesOverlap(mine, sp.profileFromContact(c))).map((c) => ({ id: c.id, name: c.name || c.slackId }));
+}
+
 function _enforceInvariants(merged, base, o) {
   const b = base || {};
   const patch = o.patch || {};
@@ -234,9 +260,12 @@ function _enforceInvariants(merged, base, o) {
     merged.createWrPermission = 'not_allowed';
     if (merged.coverMe) merged.coverMe = false;
   }
+  // 4. Covering scope rule (operator saves only; automation never sets coverMe).
+  let coverMeCleared = false;
+  if (operator && merged.coverMe && !_coverAllowed(merged)) { merged.coverMe = false; coverMeCleared = true; }
   // 5. Enums.
   if (merged.autoReply !== undefined && merged.autoReply !== 'on' && merged.autoReply !== 'off') delete merged.autoReply;
-  return { suggested };
+  return { suggested, coverMeCleared };
 }
 
 function _emitUpdated(payload) {
@@ -247,9 +276,9 @@ function _emitUpdated(payload) {
   } catch (_) { /* not in an Electron window context (e.g. tests) — fine */ }
 }
 
-function _persist(all, eventPayload) {
+function _persist(all, eventPayload, noEmit) {
   store.save(STORE_KEY, all);
-  _emitUpdated(eventPayload);
+  if (!noEmit) _emitUpdated(eventPayload);
 }
 
 /**
@@ -296,10 +325,17 @@ function upsert(incoming, opts) {
     // An operator can clear a wrong phone; an automated blank never does (DESIGN 14).
     if (opts.operator !== false) for (const k of ['phone', 'slackPhone']) if (clean[k] === '') merged[k] = '';
     const inv = _enforceInvariants(merged, all[idx], { operator: opts.operator !== false, via: opts.via, patch: clean, create: false, evidence: opts.evidence });
+    // Two enabled MCS Buddies may coexist only with disjoint scopes (DESIGN 10.3); checked when the write touches identity, scope or enabled.
+    if (opts.operator !== false && ['identityType', 'enabled', 'operators', 'domiciles', 'scopeVersion', 'slackId'].some((k) => _has(clean, k))) {
+      const conflicts = mcsConflicts(merged, all);
+      if (conflicts.length) return { ok: false, error: 'MCS_SCOPE_OVERLAP', conflicts };
+    }
+    const before = all[idx];
     merged.updatedAt = _now();
     all[idx] = merged;
-    _persist(all, merged);
-    return { ok: true, id: merged.id, linked: !!clean.slackId, contact: merged, suggested: inv.suggested };
+    _persist(all, merged, opts.noEmit);
+    contactAudit.appendAudit(store, contactAudit.diffForAudit(before, merged, { actor: opts.operator !== false ? 'operator' : 'auto', via: opts.via || 'edit' }));
+    return { ok: true, id: merged.id, linked: !!clean.slackId, contact: merged, suggested: inv.suggested, coverMeCleared: inv.coverMeCleared };
   }
 
   // Create.
@@ -308,9 +344,14 @@ function upsert(incoming, opts) {
   created.createdAt = created.createdAt || _now();
   created.updatedAt = _now();
   const invNew = _enforceInvariants(created, {}, { operator: opts.operator !== false, via: opts.via, patch: clean, create: true, evidence: opts.evidence });
+  if (opts.operator !== false) {
+    const conflicts = mcsConflicts(created, all);
+    if (conflicts.length) return { ok: false, error: 'MCS_SCOPE_OVERLAP', conflicts };
+  }
   all.push(created);
-  _persist(all, created);
-  return { ok: true, id: created.id, linked: false, contact: created, suggested: invNew.suggested };
+  _persist(all, created, opts.noEmit);
+  contactAudit.appendAudit(store, contactAudit.diffForAudit({}, created, { actor: opts.operator !== false ? 'operator' : 'auto', via: opts.via || 'edit' }));
+  return { ok: true, id: created.id, linked: false, contact: created, suggested: invNew.suggested, coverMeCleared: invNew.coverMeCleared };
 }
 
 /** update(contact, opts) — edit by id; requires an existing contact. */
@@ -348,6 +389,7 @@ function bulkSave(list) {
   const seen = new Set();
   const out = [];
   const stored = new Map(_load().map(c => [c.id, c]));
+  const auditEntries = [];
   for (const c of arr) {
     if (!c || typeof c !== 'object') continue;
     if (c.slackId) { const k = _slackKey(c.slackId); if (seen.has(k)) continue; seen.add(k); }
@@ -357,9 +399,11 @@ function bulkSave(list) {
     // Same invariants as upsert, against the stored entry with the same id (system fields come from it).
     const prior = stored.get(clean.id);
     _enforceInvariants(clean, prior || {}, { operator: true, via: 'bulk', patch: clean, create: !prior });
+    for (const e of contactAudit.diffForAudit(prior || {}, clean, { actor: 'operator', via: 'bulk' })) auditEntries.push(e);
     out.push(clean);
   }
   _persist(out, { bulk: true, count: out.length });
+  contactAudit.appendAudit(store, auditEntries);
   return { ok: true, count: out.length };
 }
 
@@ -439,7 +483,7 @@ function findBySlackId(slackId) {
 
 module.exports = {
   upsert, update, linkSlack, bulkSave, discoverFromDM, remove, findBySlackId,
-  sanitize, _mergeNoBlank, _enforceInvariants, _slackKey,
+  sanitize, _mergeNoBlank, _enforceInvariants, _slackKey, mcsConflicts, coverAllowed: _coverAllowed, notifyUpdated: _emitUpdated,
   VALID_IDENTITY, DATA_CATS, REQ_TYPES, LIFECYCLE_PERMS, CREATE_WR_PERMS,
   ALL_SCOPE, ALL_DATA_CATS, ALL_REQ_TYPES,
   STORE_KEY,
