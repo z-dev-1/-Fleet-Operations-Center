@@ -25,6 +25,7 @@ const CONTACTS = [
   C({ id: 'm1', slackId: 'UMCS', name: 'Buddy', identityType: 'mcs', operators: ['*'], domiciles: ['*'], autoReply: 'off' }),
   C({ id: 'v1', slackId: 'UVEN', name: 'Ta Petro', identityType: 'vendor', operators: ['TUZR'], domiciles: [] }),
   C({ id: 'h1', slackId: 'UHID', name: 'Hidden One', identityType: 'internal', hidden: true }),
+  { id: 'r1', type: 'person', name: 'Roster Rita', email: 'rita@amazon.com', identityType: 'internal', operators: ['TUZR'], domiciles: ['ABE40'], source: 'fas-roster' },
   { id: 'd1', type: 'domicile', name: 'ABE40' },
 ];
 
@@ -68,7 +69,20 @@ const change = async (root, t) => { root.dispatch('change', { target: t }); awai
 describe('People tab logic (pure)', () => {
   it('role chips carry counts; New = unclassified; hidden and archived live under More', () => {
     const n = P.groupCounts(CONTACTS);
-    expect(n).toEqual({ new: 2, mcs: 1, internal: 1, carrier: 1, vendor: 1, more: 1 });
+    expect(n).toEqual({ new: 2, mcs: 1, internal: 2, carrier: 1, vendor: 1, more: 1 });
+  });
+  it('People = slack + roster person; a roster person shows initials, scope chips and a disabled auto-reply toggle', () => {
+    expect(P.isPerson(CONTACTS.find((c) => c.id === 'r1'))).toBe(true);
+    expect(P.isPerson(CONTACTS.find((c) => c.id === 'd1'))).toBe(false);
+    expect(P.filterPeople(CONTACTS, { chip: 'internal' }).map((c) => c.id)).toContain('r1');
+    const html = P.rowHtml(CONTACTS.find((c) => c.id === 'r1'), { avatars: {} });
+    expect(html).toContain('Roster Rita');
+    expect(html).toContain('>RR<');
+    expect(html).toContain('TUZR');
+    expect(html).toContain('ABE40');
+    expect(html).toMatch(/data-action="autoreply"[^>]*disabled/);
+    expect(P.detailHtml(CONTACTS.find((c) => c.id === 'r1'), {}, {})).toMatch(/data-action="draft-autoreply"[^>]*disabled/);
+    expect(P.rowHtml(CONTACTS.find((c) => c.id === 'm1'), {})).not.toMatch(/data-action="autoreply"[^>]*disabled/);
   });
   it('filters by chip and by search over name, email, company, title and Slack id', () => {
     expect(P.filterPeople(CONTACTS, { chip: 'carrier' }).map((c) => c.id)).toEqual(['c1']);

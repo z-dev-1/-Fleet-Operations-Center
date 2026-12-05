@@ -24,7 +24,8 @@ const PERM_HELP = {
 };
 const DATA_URL_RE = /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/;
 
-export const isPerson = (c) => !!c && c.type === 'slack';
+// People membership: Slack contacts plus roster-imported people (type 'person', no Slack id).
+export const isPerson = (c) => !!c && (c.type === 'slack' || c.type === 'person');
 export const isHidden = (c) => !!(c && (c.hidden || c.archived));
 export function roleOf(c) { return c && ROLE_LABEL[c.identityType] && c.identityType !== 'unknown' ? c.identityType : 'unknown'; }
 
@@ -112,7 +113,7 @@ export function rowHtml(c, o) {
     '<span class="cbp-meta"> Lifecycle: ' + esc(life) + ' \u00b7 WR: ' + esc(wr) + '</span>' +
     (c.identityType === 'carrier' && c.primaryForTickets ? ' <span class="cbp-primary">\u2b50 Primary</span>' : '') +
     '<div class="cbp-meta">' + esc(c.email || '') + (c.timezone ? ' \u00b7 ' + esc(c.timezone) : '') + '</div>' +
-    '<div class="cbp-line">Auto-reply <button class="cbp-switch' + (off ? '' : ' on') + '" data-action="autoreply" data-value="' + (off ? 'on' : 'off') + '" role="switch" aria-checked="' + (!off) + '">' + (off ? 'Off' : 'On') + '</button>' +
+    '<div class="cbp-line">Auto-reply <button class="cbp-switch' + (off ? '' : ' on') + '" data-action="autoreply" data-value="' + (off ? 'on' : 'off') + '" role="switch" aria-checked="' + (!off) + '"' + (c.slackId ? '' : ' disabled title="No Slack id: nothing to auto-reply to"') + '>' + (off ? 'Off' : 'On') + '</button>' +
     (needs ? ' <span class="cbp-needs">Needs reply (' + esc(needs) + ')</span> <button class="cbp-btn" data-action="mark-handled">Mark handled</button>' : '') +
     ' <button class="cbp-btn" data-action="slack-msg">Message</button>' + (c.email ? ' <button class="cbp-btn" data-action="email-contact">Email</button>' : '') +
     ' <button class="cbp-btn" data-action="open">Edit</button></div></div>';
@@ -196,7 +197,7 @@ export function detailHtml(c, d, o) {
       (opt.advanced ? '<div class="cbp-meta">Trusted lets the assistant act without approval. <label><input type="checkbox" data-action="ack-trusted"' + (opt.trustedAck ? ' checked' : '') + ' /> I understand</label></div>' : '') +
     '</div>' +
     phoneRow +
-    '<div class="cbp-box"><b>Auto-reply</b> <button class="cbp-switch' + (draft.autoReply === 'off' ? '' : ' on') + '" data-action="draft-autoreply" data-value="' + (draft.autoReply === 'off' ? 'on' : 'off') + '">' + (draft.autoReply === 'off' ? 'Off' : 'On') + '</button>' + _lockHtml(c, 'autoReply') +
+    '<div class="cbp-box"><b>Auto-reply</b> <button class="cbp-switch' + (draft.autoReply === 'off' ? '' : ' on') + '" data-action="draft-autoreply" data-value="' + (draft.autoReply === 'off' ? 'on' : 'off') + '"' + (c.slackId ? '' : ' disabled') + '>' + (draft.autoReply === 'off' ? 'Off' : 'On') + '</button>' + _lockHtml(c, 'autoReply') +
       '<div class="cbp-meta">Off: the app reads messages but never replies; you reply by hand.</div></div>' +
     (sugg.length ? '<div class="cbp-box"><b>Suggested changes</b>' + sugg.map((f) => '<div class="cbp-sugg" data-field="' + esc(f) + '">Slack says ' + esc(f) + ': ' + esc(c.suggestedChanges[f] && c.suggestedChanges[f].value) + ' <button class="cbp-btn" data-action="accept-suggestion" data-field="' + esc(f) + '">Accept</button> <button class="cbp-btn" data-action="dismiss-suggestion" data-field="' + esc(f) + '">Dismiss</button></div>').join('') + '</div>' : '') +
     '<label class="cbp-radio"><input type="checkbox" data-action="draft-bool" data-field="enabled"' + (draft.enabled !== false ? ' checked' : '') + ' /> Enabled</label>' +

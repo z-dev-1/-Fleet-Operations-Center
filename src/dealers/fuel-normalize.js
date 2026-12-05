@@ -4,7 +4,11 @@
  * (moved out of rca/autofill.js `_fuelFromAsset`, which now requires this file).
  */
 
-/** normalizeFuel(raw) -> 'CNG' | 'EV' | 'Diesel' | null (null = empty or unrecognized). */
+/**
+ * normalizeFuel(raw) -> 'CNG' | 'EV' | 'Diesel' | null (null = empty or unrecognized).
+ * Known quirk kept for parity with the old mapper: GASOLINE ("GAS") maps to 'Diesel'. That is harmless for the dealer
+ * CNG rule (only confirmed Diesel relaxes it; a gasoline unit is not CNG) but the label is not literally accurate.
+ */
 function normalizeFuel(raw) {
   const f = String(raw == null ? '' : raw).toUpperCase();
   if (!f.trim()) return null;

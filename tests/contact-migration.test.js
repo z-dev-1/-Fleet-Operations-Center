@@ -31,6 +31,7 @@ const SEED = () => ([
   { id: 'v4', type: 'vendor', slackId: 'UV4', name: 'Vendor Person', identityType: 'vendor' },
   { id: 'd1', type: 'domicile', name: 'ABE40', street: '1 Yard Rd', gateCode: '1234' },
   { id: 'd2', type: 'domicile', name: 'PHL40', street: '2 Yard Rd', keyLocation: 'lockbox' },
+  { id: 'r1', type: 'person', name: 'Roster Person', email: 'rp@amazon.com', identityType: 'internal', domiciles: ['ABE40'], operators: ['TUZR'], source: 'fas-roster' },
 ]);
 
 beforeEach(() => {
@@ -59,7 +60,9 @@ describe('verified backup and vendor wipe (AC-9)', () => {
     expect(vend.vendors.map((v) => v.id).sort()).toEqual(['v1', 'v2', 'v3']);
 
     const after = load();
-    expect(after.map((c) => c.id)).toEqual(['s1', 's2', 's3', 's4', 'v4', 'd1', 'd2']);
+    expect(after.map((c) => c.id)).toEqual(['s1', 's2', 's3', 's4', 'v4', 'd1', 'd2', 'r1']);
+    // Roster-imported people (type 'person') are kept untouched.
+    expect(JSON.stringify(after.find((c) => c.id === 'r1'))).toBe(JSON.stringify(original.find((c) => c.id === 'r1')));
     // Domicile entries are byte-identical to the backup.
     for (const id of ['d1', 'd2']) expect(JSON.stringify(after.find((c) => c.id === id))).toBe(JSON.stringify(original.find((c) => c.id === id)));
     // Slack entries differ only by locks.
@@ -72,7 +75,7 @@ describe('verified backup and vendor wipe (AC-9)', () => {
     expect(st.vendorWipe.done).toBe(true);
     expect(st.vendorWipe.removed).toBe(3);
     expect(st.vendorWipe.keptSlackIdVendors).toBe(1);
-    expect(st.vendorWipe.kept).toEqual({ slack: 5, domicile: 2, other: 0 });
+    expect(st.vendorWipe.kept).toEqual({ slack: 5, domicile: 2, other: 1 });
     expect(st.legacyProfiles.done).toBe(true);
     expect(st.manualLocks.done).toBe(true);
   });

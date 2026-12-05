@@ -201,6 +201,8 @@ function registerDealersHandlers(ctx, deps) {
     if (hasF === hasU) return bad('input');
     if (hasF && !_id(input.followupId)) return bad('followupId');
     if (hasU && (typeof input.unitId !== 'string' || !/^[A-Za-z0-9_-]{1,32}$/.test(input.unitId))) return bad('unitId');
+    // Known limit: the unitId (transient) path returns no followupId, so the UI shows no Recompute button for a stale pick
+    // there; Recompute is offered on the followupId path (a ticket already on the board).
     return assist().previewMcsTicket(apFacade(), hasF ? { followupId: input.followupId } : { unitId: input.unitId }, d.assistDeps);
   });
 
