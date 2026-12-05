@@ -58,7 +58,9 @@
 .cbp-layout { display: grid; grid-template-columns: minmax(360px, 1fr) minmax(320px, 40%); }
 .cbp-avatar { display: inline-block; width: 28px; height: 28px; border-radius: 50%; background: #30363d; color: #fff; text-align: center; line-height: 28px; font-size: 11px; vertical-align: middle; overflow: hidden; }
 .cbp-avatar img { width: 28px; height: 28px; }
-.cbp-detail { padding: 10px; border-left: 1px solid var(--bdr); overflow-y: auto; }
+.cbp-layout { align-items: start; }
+/* The detail panel is its own scroll area: wheel/trackpad scrolling inside it never moves the list or the page. */
+.cbp-detail { padding: 10px; border-left: 1px solid var(--bdr); overflow-y: auto; position: sticky; top: 0; max-height: calc(100vh - 140px); overscroll-behavior: contain; }
 .cbp-box { border: 1px solid var(--bdr); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
 .cbp-lock { cursor: pointer; }
 .cbp-table { width: 100%; border-collapse: collapse; } .cbp-table td, .cbp-table th { border: 1px solid var(--bdr); padding: 3px 6px; font-size: 11px; }

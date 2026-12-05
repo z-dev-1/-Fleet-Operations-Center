@@ -8,7 +8,7 @@ import * as P from './contact-book-people-logic.js';
 
 // Controls that fire a `change` event: the click listener ignores them so one gesture is handled once.
 const CHANGE_ACTIONS = new Set(['select', 'draft', 'draft-text', 'draft-bool', 'draft-comm', 'scope-add', 'scope-all', 'search', 'ack-trusted']);
-const DRAFT_KEYS = ['lifecyclePermission', 'createWrPermission', 'coverMe', 'phone', 'primaryForTickets', 'communicationPreferences', 'enabled', 'autoReply', 'operators', 'domiciles'];
+const DRAFT_KEYS = ['name', 'lifecyclePermission', 'createWrPermission', 'coverMe', 'phone', 'primaryForTickets', 'communicationPreferences', 'enabled', 'autoReply', 'operators', 'domiciles'];
 
 export function createPeopleView(root, deps) {
   const d = deps || {};
@@ -144,6 +144,11 @@ export function createPeopleView(root, deps) {
         if (!c) break;
         const patch = {};
         for (const k of DRAFT_KEYS) if (Object.prototype.hasOwnProperty.call(s.draft, k)) patch[k] = s.draft[k];
+        // A contact always keeps a name: a cleared name box is ignored, a typed one is trimmed.
+        if (Object.prototype.hasOwnProperty.call(patch, 'name')) {
+          const nm = String(patch.name || '').trim();
+          if (!nm || nm === c.name) delete patch.name; else patch.name = nm.slice(0, 120);
+        }
         if (!Object.keys(patch).length) { s.detailId = ''; render(); break; }
         if (await write(id, patch, 'Save')) { s.detailId = ''; s.draft = {}; render(); }
         break;

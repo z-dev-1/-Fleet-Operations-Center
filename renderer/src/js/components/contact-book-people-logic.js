@@ -169,7 +169,10 @@ export function detailHtml(c, d, o) {
   const help = (v) => '<div class="cbp-meta">' + esc(PERM_HELP[v] || '') + '</div>';
   const comm = draft.communicationPreferences && typeof draft.communicationPreferences === 'object' ? draft.communicationPreferences : {};
   const phoneRow = carrier
-    ? '<div class="cbp-box"><b>Partner contact</b>' + _lockHtml(c, 'phone') +
+    ? '<div class="cbp-box"><b>Partner contact</b>' +
+      '<div class="cbp-meta">Name' + _lockHtml(c, 'name') + '</div>' +
+      '<div><input class="cbp-input" data-action="draft-text" data-field="name" placeholder="Full name (e.g. Juan Velez)" value="' + esc(draft.name || '') + '" /></div>' +
+      '<div class="cbp-meta">Phone' + _lockHtml(c, 'phone') + '</div>' +
       '<div><input class="cbp-input" data-action="draft-text" data-field="phone" placeholder="Phone" value="' + esc(draft.phone || '') + '" /></div>' +
       (c.slackPhone && c.slackPhone !== draft.phone ? '<div class="cbp-meta">Slack has ' + esc(c.slackPhone) + ' <button class="cbp-btn" data-action="use-slack-phone">Use</button></div>' : '') +
       '<label class="cbp-radio"><input type="checkbox" data-action="draft-bool" data-field="primaryForTickets"' + (draft.primaryForTickets ? ' checked' : '') + ' /> \u2b50 Primary contact for tickets</label>' +

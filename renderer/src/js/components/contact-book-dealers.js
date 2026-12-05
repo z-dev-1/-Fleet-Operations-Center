@@ -202,9 +202,23 @@ export function createDealersView(root, deps) {
 }
 
 /** Lazy Leaflet loader (vendored under renderer/src/vendor/leaflet, bundled by vite; no CDN). */
-export async function loadLeafletLazy() {
+// The stylesheet is attached with a <link> tag: a dynamic import() of a .css
+// file only works when vite transforms it, and the app can serve the renderer
+// untransformed (strict MIME check rejects text/css as a module script).
+function _ensureLeafletCss() {
   try {
-    await import('../../vendor/leaflet/leaflet.css');
+    if (typeof document === 'undefined' || document.getElementById('leaflet-css')) return;
+    const link = document.createElement('link');
+    link.id = 'leaflet-css';
+    link.rel = 'stylesheet';
+    link.href = new URL('../../vendor/leaflet/leaflet.css', import.meta.url).href;
+    document.head.appendChild(link);
+  } catch (_e) { /* the map still works without its stylesheet, just unstyled */ }
+}
+
+export async function loadLeafletLazy() {
+  _ensureLeafletCss();
+  try {
     return await import('../../vendor/leaflet/leaflet-src.esm.js');
   } catch (_e) {
     return null;
