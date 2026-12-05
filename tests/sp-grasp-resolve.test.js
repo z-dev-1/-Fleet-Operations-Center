@@ -52,6 +52,16 @@ describe('resolveWorkbook', () => {
     }
     expect(world.calls.length).toBe(0);
   });
+  it('site search uses hyphens as spaces first (Graph finds nothing for a hyphenated term), raw term second', async () => {
+    const terms = [];
+    world.on.list_sharepoint_sites = (a) => { terms.push(a.searchTerm); return a.searchTerm.includes('-') ? { sites: [] } : undefined; };
+    await sp.resolveWorkbook(wb());
+    expect(terms[0]).toBe('AFP FAS');
+    terms.length = 0; store.data.spGraspIds = {};
+    world.on.list_sharepoint_sites = (a) => { terms.push(a.searchTerm); return a.searchTerm.includes('-') ? undefined : { sites: [] }; };
+    await sp.resolveWorkbook(wb());
+    expect(terms).toEqual(['AFP FAS', 'AFP-FAS']);
+  });
   it('sub-sites are unsupported (SP_FILE_NOT_FOUND)', async () => {
     world.on.list_sharepoint_sites = () => ({ value: [{ id: 'S9', webUrl: 'https://amazon.sharepoint.com/sites/AFP-FAS/sub' }] });
     await expect(sp.resolveWorkbook(wb())).rejects.toMatchObject({ code: 'SP_FILE_NOT_FOUND' });

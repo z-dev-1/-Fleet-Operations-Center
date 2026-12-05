@@ -191,11 +191,19 @@ function createGraspSp(deps) {
     const parts = m[2].split('/').map(_dec);
     const libSeg = parts[0]; const folders = parts.slice(1); const fileName = _dec(m[3]);
 
-    const site = _one(await listAll('list_sharepoint_sites', { searchTerm: siteSeg }, (raw) => {
-      const s = normalizeSite(raw);
-      if (!s.id) return null;
-      return _ci(_urlPath(s.webUrl).replace(/\/+$/, ''), '/sites/' + siteSeg) ? s : null;   // sub-sites are unsupported
-    }), SP_CODES.FILE_NOT_FOUND);
+    // Graph site search finds nothing for a hyphenated term (observed live), so search with
+    // hyphens/underscores as spaces first, then the raw segment. The URL match stays exact.
+    const terms = [siteSeg.replace(/[-_]+/g, ' ').trim(), siteSeg].filter((t, i, a) => t && a.indexOf(t) === i);
+    let siteRes = null;
+    for (const term of terms) {
+      siteRes = await listAll('list_sharepoint_sites', { searchTerm: term }, (raw) => {
+        const s = normalizeSite(raw);
+        if (!s.id) return null;
+        return _ci(_urlPath(s.webUrl).replace(/\/+$/, ''), '/sites/' + siteSeg) ? s : null;   // sub-sites are unsupported
+      });
+      if (siteRes.matches.length) break;
+    }
+    const site = _one(siteRes, SP_CODES.FILE_NOT_FOUND);
 
     const libs = [];
     const byUrl = await listAll('list_sharepoint_site_libraries', { siteId: site.id }, (raw) => {

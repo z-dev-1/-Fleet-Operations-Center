@@ -1,0 +1,23 @@
+{
+  "_note": "Observed live 2026-12-05 against the configured workbooks with read tools only. Key names only, no values.",
+  "replies": {
+    "get_profile": { "type": "string" },
+    "list_sharepoint_sites": { "keys": ["sites"], "sites[0]": ["id", "name", "displayName", "webUrl", "description", "createdDateTime", "siteCollection"] },
+    "list_sharepoint_site_libraries": { "keys": ["libraries"], "libraries[0]": ["id", "name", "driveType", "webUrl", "owner"] },
+    "list_library_files": { "keys": ["items"], "items[0]": ["id", "name", "mimeType", "size", "createdDateTime", "lastModifiedDateTime", "isFolder", "webUrl", "parentFolderId"] },
+    "get_drive_item": { "keys": ["id", "name", "mimeType", "size", "createdDateTime", "lastModifiedDateTime", "isFolder", "webUrl", "parentFolderId", "parentPath"] },
+    "download_sharepoint_file": { "keys": ["bytesWritten", "contentType", "fileId", "fileName", "savedTo", "size"] }
+  },
+  "versionField": "lastModified+size (no eTag or cTag in get_drive_item)",
+  "siteSearch": "searchTerm with hyphens returns 0 sites; the same term with hyphens as spaces returns the site",
+  "download": "savePath '<uuid>.xlsx' lands in --download-dir as expected",
+  "toolArgs": {
+    "download_sharepoint_file": ["driveId", "fileId", "maxSizeBytes", "savePath", "siteId"],
+    "get_drive_item": ["driveId", "itemId"],
+    "list_library_files": ["filter", "folderId", "libraryId", "maxResults", "orderBy", "pageToken", "search", "siteId"],
+    "list_sharepoint_site_libraries": ["maxResults", "pageToken", "siteId"],
+    "list_sharepoint_sites": ["maxResults", "pageToken", "searchTerm"],
+    "upload_file_content": ["conflictBehavior", "content", "contentEncoding", "contentType", "driveId", "filePath", "itemId", "localPath", "siteId"]
+  },
+  "noDriveDeleteTool": true
+}
