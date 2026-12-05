@@ -27,12 +27,10 @@ async function _loadConfig() {
     const mode = document.getElementById('fas-mode');
     const steps = document.getElementById('fas-max-steps');
     const rt = document.getElementById('fas-max-runtime');
-    const retire = document.getElementById('fas-retire-legacy');
     if (en) en.checked = !!c.enabled;
     if (mode) mode.value = c.mode || 'approval';
     if (steps) steps.value = c.maxSteps || 6;
     if (rt) rt.value = Math.round((c.maxRuntimeMs || 45000) / 1000);
-    if (retire) retire.checked = c.retireLegacyReasoning !== false;
   } catch (e) { /* config not available yet */ }
 }
 
@@ -42,9 +40,12 @@ async function _saveConfig() {
     const mode = document.getElementById('fas-mode').value;
     const maxSteps = parseInt(document.getElementById('fas-max-steps').value, 10) || 6;
     const maxRuntimeMs = (parseInt(document.getElementById('fas-max-runtime').value, 10) || 45) * 1000;
+    // retireLegacyReasoning now lives in the Contact Book gear panel. It is sent only when its control is
+    // present here, so a save from Settings never resets a stored value.
+    const patch = { enabled, mode, maxSteps, maxRuntimeMs };
     const _retireEl = document.getElementById('fas-retire-legacy');
-    const retireLegacyReasoning = _retireEl ? !!_retireEl.checked : true;
-    await slackBridge.fasSaveConfig({ enabled, mode, maxSteps, maxRuntimeMs, retireLegacyReasoning });
+    if (_retireEl) patch.retireLegacyReasoning = !!_retireEl.checked;
+    await slackBridge.fasSaveConfig(patch);
     _status('FAS config saved (' + mode + (enabled ? ', enabled' : ', disabled') + ')', 'ok');
     toast.show('success', 'FAS config saved', 2000);
     try { _refreshEngineStatus(); } catch (_) {}
@@ -371,40 +372,6 @@ async function _refreshApprovals() {
   }
 }
 
-// ── Sender permissions (read-only view of the Contact Book) ──────────────────
-// (The per-profile editor was removed in Part 1 — identity + permissions are
-// edited on the Contact Book contact, the single source of truth. _refreshProfiles
-// below renders a read-only Contact Book FAS view.)
-
-async function _refreshProfiles() {
-  const list = document.getElementById('fas-profile-list');
-  if (!list) return;
-  // PART 1: FAS Sender Profiles is now a FILTERED, READ-ONLY view of the Contact
-  // Book. Identity + permissions are edited on the contact itself (single source
-  // of truth), not in a separate profile store.
-  // "Edit in Contact Book" — this view is READ-ONLY; all identity/scope/
-  // permission edits happen in the Contact Book (single source of truth).
-  const editBtnHtml = '<div style="margin-bottom:8px"><button class="sd-btn secondary" id="fas-edit-in-contact-book">Edit in Contact Book</button>' +
-    '<span class="sd-hint" style="opacity:.6;margin-left:8px">Read-only summary. Identity, scope and permissions are set in the Contact Book.</span></div>';
-  const wireEditBtn = () => {
-    const b = document.getElementById('fas-edit-in-contact-book');
-    if (b && !b._wired) { b._wired = true; b.addEventListener('click', () => bus.emit('ui:contacts-toggle')); }
-  };
-  try {
-    const view = (window.contacts && window.contacts.getFasView) ? await window.contacts.getFasView() : [];
-    if (!view || !view.length) { list.innerHTML = editBtnHtml + '<div class="sd-hint">No Slack-linked contacts yet. Add people in the Contact Book (with a Slack ID) and set their identity type + scope there.</div>'; wireEditBtn(); return; }
-    list.innerHTML = editBtnHtml + view.map(p => {
-      const disabled = p.enabled === false ? ' <span style="color:var(--err,#c0392b)">(disabled)</span>' : '';
-      return '<div style="border-bottom:1px solid var(--bd,#333);padding:4px 0">' +
-        '<div style="font-size:11px;font-weight:700">' + _esc(p.name || p.slackId) + ' — ' + _esc(p.identityType) + disabled + '</div>' +
-        '<div class="sd-hint" style="opacity:.85">' + _esc(p.summary || '') + '</div>' +
-        '<div class="sd-hint" style="opacity:.55;font-size:9px">Edit identity/scope/permissions in the Contact Book. Source: ' + _esc(p.permissionSource || 'contact-book') + '</div>' +
-      '</div>';
-    }).join('');
-    wireEditBtn();
-  } catch (e) { list.innerHTML = '<div class="sd-hint">Failed: ' + _esc(e.message) + '</div>'; }
-}
-
 // ── Knowledge drafts + playbook ──────────────────────────────────────────────
 async function _refreshDrafts() {
   const list = document.getElementById('fas-drafts-list');
@@ -481,61 +448,6 @@ async function _detectChannel() {
   } catch (e) { toast.show('error', e.message, 3000); }
 }
 
-// ── Phase 5: identity domain mappings + change log ──────────────────────────
-function _parseMapLines(text) {
-  const out = {};
-  String(text || '').split(/\n+/).forEach((line) => {
-    const m = line.split('=');
-    if (m.length >= 2) {
-      const domain = m[0].trim().toLowerCase();
-      const val = m.slice(1).join('=').trim();
-      if (domain && val) out[domain] = val;
-    }
-  });
-  return out;
-}
-function _toMapLines(obj) {
-  return Object.entries(obj || {}).map(([k, v]) => k + ' = ' + v).join('\n');
-}
-
-async function _refreshMappings() {
-  try {
-    const m = (slackBridge.fasGetIdentityMappings) ? await slackBridge.fasGetIdentityMappings() : {};
-    const cEl = document.getElementById('fas-map-carrier');
-    const vEl = document.getElementById('fas-map-vendor');
-    if (cEl) cEl.value = _toMapLines(m.carrierDomains || {});
-    if (vEl) vEl.value = _toMapLines(m.vendorDomains || {});
-  } catch (_) { /* optional */ }
-}
-
-async function _saveMappings() {
-  const carrierDomains = _parseMapLines(document.getElementById('fas-map-carrier').value);
-  const vendorDomains = _parseMapLines(document.getElementById('fas-map-vendor').value);
-  // scacByDomain mirrors the carrier mapping (domain -> [SCAC]) for the resolver.
-  const scacByDomain = {};
-  for (const [d, scac] of Object.entries(carrierDomains)) scacByDomain[d] = [scac];
-  try {
-    await slackBridge.fasSaveIdentityMappings({ carrierDomains, vendorDomains, scacByDomain });
-    toast.show('success', 'Identity mappings saved', 2000);
-  } catch (e) { toast.show('error', e.message, 3000); }
-}
-
-async function _refreshIdentityLog() {
-  const list = document.getElementById('fas-identity-log');
-  if (!list) return;
-  try {
-    const rows = (slackBridge.fasGetIdentityChangelog) ? await slackBridge.fasGetIdentityChangelog(60) : [];
-    if (!rows || !rows.length) { list.innerHTML = '<div class="sd-hint">No automatic identity changes yet.</div>'; return; }
-    list.innerHTML = rows.map((r) => {
-      const when = (() => { try { return new Date(r.at).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch (_) { return ''; } })();
-      const label = r.change === 'identity' ? (_esc(r.from) + ' → ' + _esc(r.to)) : ('suggested ' + _esc(r.suggested || ''));
-      return '<div class="sd-hint" style="border-bottom:1px solid var(--bd,#333);padding:3px 0">' +
-        '<strong>' + _esc(r.slackId || '') + '</strong>: ' + label + ' · conf ' + Math.round((r.confidence || 0) * 100) + '% · ' + _esc(r.tier || '') +
-        '<div style="opacity:.55;font-size:9px">' + _esc((r.evidence || []).slice(0, 2).join('; ')) + ' · ' + _esc(when) + '</div></div>';
-    }).join('');
-  } catch (e) { list.innerHTML = '<div class="sd-hint">Failed: ' + _esc(e.message) + '</div>'; }
-}
-
 // Called once from settings.init(). Idempotent (guards against double-wiring).
 let _wired = false;
 export function initFasSettings() {
@@ -545,18 +457,7 @@ export function initFasSettings() {
   const saveBtn = document.getElementById('fas-save');
   const refreshBtn = document.getElementById('fas-refresh-audit');
   if (saveBtn) saveBtn.addEventListener('click', _saveConfig);
-  if (refreshBtn) refreshBtn.addEventListener('click', () => { _refreshEngineStatus(); _refreshAudit(); _refreshReplyApprovals(); _refreshFollowUps(); _refreshApprovals(); _refreshAutoActions(); _refreshDrafts(); _refreshProfiles(); _refreshChannels(); _refreshMappings(); _refreshIdentityLog(); });
-  const migrateBtn = document.getElementById('fas-migrate-profiles');
-  if (migrateBtn) migrateBtn.addEventListener('click', async () => {
-    migrateBtn.disabled = true; migrateBtn.textContent = 'Migrating…';
-    try {
-      const res = (window.contacts && window.contacts.migrateSenderProfiles) ? await window.contacts.migrateSenderProfiles() : { error: 'unavailable' };
-      if (res && !res.error) toast.show('success', 'Migrated: ' + (res.merged || 0) + ' merged, ' + (res.created || 0) + ' created', 3500);
-      else toast.show('error', 'Migration failed: ' + (res && res.error), 4000);
-    } catch (e) { toast.show('error', e.message, 4000); }
-    migrateBtn.disabled = false; migrateBtn.textContent = 'Migrate legacy profiles → Contact Book';
-    _refreshProfiles();
-  });
+  if (refreshBtn) refreshBtn.addEventListener('click', () => { _refreshEngineStatus(); _refreshAudit(); _refreshReplyApprovals(); _refreshFollowUps(); _refreshApprovals(); _refreshAutoActions(); _refreshDrafts(); _refreshChannels(); });
   const autoReset = document.getElementById('fas-autoaction-reset');
   if (autoReset) autoReset.addEventListener('click', async () => {
     try { await slackBridge.fasSaveConfig({ approvedAutomaticActions: [] }); toast.show('success', 'Reset — all automatic actions off', 2000); }
@@ -568,8 +469,6 @@ export function initFasSettings() {
   if (chanSave) chanSave.addEventListener('click', _saveChannel);
   const chanDetect = document.getElementById('fas-chan-detect');
   if (chanDetect) chanDetect.addEventListener('click', _detectChannel);
-  const mapSave = document.getElementById('fas-map-save');
-  if (mapSave) mapSave.addEventListener('click', _saveMappings);
   _loadConfig();
   _refreshEngineStatus();
   _refreshAudit();
@@ -577,12 +476,9 @@ export function initFasSettings() {
   _refreshFollowUps();
   _refreshApprovals();
   _refreshAutoActions();
-  _refreshProfiles();
   _refreshDrafts();
   _refreshPlaybook();
   _refreshChannels();
-  _refreshMappings();
-  _refreshIdentityLog();
 
   // FAS Roster table (self-contained module). Lazy-import so a load error in
   // the roster view never blocks the rest of the FAS settings from wiring.

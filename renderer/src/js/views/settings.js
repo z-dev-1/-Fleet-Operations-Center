@@ -577,23 +577,6 @@ function _html() {
           <div id="opc-status" class="sd-status" style="display:none;margin-top:8px"></div>
         </div>
 
-        <div class="sd-section" id="sect-dm-autoreply">
-          <div class="sd-section-title">
-            <span style="font-size:11px">💬</span> DM Auto-Reply
-            <span style="font-size:8px;color:var(--acc2);font-weight:700;background:var(--adim);padding:2px 6px;border-radius:8px;letter-spacing:1px">AI</span>
-          </div>
-          <div class="sd-hint" style="margin-bottom:10px">Replies to your personal Slack DMs as you — adapts tone per-message (casual, professional, supportive), uses live fleet data for unit questions. Holds anything it's not confident about for your review in Orcha.</div>
-          <div class="sd-toggle-row">
-            <span class="sd-toggle-label">Enable</span>
-            <input type="checkbox" id="dm-ar-enabled"/>
-          </div>
-          <div id="dm-ar-thread-list" style="margin-top:10px;display:flex;flex-direction:column;gap:6px"></div>
-          <div class="sd-btn-row" style="margin-top:10px">
-            <button class="sd-btn primary" id="dm-ar-save">Save</button>
-          </div>
-          <div id="dm-ar-status" class="sd-status" style="display:none;margin-top:8px"></div>
-        </div>
-
         <!-- Digital Fleet Asset Specialist (FAS) -->
         <div class="sd-section" id="sect-fas">
           <div class="sd-section-title">
@@ -613,10 +596,6 @@ function _html() {
               <option value="autonomous">Autonomous — auto-send verified low-risk (legacy retired)</option>
             </select>
             <div class="sd-hint">Default: Approval. Shadow keeps the legacy auto-reply live for parity comparison; Approval/Autonomous make FAS the only reasoning engine.</div>
-          </div>
-          <div class="sd-toggle-row" style="margin-top:8px">
-            <span class="sd-toggle-label">Retire legacy reasoning<span class="sd-hint" style="display:block;opacity:.6;font-weight:400">When on (recommended), the old DM/partner persona reply engines never answer on their own — a FAS failure goes to manual review, not a legacy auto-reply. Turn off only as a temporary rollback.</span></span>
-            <input type="checkbox" id="fas-retire-legacy"/>
           </div>
           <div class="sd-field">
             <label class="sd-label">Max agent steps</label>
@@ -647,11 +626,6 @@ function _html() {
           <div class="sd-section-title" style="margin-top:14px;font-size:11px">Actions awaiting approval</div>
           <div class="sd-hint" style="margin-bottom:6px">Actions the FAS agent proposed that require your approval. Approving runs the real action and verifies the result before marking it done.</div>
           <div id="fas-approval-list" style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow:auto"></div>
-
-          <div class="sd-section-title" style="margin-top:14px;font-size:11px">Sender permissions (from the Contact Book)</div>
-          <div class="sd-hint" style="margin-bottom:6px">Identity and FAS permissions come from the Contact Book — the single source of truth. Edit a person's identity type, operator/domicile scope, and data/request permissions on their contact. For external (carrier/vendor/unknown) contacts, an EMPTY operator/domicile scope means NO fleet-scoped access (not full-fleet). This list is read-only.</div>
-          <div class="sd-btn-row" style="margin-bottom:6px"><button class="sd-btn secondary" id="fas-migrate-profiles">Migrate legacy profiles → Contact Book</button></div>
-          <div id="fas-profile-list" style="display:flex;flex-direction:column;gap:6px;max-height:200px;overflow:auto;margin-top:6px"></div>
 
           <div class="sd-section-title" style="margin-top:14px;font-size:11px">Knowledge drafts (from internal Q&amp;A)</div>
           <div class="sd-hint" style="margin-bottom:6px">Internal guidance the agent gathered. Approve to fold into the FAS playbook; reject to discard. Nothing becomes policy automatically.</div>
@@ -690,16 +664,6 @@ function _html() {
             <div class="sd-btn-row"><button class="sd-btn secondary" id="fas-chan-detect">Auto-detect</button><button class="sd-btn primary" id="fas-chan-save">Save channel</button></div>
           </div>
           <div id="fas-chan-list" style="display:flex;flex-direction:column;gap:4px;max-height:200px;overflow:auto;margin-top:6px"></div>
-
-          <div class="sd-section-title" style="margin-top:14px;font-size:11px">Identity domain mappings (auto-classification)</div>
-          <div class="sd-hint" style="margin-bottom:6px">Map an email domain to a carrier (with SCAC) or vendor so FAS classifies new senders from that domain automatically. @amazon.com is always internal. One mapping per line as <code>domain = SCAC</code> (carrier) or <code>domain = vendorName</code> (vendor).</div>
-          <div class="sd-field"><div class="sd-label">Carrier domains (domain = SCAC)</div><textarea class="sd-input" id="fas-map-carrier" rows="3" placeholder="examplecarrier.com = TUZR" style="resize:vertical"></textarea></div>
-          <div class="sd-field"><div class="sd-label">Vendor domains (domain = vendor name)</div><textarea class="sd-input" id="fas-map-vendor" rows="3" placeholder="amerit.com = Amerit Fleet" style="resize:vertical"></textarea></div>
-          <div class="sd-btn-row"><button class="sd-btn primary" id="fas-map-save">Save mappings</button></div>
-
-          <div class="sd-section-title" style="margin-top:14px;font-size:11px">Identity change log (auto-maintenance)</div>
-          <div class="sd-hint" style="margin-bottom:6px">Every automatic identity/permission change FAS made, with the evidence and confidence that drove it. Read-only audit trail.</div>
-          <div id="fas-identity-log" style="display:flex;flex-direction:column;gap:4px;max-height:200px;overflow:auto"></div>
 
           <div class="sd-section-title" style="margin-top:14px;font-size:11px">FAS Roster</div>
           <div class="sd-hint" style="margin-bottom:6px">The full FAS personnel roster (FAS Name, Site Code, Email, Phone, Uptime Manager, Program, SCAC), pulled directly from the FAS roster page — every entry, not just the first 100. Filter any column and copy to Excel/SharePoint.</div>
@@ -2035,101 +1999,6 @@ function _wireOperatorChannels() {
 
 // ── SP: render operator accordion cards ──────────────────────────────────────
 
-function _wireDMAutoReply() {
-  const enabledEl  = document.getElementById('dm-ar-enabled');
-  const saveBtn    = document.getElementById('dm-ar-save');
-  const statusEl   = document.getElementById('dm-ar-status');
-  const listEl     = document.getElementById('dm-ar-thread-list');
-  if (!enabledEl || !saveBtn) return;
-
-  function showStatus(text, cls) {
-    if (!statusEl) return;
-    statusEl.textContent = text;
-    statusEl.className = 'sd-status ' + (cls || '');
-    statusEl.style.display = '';
-  }
-
-  // Preserve threads on every save — saveDMAutoReplyConfig returns { ok: true },
-  // not the saved config, so drive UI from local state only.
-  let _currentConfig = { enabled: false, threads: {} };
-
-  function _relTime(ms) {
-    if (!ms) return 'never';
-    const diff = Date.now() - ms;
-    if (diff < 60000)    return 'just now';
-    if (diff < 3600000)  return Math.floor(diff / 60000)   + 'm ago';
-    if (diff < 86400000) return Math.floor(diff / 3600000) + 'h ago';
-    return Math.floor(diff / 86400000) + 'd ago';
-  }
-
-  function _renderThreadList(config, replyLog) {
-    if (!listEl) return;
-    const threads = config.threads || {};
-    const ids = Object.keys(threads);
-    if (!ids.length) {
-      listEl.innerHTML = '<div style="color:var(--mut);font-size:10px;padding:4px 0">No monitored DM threads yet. Threads are added automatically when the poller first sees a DM.</div>';
-      return;
-    }
-
-    // Build reply-count map from log
-    const countMap = {};
-    (replyLog || []).forEach(r => {
-      if (r.channelId) countMap[r.channelId] = (countMap[r.channelId] || 0) + 1;
-    });
-
-    listEl.innerHTML = ids.map(id => {
-      const t = threads[id];
-      const name = t.name || id;
-      const count = countMap[id] || 0;
-      const lastTs = t.lastSeenTs ? t.lastSeenTs * 1000 : null;
-      const rel = _relTime(lastTs);
-
-      return `<div style="display:flex;align-items:center;gap:8px;padding:7px 10px;background:var(--el);border:1px solid var(--bdr);border-radius:6px">
-        <span style="flex:1;font-size:11px;font-weight:600;color:var(--txt2)">${name}</span>
-        ${t.isGroup ? '<span style="font-size:9px;font-weight:700;color:var(--txt2);background:var(--bdr);padding:1px 6px;border-radius:10px">Group</span>' : ''}
-        ${count ? `<span style="font-size:9px;font-weight:700;color:var(--acc2);background:var(--adim);padding:1px 6px;border-radius:10px">${count} repl${count === 1 ? 'y' : 'ies'}</span>` : ''}
-        <span style="font-size:9px;color:var(--mut)">last seen ${rel}</span>
-      </div>`;
-    }).join('');
-  }
-
-  Promise.all([
-    slackBridge.getDMAutoReplyConfig(),
-    slackBridge.getDMReplyLog ? slackBridge.getDMReplyLog(200) : Promise.resolve([])
-  ]).then(([config, replyLog]) => {
-    _currentConfig = config || _currentConfig;
-    enabledEl.checked = !!_currentConfig.enabled;
-    _renderThreadList(_currentConfig, replyLog);
-  }).catch(e => {
-    showStatus('Failed to load config: ' + e.message, 'err');
-  });
-
-  // Auto-save the enable toggle so it persists without clicking Save
-  enabledEl.addEventListener('change', async () => {
-    const updated = { ..._currentConfig, enabled: !!enabledEl.checked };
-    try {
-      await slackBridge.saveDMAutoReplyConfig(updated);
-      _currentConfig = updated;
-    } catch (e) {
-      showStatus('Auto-save failed: ' + e.message, 'err');
-    }
-  });
-
-  saveBtn.addEventListener('click', async () => {
-    const updated = { ..._currentConfig, enabled: !!enabledEl.checked };
-    try {
-      await slackBridge.saveDMAutoReplyConfig(updated);
-      _currentConfig = updated;
-      enabledEl.checked = !!_currentConfig.enabled;
-      showStatus('Saved', 'ok');
-      toast.show('success', 'DM Auto-Reply settings saved', 2500);
-    } catch (e) {
-      showStatus('Save failed: ' + e.message, 'err');
-      toast.show('error', 'Save failed: ' + e.message, 4000);
-    }
-  });
-}
-
 // Lookup SP config from workbooks array (fallback when domiciles config is empty)
 function _wbLookup(spCfg, opName, domCode) {
   const wbs = (spCfg && spCfg.workbooks) || [];
@@ -3174,7 +3043,6 @@ export function init() {
   _wireSlack();
   _wirePartnerAutoReply();
   _wireOperatorChannels();
-  _wireDMAutoReply();
   _wireSP();
   _wireAsana();
 

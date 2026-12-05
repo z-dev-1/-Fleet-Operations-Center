@@ -32,6 +32,14 @@ describe('people:suggestions and people:dismiss-role-suggestion', () => {
     expect((await call('people:dismiss-role-suggestion', { id: 'a', role: 'internal' })).ok).toBe(true);
     expect((await call('people:suggestions')).suggestions).toEqual({});
   });
+  it('people:migration-status returns only the step markers and the legacy-profile counts', async () => {
+    store.save('contactsMigrationState', { legacyProfiles: { done: true, at: '2026-05-01T00:00:00Z', result: { merged: 3, created: 2, failures: 1 } }, vendorWipe: { done: false }, secret: 'x' });
+    const r = await call('people:migration-status');
+    expect(r.ok).toBe(true);
+    expect(r.steps.legacyProfiles).toEqual({ done: true, at: '2026-05-01T00:00:00Z', result: { merged: 3, created: 2 } });
+    expect(r.steps.vendorWipe.done).toBe(false);
+    expect(JSON.stringify(r)).not.toContain('secret');
+  });
   it('rejects bad input and extra keys', async () => {
     expect((await call('people:dismiss-role-suggestion', { id: 'a', role: 'internal', x: 1 })).code).toBe('INVALID_INPUT');
     expect((await call('people:dismiss-role-suggestion', { id: '', role: 'internal' })).code).toBe('INVALID_INPUT');

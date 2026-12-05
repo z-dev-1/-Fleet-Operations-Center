@@ -727,6 +727,7 @@ expose('people', {
   overview:          ()  => ipcRenderer.invoke('people:overview'),
   needsReply:        ()  => ipcRenderer.invoke('people:needs-reply'),
   suggestions:       ()  => ipcRenderer.invoke('people:suggestions'),
+  migrationStatus:   ()  => ipcRenderer.invoke('people:migration-status'),
   dismissRoleSuggestion: (o) => ipcRenderer.invoke('people:dismiss-role-suggestion', o),
   markHandled:       (o) => ipcRenderer.invoke('people:mark-handled', o),
 });

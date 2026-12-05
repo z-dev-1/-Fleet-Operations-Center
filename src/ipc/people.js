@@ -364,6 +364,18 @@ function registerPeopleHandlers(ctx, deps) {
     return { ok: true };
   });
 
+  // Read-only result of the one-time Contact Book move, for the gear panel's "One-time move" box (DESIGN 21.1).
+  handle('people:migration-status', async () => {
+    const st = store.load('contactsMigrationState', {});
+    const out = {};
+    for (const k of ['legacyProfiles', 'manualLocks', 'vendorWipe']) {
+      const s = _isPlain(st) && _isPlain(st[k]) ? st[k] : null;
+      out[k] = { done: !!(s && s.done), at: s && typeof s.at === 'string' ? s.at : '' };
+      if (k === 'legacyProfiles' && s && _isPlain(s.result)) out[k].result = { merged: Number(s.result.merged) || 0, created: Number(s.result.created) || 0 };
+    }
+    return { ok: true, steps: out };
+  });
+
   handle('contacts:unlock', async (_e, input) => {
     const v = _validate(input);
     if (v) return v;

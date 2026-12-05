@@ -14,12 +14,18 @@ import dealerClient from '../util/dealer-client.js';
 import { createDealersView, loadLeafletLazy } from './contact-book-dealers.js';
 import { createSitesView } from './contact-book-sites.js';
 import { createPeopleView } from './contact-book-people.js';
+import { createGearView, createHeaderControl } from './contact-book-gear.js';
+import { slack as slackBridge } from '../bridge.js';
 
 let _el = null;
 let _open = false;
 let _tab = 'dealers'; // 'dealers' | 'sites' | 'people'
 const _views = {};
 const _roots = {};
+let _header = null;   // compact auto-reply control in the panel header
+let _gear = null;     // gear drawer (settings moved out of Settings)
+let _gearRoot = null;
+let _gearOpen = false;
 
 const TABS = [
   { key: 'dealers', label: '\ud83c\udfe2 Dealers' },
@@ -39,7 +45,13 @@ function _render() {
 function _toggle() {
   _open = !_open;
   if (_el) _el.classList.toggle('open', _open);
-  if (_open) _render();
+  if (_open) { _render(); _header.activate(); }
+}
+
+function _gearToggle(force) {
+  _gearOpen = typeof force === 'boolean' ? force : !_gearOpen;
+  _gearRoot.style.display = _gearOpen ? '' : 'none';
+  if (_gearOpen) _gear.activate();
 }
 
 export function init() {
@@ -52,6 +64,8 @@ export function init() {
   _el.innerHTML = `
     <div class="cb-header">
       <span class="cb-header-title">📇 Contact Book</span>
+      <span class="cb-header-ar" id="cb-header-ar"></span>
+      <button class="cb-close" id="cb-gear" title="Contact Book settings">⚙️</button>
       <button class="cb-close" id="cb-close">✕</button>
     </div>
     <div class="cb-body"></div>
@@ -80,6 +94,16 @@ export function init() {
     onMessage: (c) => { bus.emit('slack:quick-compose', c); if (_open) _toggle(); },
     onEmail: (c) => { bus.emit('contacts:quick-email', c); if (_open) _toggle(); },
   });
+
+  const gearDeps = { slackBridge, contacts: window.contacts, bus, autopilot: window.autopilot, dealers: dealerClient, people: window.people };
+  _header = createHeaderControl(_el.querySelector('#cb-header-ar'), gearDeps);
+  _gearRoot = document.createElement('div');
+  _gearRoot.className = 'cbg-drawer';
+  _gearRoot.style.display = 'none';
+  _el.appendChild(_gearRoot);
+  _gear = createGearView(_gearRoot, Object.assign({ onClose: () => _gearToggle(false) }, gearDeps));
+  _el.querySelector('#cb-gear').addEventListener('click', () => _gearToggle());
+  if (window.electron && window.electron.on) window.electron.on('contacts:updated', () => { if (_open) _header.activate(); });
 
   _el.querySelector('#cb-close').addEventListener('click', _toggle);
   // The only shell listener: tab switches. Each tab root has its own delegated listener.
