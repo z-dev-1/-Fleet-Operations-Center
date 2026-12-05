@@ -338,14 +338,19 @@ describe('template presence and hidden window', () => {
     expect(e.wins).toHaveLength(1);
   });
 
-  it('auth wall on host+pathname for 20 s → QUICK_AUTH, window kept; recovery loadURL (after inject) on the same window', async () => {
+  it('auth wall on host+pathname for 20 s → one clean retry (inject + reload), then QUICK_AUTH, window kept; recovery loadURL (after inject) on the same window', async () => {
     const e = setup();
     e.land = () => 'https://midway-auth.amazon.com/SSO/redirect';
     const p = e.t.warm();
     p.catch(() => {});
     await vi.advanceTimersByTimeAsync(19000);
     expect(e.t.state().window).toBe('loading');
+    e.order.length = 0;
     await vi.advanceTimersByTimeAsync(1500);
+    // 20 s on the wall: the transport re-seeds Midway and reloads the chat URL once instead of giving up.
+    expect(e.order).toEqual(['inject', 'loadURL:hidden']);
+    expect(e.t.state().window).toBe('loading');
+    await vi.advanceTimersByTimeAsync(21000);
     expect(await codeOf(p)).toBe('QUICK_AUTH');
     expect(e.t.state().window).toBe('auth');
     expect(e.wins[0].destroyed).toBe(false);
@@ -1038,7 +1043,8 @@ describe('Connect', () => {
     let n = 0;
     e.land = (u) => (++n === 1 ? u : 'https://midway-auth.amazon.com/SSO/redirect');
     const p = e.t.connect({});
-    await vi.advanceTimersByTimeAsync(21000);
+    // 20 s on the wall, one clean retry, 20 s more, then QUICK_AUTH.
+    await vi.advanceTimersByTimeAsync(43000);
     expect(await p).toEqual({ ok: false, code: 'QUICK_AUTH' });
     expect(e.credentials.set).not.toHaveBeenCalled();
     expect(e.wins[1].destroyed).toBe(true);

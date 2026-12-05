@@ -392,11 +392,34 @@ function createQuickTransport(deps = {}) {
 
   // ── hidden window load / ready ────────────────────────────────────────────
 
+  /**
+   * Stale QuickSight cookies (expired aws-ds-* tokens / JSESSIONID) can park the page on /sn/auth/signin instead of
+   * letting the Midway SSO chain run. A clean session with only Midway cookies signs in by itself (verified live
+   * 2026-12-05: signin -> federate -> midway -> chat in ~5 s), so drop just the QuickSight cookies and reload once.
+   * Returns the number of cookies removed, or -1 when the session API is unavailable (tests / inert electron).
+   */
+  async function _clearQuickCookies() {
+    try {
+      const jar = ses() && ses().cookies;
+      if (!jar || typeof jar.get !== 'function' || typeof jar.remove !== 'function') return -1;
+      const all = await jar.get({});
+      let n = 0;
+      for (const c of all || []) {
+        const dom = String((c && c.domain) || '').replace(/^\./, '');
+        if (!/(^|\.)quicksight\.aws\.amazon\.com$/i.test(dom)) continue;
+        const url = 'https://' + dom + (c.path || '/');
+        try { await jar.remove(url, c.name); n++; } catch { /* keep going */ }
+      }
+      return n;
+    } catch { return -1; }
+  }
+
   async function _pollReady(W) {
-    const t0 = d.now();
+    let t0 = d.now();
     let authSince = null;
     let lastBridge = false;
     let lastSocket = 'none';
+    let wallRetried = false;
     for (;;) {
       if (W.gone || W !== hidden) throw _err('QUICK_WINDOW_GONE');
       if (W.loadErr) throw _err(W.loadErr);
@@ -405,8 +428,20 @@ function createQuickTransport(deps = {}) {
       if (_isAuthWall(url)) {
         if (authSince === null) authSince = d.now();
         if (d.now() - authSince >= AUTH_WALL_MS) {
+          const u = _parseUrl(url);
+          const where = u ? (u.host + u.pathname) : _hostOf(url);
+          if (!wallRetried) {
+            wallRetried = true;
+            const removed = await _clearQuickCookies();
+            info(`[quick] sign-in wall at ${where}: cleared ${removed} QuickSight cookies, re-seeding Midway and reloading once`);
+            await _seedThenLoad(W.win, () => W.win.loadURL(chatUrl));
+            authSince = null;
+            t0 = d.now();
+            await delay(READY_POLL_MS);
+            continue;
+          }
           windowState = 'auth';
-          warn(`[quick] sign-in wall host=${_hostOf(url)} (QUICK_AUTH)`);
+          warn(`[quick] sign-in wall at ${where} after a clean retry (QUICK_AUTH)`);
           throw _err('QUICK_AUTH');
         }
       } else {
