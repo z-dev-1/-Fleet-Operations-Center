@@ -43,6 +43,7 @@ const RESERVED_SETTINGS_KEYS = new Set([
   '_lastSync',
   '_schemaVersion',
   'operators',        // managed by settings:save-operators
+  'sharepoint',       // managed by sp:set-transport / sp:approve-grasp-writes
 ]);
 
 const SETTINGS_KEY_RE = /^[A-Za-z0-9_:]{1,64}$/;

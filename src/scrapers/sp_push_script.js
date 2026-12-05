@@ -66,19 +66,78 @@ function __spFindHeaderRow(wsXml, sharedStrings, hint) {
   return first ? { row: first, groups: firstGroups } : { row: 0 };
 }
 
+// Concatenated XML of every <row> whose r <= hdr (the top summary section + header row).
+function __spTopRows(wsXml, hdr) {
+  const out = []; const re = /<row\b[^>]*?(?:\/>|>[\s\S]*?<\/row>)/g; let m;
+  while ((m = re.exec(wsXml)) !== null) {
+    const rn = (m[0].match(/\br="(\d+)"/) || [])[1];
+    if (rn && parseInt(rn, 10) <= hdr) out.push(m[0]);
+  }
+  return out.join('\n');
+}
+
+// Backward compat: old single-sheet call -> wrap into sheets[]
+function __spSheetsOf(config) {
+  let sheets = config.sheets;
+  if (!sheets && config.sheetName) {
+    sheets = [{ sheetName: config.sheetName, units: config.units, headerRow: config.headerRow, carrierCode: '' }];
+  }
+  return sheets;
+}
+
+/**
+ * spPushWorksheet(config): browser transport. Fetch, spEditWorkbook, PUT.
+ */
 async function spPushWorksheet(config) {
   const SP = 'https://amazon.sharepoint.com';
   const results = { pushed: 0, updated: 0, removed: 0, errors: 0, log: [] };
   const log = (msg) => { results.log.push(msg); console.log('[SP Push]', msg); };
 
-  // Backward compat: old single-sheet call -> wrap into sheets[]
-  let sheets = config.sheets;
-  if (!sheets && config.sheetName) {
-    sheets = [{ sheetName: config.sheetName, units: config.units, headerRow: config.headerRow, carrierCode: '' }];
-  }
+  const sheets = __spSheetsOf(config);
   if (!sheets || !sheets.length) { log('No sheets to process.'); return results; }
 
   const { filePath, digest, dryRun } = config;
+
+  log('Downloading: ' + filePath);
+  const siteMatch = filePath.match(/(\/sites\/[^\/]+)/);
+  const siteScope = siteMatch ? siteMatch[1] : '/sites/AFP-FAS';
+  const fileUrl = SP + siteScope + "/_api/web/getfilebyserverrelativeurl('" + encodeURI(filePath).replace(/'/g, "''") + "')/$value";
+  const resp = await fetch(fileUrl, { credentials: 'include' });
+  if (!resp.ok) { log('ERROR: Download failed HTTP ' + resp.status); results.errors++; return results; }
+  const buffer = await resp.arrayBuffer();
+  log('Downloaded ' + (buffer.byteLength / 1024).toFixed(0) + ' KB');
+
+  const ed = await spEditWorkbook(buffer, config, results, log);
+  const newZip = ed.newZip;
+  if (!newZip) return results;
+
+  if (dryRun) { log('DRY RUN — skipping upload'); return results; }
+
+  const uploadUrl = SP + siteScope + "/_api/web/getfilebyserverrelativeurl('" + encodeURI(filePath).replace(/'/g, "''") + "')/$value";
+  const upResp = await fetch(uploadUrl, {
+    method: 'PUT', credentials: 'include',
+    headers: { 'X-RequestDigest': digest, 'Content-Type': 'application/octet-stream', 'X-HTTP-Method': 'PUT' },
+    body: newZip
+  });
+  if (upResp.ok) log('Upload SUCCESS');
+  else { log('ERROR: Upload failed HTTP ' + upResp.status); results.errors++; results.uploadFailed = true; }
+
+  return results;
+}
+
+/**
+ * spEditWorkbook(arrayBuffer, config, results, log) -> { results, newZip, changed }
+ * Pure edit of the downloaded .xlsx bytes (no network). The caller owns `results`
+ * ({pushed, updated, removed, errors, log}) and `log`. config.quiet keeps per-row lines
+ * (unit ids, cell text) out of the log and emits one count line per sheet.
+ * Sheet-level errors count in results.errors and the zip is still built; "no changes" ->
+ * changed:false, newZip:null; hard aborts -> errors++, newZip:null, changed:true.
+ * Rows at or above the header row (the top summary section) are never changed: if one would
+ * change, the whole edit aborts.
+ */
+async function spEditWorkbook(buffer, config, results, log) {
+  const sheets = __spSheetsOf(config);
+  const quiet = !!config.quiet;
 
   // ═══════════════════════════════════════════════════════════════════════════
   // SHARED HELPERS (used by every sheet)
@@ -258,19 +317,6 @@ async function spPushWorksheet(config) {
   function xmlEsc(v) { return String(v||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
   function normalizeId(v) { return String(v || '').replace(/[\n\r\s]+/g, '').replace(/^0+/, '').toLowerCase(); }
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // DOWNLOAD ONCE
-  // ═══════════════════════════════════════════════════════════════════════════
-
-  log('Downloading: ' + filePath);
-  const siteMatch = filePath.match(/(\/sites\/[^\/]+)/);
-  const siteScope = siteMatch ? siteMatch[1] : '/sites/AFP-FAS';
-  const fileUrl = SP + siteScope + "/_api/web/getfilebyserverrelativeurl('" + encodeURI(filePath).replace(/'/g, "''") + "')/$value";
-  const resp = await fetch(fileUrl, { credentials: 'include' });
-  if (!resp.ok) { log('ERROR: Download failed HTTP ' + resp.status); results.errors++; return results; }
-  const buffer = await resp.arrayBuffer();
-  log('Downloaded ' + (buffer.byteLength / 1024).toFixed(0) + ' KB');
-
   const entries = parseZip(buffer);
   log('ZIP entries: ' + entries.length);
 
@@ -436,6 +482,8 @@ async function spPushWorksheet(config) {
     // UPDATE / INSERT
     let modified = false;
     const hyperlinks = [];
+    const origTopRows = __spTopRows(wsXml, _hr);
+    let cntUpdated = 0, cntNew = 0, cntRemoved = 0, cntDeduped = 0;
 
     for (const unitObj of units) {
       const unit = Array.isArray(unitObj) ? unitObj : unitObj.values;
@@ -452,9 +500,9 @@ async function spPushWorksheet(config) {
       // get their maintenance columns cleared upstream; they just also get added
       // as new rows when missing.)
       const targetRow = existingRow || (++maxDataRow);
-      if (targetRow <= _hr) { log('[' + sheetLabel + '] [SKIP] ' + unitId + ' row ' + targetRow + ' <= header ' + _hr); continue; }
+      if (targetRow <= _hr) { if (!quiet) log('[' + sheetLabel + '] [SKIP] ' + unitId + ' row ' + targetRow + ' <= header ' + _hr); continue; }
 
-      log('[' + sheetLabel + '] [ROW ' + targetRow + (existingRow ? ' UPDATE' : ' NEW') + (isActive ? ' ACTIVE' : '') + '] ' + unitId + ' | E:' + unit[4] + ' | F:' + (unit[5]||'--') + ' | L:' + (unit[11]||'--'));
+      if (!quiet) log('[' + sheetLabel + '] [ROW ' + targetRow + (existingRow ? ' UPDATE' : ' NEW') + (isActive ? ' ACTIVE' : '') + '] ' + unitId + ' | E:' + unit[4] + ' | F:' + (unit[5]||'--') + ' | L:' + (unit[11]||'--'));
 
       let existingRowXml = null;
       if (existingRow) {
@@ -471,10 +519,10 @@ async function spPushWorksheet(config) {
 
       if (existingRow) {
         const rp = new RegExp('<row\\b[^>]*\\br="' + targetRow + '"[^>]*>[\\s\\S]*?<\\/row>');
-        if (rp.test(wsXml)) { wsXml = wsXml.replace(rp, newRowXml); results.updated++; }
-        else { wsXml = wsXml.replace('</sheetData>', newRowXml + '</sheetData>'); results.pushed++; }
+        if (rp.test(wsXml)) { wsXml = wsXml.replace(rp, newRowXml); results.updated++; cntUpdated++; }
+        else { wsXml = wsXml.replace('</sheetData>', newRowXml + '</sheetData>'); results.pushed++; cntNew++; }
       } else {
-        wsXml = wsXml.replace('</sheetData>', newRowXml + '</sheetData>'); results.pushed++;
+        wsXml = wsXml.replace('</sheetData>', newRowXml + '</sheetData>'); results.pushed++; cntNew++;
       }
       modified = true;
     }
@@ -484,7 +532,7 @@ async function spPushWorksheet(config) {
     for (const [eid, rn] of Object.entries(existingUnits)) {
       if (!pushedIds.has(eid)) {
         const rp = new RegExp('<row\\b[^>]*\\br="' + rn + '"[^>]*>[\\s\\S]*?<\\/row>');
-        if (rp.test(wsXml)) { wsXml = wsXml.replace(rp, ''); log('[' + sheetLabel + '] [DELETED] ' + eid + ' row ' + rn); results.removed++; modified = true; }
+        if (rp.test(wsXml)) { wsXml = wsXml.replace(rp, ''); if (!quiet) log('[' + sheetLabel + '] [DELETED] ' + eid + ' row ' + rn); results.removed++; cntRemoved++; modified = true; }
       }
     }
 
@@ -497,10 +545,11 @@ async function spPushWorksheet(config) {
       const cm2 = /<c\b[^>]*\br="B\d+"[^>]*?(?:\/>|>[\s\S]*?<\/c>)/.exec(ddm[2]);
       if (cm2) {
         const val = normalizeId(getCellValue(cm2[0]));
-        if (val) { if (seenRows[val]) { wsXml = wsXml.replace(ddm[0], ''); log('[' + sheetLabel + '] [DEDUP] ' + val + ' row ' + rn); results.removed++; modified = true; } else seenRows[val] = rn; }
+        if (val) { if (seenRows[val]) { wsXml = wsXml.replace(ddm[0], ''); if (!quiet) log('[' + sheetLabel + '] [DEDUP] ' + val + ' row ' + rn); results.removed++; cntDeduped++; modified = true; } else seenRows[val] = rn; }
       }
     }
 
+    if (quiet) log('[sheet ' + sheetName + '] updated=' + cntUpdated + ' new=' + cntNew + ' removed=' + cntRemoved + ' deduped=' + cntDeduped);
     if (!modified) { log('[' + sheetLabel + '] No changes.'); continue; }
     anyModified = true;
     log('[' + sheetLabel + '] Modified: ' + results.updated + ' upd, ' + results.pushed + ' new');
@@ -560,6 +609,11 @@ async function spPushWorksheet(config) {
       wsXml = head + out + tail;
       log('[' + sheetLabel + '] [COMPACT] ' + dataCount + ' data rows, ' + moved + ' renumbered, ' + dropped + ' blank rows dropped');
     })();
+    // TOP-SECTION GUARD: rows above/at the header are maintained by hand and never written.
+    if (__spTopRows(wsXml, _hr) !== origTopRows) {
+      log('[' + sheetLabel + '] ERROR: rows above the header would change - aborting, nothing is written');
+      results.errors++; return { results, newZip: null, changed: true };
+    }
     // Remap hyperlink refs
     if (hyperlinks.length) {
       for (const h of hyperlinks) {
@@ -623,7 +677,7 @@ async function spPushWorksheet(config) {
   }
   // END per-sheet loop
 
-  if (!anyModified) { log('No changes across any sheet.'); return results; }
+  if (!anyModified) { log('No changes across any sheet.'); return { results, newZip: null, changed: false }; }
 
   // ═══════════════════════════════════════════════════════════════════════════
   // STYLES (once, if any sheet used wrap)
@@ -643,8 +697,8 @@ async function spPushWorksheet(config) {
 
   // Validate
   const zv = new DataView(newZip.buffer || newZip);
-  if (zv.getUint32(0, true) !== 0x04034b50) { log('ERROR: Invalid ZIP signature'); results.errors++; return results; }
-  if (newZip.length < 1000) { log('ERROR: ZIP too small (' + newZip.length + ')'); results.errors++; return results; }
+  if (zv.getUint32(0, true) !== 0x04034b50) { log('ERROR: Invalid ZIP signature'); results.errors++; return { results, newZip: null, changed: true }; }
+  if (newZip.length < 1000) { log('ERROR: ZIP too small (' + newZip.length + ')'); results.errors++; return { results, newZip: null, changed: true }; }
 
   // SELF-CHECK (2026-10): re-parse the rebuilt zip and prove it is internally
   // consistent BEFORE uploading, so a bad build can never corrupt the live
@@ -656,39 +710,28 @@ async function spPushWorksheet(config) {
     const rtEntries = parseZip(newZip.buffer || newZip);
     if (rtEntries.length !== entries.length) {
       log('ERROR: self-check entry count ' + rtEntries.length + ' != ' + entries.length + ' — aborting upload');
-      results.errors++; return results;
+      results.errors++; return { results, newZip: null, changed: true };
     }
     for (const name of Object.keys(modifiedMap)) {
       const re = rtEntries.find(e => e.name === name);
-      if (!re) { log('ERROR: self-check missing modified entry ' + name + ' — aborting'); results.errors++; return results; }
+      if (!re) { log('ERROR: self-check missing modified entry ' + name + ' — aborting'); results.errors++; return { results, newZip: null, changed: true }; }
       const expected = modifiedMap[name];
-      if (re.crc !== (expected.crc >>> 0)) { log('ERROR: self-check CRC mismatch on ' + name + ' — aborting'); results.errors++; return results; }
-      if (re.uncompSize !== expected.rawSize) { log('ERROR: self-check size mismatch on ' + name + ' (' + re.uncompSize + '!=' + expected.rawSize + ') — aborting'); results.errors++; return results; }
+      if (re.crc !== (expected.crc >>> 0)) { log('ERROR: self-check CRC mismatch on ' + name + ' — aborting'); results.errors++; return { results, newZip: null, changed: true }; }
+      if (re.uncompSize !== expected.rawSize) { log('ERROR: self-check size mismatch on ' + name + ' (' + re.uncompSize + '!=' + expected.rawSize + ') — aborting'); results.errors++; return { results, newZip: null, changed: true }; }
       // Prove the stream actually inflates to the right bytes.
       const infl = await inflate(re.compData, re.method);
       if (infl.length !== expected.rawSize || (crc32(infl) >>> 0) !== (expected.crc >>> 0)) {
-        log('ERROR: self-check inflate/CRC failed on ' + name + ' — aborting'); results.errors++; return results;
+        log('ERROR: self-check inflate/CRC failed on ' + name + ' — aborting'); results.errors++; return { results, newZip: null, changed: true };
       }
     }
     log('ZIP self-check passed: ' + rtEntries.length + ' entries round-trip, all modified parts inflate + CRC-match');
   } catch (e) {
     log('ERROR: ZIP self-check threw (' + e.message + ') — aborting upload to protect the live file');
-    results.errors++; return results;
+    results.errors++; return { results, newZip: null, changed: true };
   }
   log('ZIP validation passed: ' + newZip.length + ' bytes, starts with PK');
 
-  if (dryRun) { log('DRY RUN — skipping upload'); return results; }
-
-  const uploadUrl = SP + siteScope + "/_api/web/getfilebyserverrelativeurl('" + encodeURI(filePath).replace(/'/g, "''") + "')/$value";
-  const upResp = await fetch(uploadUrl, {
-    method: 'PUT', credentials: 'include',
-    headers: { 'X-RequestDigest': digest, 'Content-Type': 'application/octet-stream', 'X-HTTP-Method': 'PUT' },
-    body: newZip
-  });
-  if (upResp.ok) log('Upload SUCCESS');
-  else { log('ERROR: Upload failed HTTP ' + upResp.status); results.errors++; results.uploadFailed = true; }
-
-  return results;
+  return { results, newZip, changed: true };
 }
 
 /**
@@ -716,6 +759,27 @@ async function spVerifyWorkbook(config) {
   const log = (m) => { out.log.push(m); console.log('[SP Verify]', m); };
   const { filePath, sheets } = config;
   if (!sheets || !sheets.length) { out.errors.push('no sheets to verify'); return out; }
+  try {
+    const siteMatch = filePath.match(/(\/sites\/[^\/]+)/);
+    const siteScope = siteMatch ? siteMatch[1] : '/sites/AFP-FAS';
+    // Cache-bust the read-back so we can't read a stale cached copy.
+    const fileUrl = SP + siteScope + "/_api/web/getfilebyserverrelativeurl('" + encodeURI(filePath).replace(/'/g, "''") + "')/$value?rb=" + Date.now();
+    const resp = await fetch(fileUrl, { credentials: 'include', cache: 'no-store' });
+    if (!resp.ok) { out.errors.push('read-back download HTTP ' + resp.status); return out; }
+    const buffer = await resp.arrayBuffer();
+    return await spVerifyBuffer(buffer, config, out, log);
+  } catch (e) {
+    out.errors.push('verify exception: ' + e.message);
+    return out;
+  }
+}
+
+/**
+ * spVerifyBuffer(arrayBuffer, config, out, log): the read-back checks on downloaded bytes.
+ * No network, no writes. `out`/`log` are owned by the caller.
+ */
+async function spVerifyBuffer(buffer, config, out, log) {
+  const { sheets } = config;
 
   // ── minimal ZIP reader (mirror of the push-side helpers) ──────────────────
   function parseZip(buf) {
@@ -764,13 +828,6 @@ async function spVerifyWorkbook(config) {
   function normalizeId(v) { return String(v || '').replace(/[\n\r\s]+/g, '').replace(/^0+/, '').toLowerCase(); }
 
   try {
-    const siteMatch = filePath.match(/(\/sites\/[^\/]+)/);
-    const siteScope = siteMatch ? siteMatch[1] : '/sites/AFP-FAS';
-    // Cache-bust the read-back so we can't read a stale cached copy.
-    const fileUrl = SP + siteScope + "/_api/web/getfilebyserverrelativeurl('" + encodeURI(filePath).replace(/'/g, "''") + "')/$value?rb=" + Date.now();
-    const resp = await fetch(fileUrl, { credentials: 'include', cache: 'no-store' });
-    if (!resp.ok) { out.errors.push('read-back download HTTP ' + resp.status); return out; }
-    const buffer = await resp.arrayBuffer();
     out.downloadedBytes = buffer.byteLength;
     log('Read-back downloaded ' + (buffer.byteLength / 1024).toFixed(0) + ' KB');
     const entries = parseZip(buffer);

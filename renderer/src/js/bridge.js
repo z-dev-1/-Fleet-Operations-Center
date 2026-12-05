@@ -619,6 +619,9 @@ export const sp = {
   saveConfig:     (data)    => window.sp.saveConfig(data),
   getLists:       (siteUrl) => window.sp.getLists(siteUrl),
   discoverSheets: (url)     => window.sp.discoverSheets(url),
+  transportStatus: (opts)   => window.sp.transportStatus(opts),
+  setTransport:   (value)   => window.sp.setTransport(value),
+  approveGraspWrites: (opts) => window.sp.approveGraspWrites(opts),
 };
 
 // ── Auth ───────────────────────────────────────────────────────────────────

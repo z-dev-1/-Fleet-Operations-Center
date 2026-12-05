@@ -127,6 +127,23 @@ function registerSharePointIPC(ctx) {
     });
   });
 
+  // ── GRASP transport status / settings (the renderer never reaches GRASP directly) ──
+  const graspSp = () => require('../grasp/sharepoint').getGraspSp();
+  try { require('../grasp/sharepoint').registerShutdown(); } catch (_) { /* not in Electron */ }
+  handle('sp:transport-status', async (_e, opts) => {
+    return graspSp().getTransportStatus({ refresh: !!(opts && opts.refresh) });
+  });
+  handle('sp:set-transport', (_e, value) => {
+    const { TRANSPORTS } = require('../grasp/sharepoint');
+    if (typeof value !== 'string' || TRANSPORTS.indexOf(value) < 0) {
+      throw new (require('../utils/errors').ConfigError)('transport must be one of: ' + TRANSPORTS.join(', '), 'value');
+    }
+    return { ok: true, transport: graspSp().setTransport(value) };
+  });
+  handle('sp:approve-grasp-writes', (_e, opts) => {
+    if (!opts || opts.confirm !== true) return { ok: false, code: 'SP_CONFIRM_REQUIRED' };
+    return { ok: true, approved: graspSp().approveWrites() };
+  });
   logger.info('SharePoint IPC handlers registered');
 }
 

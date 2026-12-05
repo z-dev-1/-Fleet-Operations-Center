@@ -177,6 +177,13 @@ function _viewHtml() {
     + '<div class="sched-settings-head"><span class="sched-settings-title">\ud83d\udcc4 SharePoint Workbooks</span>'
     + '<button class="sched-btn sched-btn--ghost" id="sched-wb-close">\u2715</button></div>'
     + '<div class="sched-settings-body">'
+    + '<div class="sched-settings-group__title">Push transport</div>'
+    + '<div class="sched-settings-actions"><select class="sched-settings-input" id="sched-sp-transport">'
+    + '<option value="auto">Auto (recommended)</option><option value="grasp">GRASP only</option><option value="browser">Browser only</option></select>'
+    + '<button class="sched-btn sched-btn--ghost" id="sched-sp-transport-recheck">Recheck</button>'
+    + '<button class="sched-btn sched-btn--save" id="sched-sp-grasp-approve" style="display:none">Approve GRASP writes</button></div>'
+    + '<div class="sched-settings-hint" id="sched-sp-transport-text"></div>'
+    + '<div class="sched-settings-hint" id="sched-sp-backup-note"></div>'
     + '<div class="sched-settings-hint">Paste a SharePoint Excel URL \u2192 Load sheets \u2192 pick sheet + operator \u2192 Save. The app pushes fleet data to these workbooks.</div>'
     + '<label class="sched-settings-field sched-wb-field"><span>SharePoint Excel URL</span></label>'
     + '<input class="sched-settings-input sched-wb-input" id="sched-wb-url" placeholder="Paste SharePoint Excel file URL here\u2026" />'
@@ -774,9 +781,43 @@ function _wbSetStatus(msg, cls) {
   const el = _q('sched-wb-status');
   if (el) { el.textContent = msg || ''; el.className = 'sched-settings-status' + (cls ? ' sched-settings-status--' + cls : ''); }
 }
+// GRASP transport status text (Settings overlay on the SP Push card).
+function _graspStatusText(st) {
+  if (!st) return '';
+  const auto = st.transport === 'auto';
+  let t = '';
+  if (st.state === 'ready') t = st.writesApproved ? 'GRASP connected. Pushes use GRASP.' : 'GRASP connected, writes not approved yet. Pushes use the browser until you approve.';
+  else if (st.state === 'auth-needed') t = 'GRASP needs a fresh Midway sign-in. Sign in with Midway, then Recheck.' + (auto ? ' Pushes use the browser until then.' : '');
+  else if (st.state === 'binary-missing') t = 'GRASP is not installed (grasp-mcp.exe not found). Pushes use the browser.';
+  else if (st.state === 'unavailable') t = 'GRASP is not responding. ' + (st.transport === 'grasp' ? 'Pushes are blocked.' : 'Pushes use the browser.');
+  if (st.lastRun && st.lastRun.fellBack) t += (t ? ' ' : '') + 'Last push used the browser (GRASP: ' + String(st.lastRun.code || 'none') + ').';
+  return t;
+}
+async function _refreshTransport(refresh) {
+  const sel = _q('sched-sp-transport'); const txt = _q('sched-sp-transport-text');
+  const ap = _q('sched-sp-grasp-approve'); const note = _q('sched-sp-backup-note');
+  try {
+    const st = await spBridge.transportStatus({ refresh: !!refresh });
+    if (note) note.textContent = 'GRASP backups are kept in ' + String((st && st.backupDir) || 'the app data folder') + ' (last 5 per workbook).';
+    if (sel && st && st.transport) sel.value = st.transport;
+    if (txt) txt.textContent = _graspStatusText(st);
+    if (ap) ap.style.display = (st && st.state === 'ready' && !st.writesApproved && st.transport !== 'browser') ? '' : 'none';
+  } catch (_) { if (txt) txt.textContent = ''; }
+}
+async function _setTransport() {
+  const sel = _q('sched-sp-transport'); if (!sel) return;
+  try { await spBridge.setTransport(sel.value); } catch (_) {}
+  await _refreshTransport(true);
+}
+async function _approveGrasp() {
+  if (!window.confirm('Allow GRASP to write to the shared SharePoint workbooks? Each push first saves a backup of the workbook locally.')) return;
+  try { await spBridge.approveGraspWrites({ confirm: true }); } catch (_) {}
+  await _refreshTransport(true);
+}
 async function _openWbOverlay() {
   const ov = _q('sched-wb-overlay');
   if (!ov) return;
+  _refreshTransport(false);
   _wbSetStatus('');
   const res = _q('sched-wb-results'); if (res) res.style.display = 'none';
   const list = _q('sched-wb-sheets-list'); if (list) list.innerHTML = '';
@@ -1078,6 +1119,9 @@ export function init(container) {
   bind('sched-sp-wb-btn', 'click', _openWbOverlay);
   bind('sched-wb-close', 'click', _closeWbOverlay);
   bind('sched-wb-discover', 'click', _wbDiscover);
+  bind('sched-sp-transport', 'change', _setTransport);
+  bind('sched-sp-transport-recheck', 'click', () => _refreshTransport(true));
+  bind('sched-sp-grasp-approve', 'click', _approveGrasp);
   const _wov = _q('sched-wb-overlay');
   if (_wov) _wov.addEventListener('click', (e) => { if (e.target === _wov) _closeWbOverlay(); });
   // Daily Carrier Briefing overlay (header button)

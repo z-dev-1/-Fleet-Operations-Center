@@ -11,6 +11,14 @@ let _redactShare; try { _redactShare = require('../orcha/redact_sharing').redact
 let _buildSfUrl; try { _buildSfUrl = require('../utils/salesforce-url').buildSalesforceUrl; } catch (_) { _buildSfUrl = () => ''; }
 // Column K: the SOS/EOS per-unit TIMELINE model (read only, the email code is not changed).
 let _emailTimelineModel; try { _emailTimelineModel = require('./emailBuilder')._timelineDigestModel; } catch (_) { _emailTimelineModel = null; }
+const { isFallbackEligible } = require('../grasp/client');
+// GRASP transport (lazy: no spawn until a push asks for it). Tests may inject '../grasp/sharepoint'.
+function _graspSp() { return require('../grasp/sharepoint').getGraspSp(); }
+// A GRASP/SP error code from a thrown error or a RetryExhaustedError wrapping one. Never message text.
+function _codeOf(e) {
+  const c = (e && e.lastError && e.lastError.code) || (e && e.code);
+  return (typeof c === 'string' && /^(GRASP|SP)_/.test(c)) ? c : 'GRASP_TOOL_ERROR';
+}
 const AAP_SERVICE_URL = 'https://aap-na.corp.amazon.com/v2/service/';
 
 const SP_ORIGIN = 'https://amazon.sharepoint.com';
@@ -331,6 +339,22 @@ function pushToSharePoint(units, onProgress) {
 }
 
 async function _pushToSharePointInner(units, onProgress) {
+  const emit = onProgress || ((msg, type) => logger.info('[SP Push]', type, msg));
+  const run = { uploadsStarted: 0, transport: 'browser', fellBack: false, code: 'none' };
+  let gsp = null;
+  try { gsp = _graspSp(); gsp.beginRun(); } catch (_) { gsp = null; }
+  try {
+    return await _pushCore(units, onProgress, run, gsp);
+  } finally {
+    emit('[SP Push] transport=' + run.transport + ' fellBack=' + run.fellBack + ' code=' + run.code, 'info');
+    if (gsp) {
+      try { gsp.saveLastRun(run); } catch (_) { /* status only */ }
+      try { gsp.endRun(); } catch (_) {}
+    }
+  }
+}
+
+async function _pushCore(units, onProgress, run, gsp) {
   const log = onProgress || ((msg, type) => logger.info('[SP Push]', type, msg));
   log('Starting SharePoint push...', 'info');
   const R = _newSpResult();
@@ -351,17 +375,62 @@ async function _pushToSharePointInner(units, onProgress) {
     return _finish();
   }
 
-  // Auth
-  try {
-    await withRetry(() => ensureSpAuth(), { attempts: 2, backoffMs: 3000, label: 'sp:auth' });
-    log('SP session authenticated.', 'ok');
-  } catch(e) { log('Auth failed: ' + e.message, 'bad'); R.status = 'auth-failed'; R.errors.push('auth: ' + e.message); return _finish(); }
-
+  // Browser prelude (auth + write token). Runs for the browser transport, and once on a switch to it.
   let digest;
-  try {
-    digest = await withRetry(() => getDigest(), { attempts: 2, backoffMs: 3000, label: 'sp:digest' });
-    log('Write token acquired.', 'ok');
-  } catch(e) { log('Digest failed: ' + e.message, 'bad'); R.status = 'digest-failed'; R.errors.push('digest: ' + e.message); return _finish(); }
+  let browserReady = false;
+  const runBrowserPrelude = async () => {
+    if (browserReady) return true;
+    try {
+      await withRetry(() => ensureSpAuth(), { attempts: 2, backoffMs: 3000, label: 'sp:auth' });
+      log('SP session authenticated.', 'ok');
+    } catch(e) { log('Auth failed: ' + e.message, 'bad'); R.status = 'auth-failed'; R.errors.push('auth: ' + e.message); return false; }
+    try {
+      digest = await withRetry(() => getDigest(), { attempts: 2, backoffMs: 3000, label: 'sp:digest' });
+      log('Write token acquired.', 'ok');
+    } catch(e) { log('Digest failed: ' + e.message, 'bad'); R.status = 'digest-failed'; R.errors.push('digest: ' + e.message); return false; }
+    browserReady = true;
+    return true;
+  };
+
+  // Transport selection: sharepoint.transport = grasp | browser | auto (default auto).
+  let setting = 'auto';
+  try { setting = gsp ? gsp.getTransportSetting() : 'browser'; } catch (_) { setting = 'auto'; }
+  let useGrasp = false;
+  if (setting === 'browser' || !gsp) {
+    if (!(await runBrowserPrelude())) return _finish();
+  } else {
+    let approved = false;
+    try { approved = !!gsp.isWriteApproved(); } catch (_) {}
+    if (!approved) {
+      if (setting === 'grasp') {
+        R.status = 'failed'; R.errors.push('grasp: SP_NOT_APPROVED'); run.transport = 'grasp'; run.code = 'SP_NOT_APPROVED';
+        log('GRASP writes are not approved yet.', 'bad');
+        return _finish();
+      }
+      run.code = 'SP_NOT_APPROVED';
+      log('GRASP not approved for writes (reason=not-approved); using the browser.', 'info');
+      if (!(await runBrowserPrelude())) return _finish();
+    } else {
+      try {
+        await withRetry(() => gsp.ensureReady(LIVE_WORKBOOKS[0]), { attempts: 2, backoffMs: 3000, label: 'sp:grasp-ready' });
+        useGrasp = true; run.transport = 'grasp';
+        try { gsp.setActiveTransport('grasp'); } catch (_) {}
+        log('GRASP transport ready.', 'ok');
+      } catch (e) {
+        const code = _codeOf(e);
+        run.code = code;
+        log('GRASP not available (' + code + ').', 'warn');
+        if (setting === 'grasp') {
+          run.transport = 'grasp';
+          R.status = code === 'GRASP_AUTH' ? 'auth-failed' : 'failed';
+          R.errors.push('grasp: ' + code);
+          return _finish();
+        }
+        run.fellBack = true;
+        if (!(await runBrowserPrelude())) return _finish();
+      }
+    }
+  }
 
   let totalPushed = 0, totalUpdated = 0, totalErrors = 0;
 
@@ -373,7 +442,11 @@ async function _pushToSharePointInner(units, onProgress) {
     rowCtx.notesStore = store.load('notesStore', {}) || {};
   } catch (e) { log('Row lookups unavailable (non-fatal): ' + e.message, 'warn'); }
 
-  for (const wb of LIVE_WORKBOOKS) {
+  let abortRestCode = null;   // set after an upload started and the outcome is unknown or a later step cannot fall back
+  for (let wbIdx = 0; wbIdx < LIVE_WORKBOOKS.length; wbIdx++) {
+    const wb = LIVE_WORKBOOKS[wbIdx];
+    // GRASP path logs a workbook index, never the name or path.
+    const lbl = () => (useGrasp ? 'workbook #' + (wbIdx + 1) : wb.name);
     const wbUnits = allUnits.filter(u => {
 
       const op = (u.op || u.operator || '').trim().toUpperCase();
@@ -399,7 +472,7 @@ async function _pushToSharePointInner(units, onProgress) {
 
     const wbRec = { name: wb.name, path: wb.path, status: 'zero-eligible', sheets: [], verify: null, error: null };
 
-    if (!wbUnits.length) { log(wb.name + ': No units.', 'info'); wbRec.status = 'zero-eligible'; wbRec.error = 'no eligible units for this workbook'; R.workbooks.push(wbRec); continue; }
+    if (!wbUnits.length) { log(lbl() + ': No units.', 'info'); wbRec.status = 'zero-eligible'; wbRec.error = 'no eligible units for this workbook'; R.workbooks.push(wbRec); continue; }
 
     // Build ALL carrier→sheet mappings for this workbook, then push them
     // in a SINGLE download→modify-all→upload cycle. This eliminates the race
@@ -414,7 +487,7 @@ async function _pushToSharePointInner(units, onProgress) {
       const carrierUnits = wbUnits.filter(u => (u.op || u.operator || '').trim().toUpperCase() === carrierCode);
       if (!carrierUnits.length) continue;
 
-      log(wb.name + ' / ' + carrier.code + ' -> ' + carrier.sheet + ': ' + carrierUnits.length + ' units', 'info');
+      log(lbl() + ' / ' + carrier.code + ' -> ' + carrier.sheet + ': ' + carrierUnits.length + ' units', 'info');
 
       const expectedIds = [];
       let sampleUnavail = null;
@@ -456,47 +529,85 @@ async function _pushToSharePointInner(units, onProgress) {
       });
     }
 
-    if (!sheets.length) { log(wb.name + ': No carrier sheets to push.', 'info'); wbRec.status = 'zero-eligible'; wbRec.error = 'no carrier sheets matched'; R.workbooks.push(wbRec); continue; }
+    if (!sheets.length) { log(lbl() + ': No carrier sheets to push.', 'info'); wbRec.status = 'zero-eligible'; wbRec.error = 'no carrier sheets matched'; R.workbooks.push(wbRec); continue; }
 
     R.workbooksAttempted++;
     R.sheetsAttempted += sheets.length;
 
-    let pushResult = null;
-    try {
-      // ONE download → modify ALL sheets → ONE upload per workbook.
-      pushResult = await spRun({
-        filePath: wb.path,
-        sheets: sheets,
-        digest: digest,
-        dryRun: false,
-      }, 120000);
-
-      if (pushResult && pushResult.log) pushResult.log.forEach(l => log('    ' + l, 'info'));
-      totalPushed += (pushResult && pushResult.pushed) || 0;
-      totalUpdated += (pushResult && pushResult.updated) || 0;
-      totalErrors += (pushResult && pushResult.errors) || 0;
-    } catch(e) {
-      log('  [ERROR] ' + wb.name + ': ' + e.message, 'bad');
-      totalErrors++;
-      wbRec.status = 'failed';
-      wbRec.error = e.message;
-      R.workbooksFailed++;
-      R.sheetsFailed += sheets.length;
-      R.errors.push(wb.name + ': ' + e.message);
+    if (abortRestCode) {
+      wbRec.status = 'failed'; wbRec.error = 'not attempted'; 
+      R.workbooksFailed++; R.sheetsFailed += sheets.length;
+      R.errors.push(lbl() + ': not attempted (' + abortRestCode + ')');
       R.workbooks.push(wbRec);
       continue;
     }
+
+    let pushResult = null;
+    let failed = false;
+    for (;;) {
+      try {
+        // ONE download -> modify ALL sheets -> ONE upload per workbook.
+        if (useGrasp) {
+          pushResult = await gsp.pushWorkbook(wb, sheets, { run });
+        } else {
+          pushResult = await spRun({
+            filePath: wb.path,
+            sheets: sheets,
+            digest: digest,
+            dryRun: false,
+          }, 120000);
+        }
+        if (pushResult && pushResult.log) pushResult.log.forEach(l => log('    ' + l, 'info'));
+        totalPushed += (pushResult && pushResult.pushed) || 0;
+        totalUpdated += (pushResult && pushResult.updated) || 0;
+        totalErrors += (pushResult && pushResult.errors) || 0;
+        break;
+      } catch(e) {
+        if (useGrasp) {
+          const code = _codeOf(e);
+          // Browser fallback: auto mode, transport/auth failures only, never once an upload started.
+          if (setting === 'auto' && isFallbackEligible(code, run.uploadsStarted > 0)) {
+            log('GRASP failed (' + code + '); switching to the browser.', 'warn');
+            run.fellBack = true; run.code = code; run.transport = 'browser'; useGrasp = false;
+            try { gsp.setActiveTransport('browser'); } catch (_) {}
+            if (!(await runBrowserPrelude())) return _finish();
+            continue;   // retry this workbook on the browser; counters are not incremented again
+          }
+          log('  [ERROR] ' + lbl() + ': ' + code, 'bad');
+          if (run.code === 'none') run.code = code;
+          if (isFallbackEligible(code, false) && run.uploadsStarted > 0) abortRestCode = code;
+          totalErrors++;
+          wbRec.status = 'failed'; wbRec.error = code;
+          R.workbooksFailed++; R.sheetsFailed += sheets.length;
+          R.errors.push((wbIdx + 1) + ': ' + code);
+        } else {
+          log('  [ERROR] ' + wb.name + ': ' + e.message, 'bad');
+          totalErrors++;
+          wbRec.status = 'failed';
+          wbRec.error = e.message;
+          R.workbooksFailed++;
+          R.sheetsFailed += sheets.length;
+          R.errors.push(wb.name + ': ' + e.message);
+        }
+        R.workbooks.push(wbRec);
+        failed = true;
+        break;
+      }
+    }
+    if (failed) continue;
 
     // A push-side hard error (upload failed / no sheets modified) means we do
     // NOT claim success and do NOT bother verifying — record and move on.
     const pushErrs = (pushResult && pushResult.errors) || 0;
     const uploadFailed = !!(pushResult && pushResult.uploadFailed);
-    if (uploadFailed || pushErrs > 0) {
+    const outcomeUnknown = !!(pushResult && pushResult.uploadOutcomeUnknown);
+    if (outcomeUnknown) { abortRestCode = 'SP_UPLOAD_UNKNOWN'; run.code = run.code === 'none' ? 'SP_UPLOAD_UNKNOWN' : run.code; }
+    if (uploadFailed || (pushErrs > 0 && !outcomeUnknown)) {
       wbRec.status = 'failed';
       wbRec.error = uploadFailed ? 'upload failed' : (pushErrs + ' in-sheet error(s)');
       R.workbooksFailed++;
       R.sheetsFailed += sheets.length;
-      R.errors.push(wb.name + ': ' + wbRec.error);
+      R.errors.push(lbl() + ': ' + wbRec.error);
       R.workbooks.push(wbRec);
       continue;
     }
@@ -516,15 +627,17 @@ async function _pushToSharePointInner(units, onProgress) {
     for (let attempt = 0; attempt < _settles.length; attempt++) {
       try {
         await new Promise(r => setTimeout(r, _settles[attempt]));
-        const v = await spVerify({ filePath: wb.path, sheets: verifySheets }, 90000);
+        const v = useGrasp
+          ? await gsp.verifyWorkbook(wb, verifySheets)
+          : await spVerify({ filePath: wb.path, sheets: verifySheets }, 90000);
         if (v && v.log) v.log.forEach(l => log('    [verify' + (attempt ? ' retry' + attempt : '') + '] ' + l, 'info'));
         // Keep the best attempt: prefer ok, else the one with fewest missing.
         if (!verify) verify = v;
         else if (v && _verifyMissingCount(v) < _verifyMissingCount(verify)) verify = v;
         if (v && v.ok) { verify = v; break; }   // fully verified — done
-        if (attempt < _settles.length - 1) log('  [verify] ' + wb.name + ' not fully confirmed yet — retrying after propagation delay', 'info');
+        if (attempt < _settles.length - 1) log('  [verify] ' + lbl() + ' not fully confirmed yet — retrying after propagation delay', 'info');
       } catch (e) {
-        log('  [VERIFY ERROR] ' + wb.name + ': ' + e.message, 'warn');
+        log('  [VERIFY ERROR] ' + lbl() + ': ' + (useGrasp ? ((e && e.code) || 'ERROR') : e.message), 'warn');
         if (!verify) verify = { ok: false, errors: ['verify exception: ' + e.message], sheets: [] };
       }
     }
@@ -548,10 +661,10 @@ async function _pushToSharePointInner(units, onProgress) {
     } else {
       // Pushed but read-back did not confirm -> verification-pending, NOT ok.
       wbRec.status = 'verification-pending';
-      wbRec.error = (verify && verify.errors && verify.errors.join('; ')) || 'read-back could not confirm';
+      wbRec.error = outcomeUnknown ? 'upload outcome unknown' : ((verify && verify.errors && verify.errors.join('; ')) || 'read-back could not confirm');
       R.workbooksFailed++;
       R.sheetsFailed += sheets.length;
-      R.errors.push(wb.name + ': verification-pending — ' + wbRec.error);
+      R.errors.push(lbl() + ': verification-pending — ' + wbRec.error);
     }
     R.workbooks.push(wbRec);
   }

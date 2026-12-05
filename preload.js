@@ -504,6 +504,9 @@ expose('sp', {
   saveConfig:     (data)    => ipcRenderer.invoke('sp:save-config', data),
   getLists:       (siteUrl) => ipcRenderer.invoke('sp:get-lists', siteUrl),
   discoverSheets: (url) => ipcRenderer.invoke('sp:discover-sheets', url),
+  transportStatus: (opts)  => ipcRenderer.invoke('sp:transport-status', opts),
+  setTransport:   (value)   => ipcRenderer.invoke('sp:set-transport', value),
+  approveGraspWrites: (opts) => ipcRenderer.invoke('sp:approve-grasp-writes', opts),
   // TEMPORARY debug bridge for DBR Copy-All layout inspection — see
   // sp:dump-grid handler in src/ipc/misc.js. Safe to remove once the real
   // DBR sheet layout is known and Copy-All is aligned to it.

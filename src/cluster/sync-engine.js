@@ -95,7 +95,7 @@ const DEVICE_KEYS = [
   'credentialsStore', 'settings', 'setupState', 'orchaConfig', 'orchaRelayStatus',
   'chatSessionId', 'dmChatSessionId', 'bubbleConfig', 'heartbeatState',
   'aapCache', 'geofenceCache', 'relayCache', 'uptakeHash', 'offlineQueue',
-  'clusterLeadership', 'clusterEventLog', 'clusterSyncVersions',
+  'clusterLeadership', 'clusterEventLog', 'clusterSyncVersions', 'spGraspIds',
 ];
 
 const VERSIONS_KEY = 'clusterSyncVersions';
