@@ -94,8 +94,8 @@ try { require('./people').registerPeopleHandlers(ctx); } catch (e) { logger.warn
   registerRepairIntelIPC(ctx);
   try { require('./autopilot').registerAutopilotIPC(ctx); } catch (e) { logger.warn('Autopilot IPC registration failed: ' + e.message); }
   try { require('../scrapers/followup_assist').start(ctx); } catch (e) { logger.warn('Follow-up assist start failed: ' + e.message); }
-  try { require('../slack/contact-recheck').start(ctx); } catch (e) { logger.warn('Contact re-check start failed: ' + e.message); }
   try { require('./followup-mcs').registerFollowUpMcsIPC(ctx); } catch (e) { logger.warn('Follow-up MCS IPC registration failed: ' + e.message); }
+  try { require('../slack/contact-recheck').start(ctx); } catch (e) { logger.warn('Contact re-check start failed: ' + e.message); }
   registerAssistantIPC(ctx);
   registerTelemetryIPC(ctx);
   registerWorkersIPC(ctx);

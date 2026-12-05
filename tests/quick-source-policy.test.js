@@ -58,6 +58,7 @@ const NOT_AI_SOURCE_TAGS = new Set([
   'guard', 'sync',           // src/sync/index.js error record tags
   'reason:Daily task generation',  // src/ipc/daily-tasks.js supervisor job label (not a reason() label)
   'reason:Email triage auto-scan', // src/scrapers/email_triage.js supervisor job label (not a reason() label)
+  'VRE', 'RCA',              // src/rca/autofill.js site-primary-vendor capture source tags (not reason() labels)
   'reason:normal',           // src/orcha/relay.js: `label ? label : 'normal'` in _releaseSlot (scanner false positive)
 ]);
 
