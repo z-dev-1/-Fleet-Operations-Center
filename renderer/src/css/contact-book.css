@@ -48,6 +48,12 @@
 .cbd-link { background: none; border: none; color: #58a6ff; cursor: pointer; }
 
 .cbs-grid, .cbp-list { padding: 10px; }
+/* Sites: cards side by side, wrapping to as many columns as fit (concept v2). */
+.cbs-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+.cbs-grid > .cbs-card { margin-bottom: 0; padding: 12px; border-radius: 10px; }
+.cbs-grid > .cbs-card .cbs-name { font-size: 15px; }
+.cbs-grid > .cbs-empty { grid-column: 1 / -1; }
+.cbs-head { display: flex; align-items: center; gap: 8px; padding: 10px 10px 0; }
 .cbs-card, .cbp-row { border: 1px solid var(--bdr); border-radius: 6px; padding: 8px; margin-bottom: 8px; background: var(--panel); }
 .cbs-name { font-weight: 600; }
 .cbs-meta, .cbp-meta { color: var(--txt2); font-size: 11px; }
@@ -58,9 +64,12 @@
 .cbp-layout { display: grid; grid-template-columns: minmax(360px, 1fr) minmax(320px, 40%); }
 .cbp-avatar { display: inline-block; width: 28px; height: 28px; border-radius: 50%; background: #30363d; color: #fff; text-align: center; line-height: 28px; font-size: 11px; vertical-align: middle; overflow: hidden; }
 .cbp-avatar img { width: 28px; height: 28px; }
+/* People: the contact list and the edit panel are two separate scroll areas. Each has a fixed height and its own
+   scrollbar, and overscroll-behavior stops a scroll that reaches the end of one from moving the other or the page. */
 .cbp-layout { align-items: start; }
-/* The detail panel is its own scroll area: wheel/trackpad scrolling inside it never moves the list or the page. */
-.cbp-detail { padding: 10px; border-left: 1px solid var(--bdr); overflow-y: auto; position: sticky; top: 0; max-height: calc(100vh - 140px); overscroll-behavior: contain; }
+.cb-people-root .cbp-list { max-height: calc(100vh - 200px); overflow-y: auto; overscroll-behavior: contain; }
+.cbp-detail-wrap { position: sticky; top: 0; align-self: start; max-height: calc(100vh - 200px); overflow-y: auto; overscroll-behavior: contain; border-left: 1px solid var(--bdr); }
+.cbp-detail { padding: 10px; }
 .cbp-box { border: 1px solid var(--bdr); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
 .cbp-lock { cursor: pointer; }
 .cbp-table { width: 100%; border-collapse: collapse; } .cbp-table td, .cbp-table th { border: 1px solid var(--bdr); padding: 3px 6px; font-size: 11px; }
